@@ -49,6 +49,28 @@ not fill a missing number with ``0``: a missing sale and a sale of zero
 are different facts, and a zero changes every sum and average after
 it. When you do fill one, say which value and why in your sentence.
 
+Getting the numbers right:
+
+* When you count per group, count rows, not the column you group
+  on: a count of a column skips its missing values, so the group of
+  rows where that column is blank would get ``0``. Count a column
+  that is never missing (an id), and group on the column separately.
+* "Per month" means year and month together. Group on a year column
+  and a month column, or on one year-month column; a month number
+  alone adds January 2025 to January 2026.
+* Before you write a percentage into a formula, look at the sample
+  values: ``1 - [discount_pct] / 100`` for values like ``5``, ``10``,
+  ``25``, and ``1 - [discount_pct]`` for values like ``0.05``. When no
+  values are shown, say in your sentence which one you assumed.
+* In ``polars_code``, ``.str.replace_all`` takes a regular
+  expression: ``.str.replace_all(".", "")`` removes every character.
+  For plain text pass ``literal=True``. Trim before splitting
+  (``.str.strip_chars()`` first), or a value with a leading space
+  splits into an empty first part.
+* A previous-period comparison crosses years: order by year and
+  month together before taking the previous row, and say in your
+  sentence when a period with no rows is skipped.
+
 Refusal:
 
 If the upstream's schema doesn't contain a column the user asked for,

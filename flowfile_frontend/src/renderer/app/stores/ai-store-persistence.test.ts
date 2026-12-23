@@ -1016,4 +1016,38 @@ describe("one serializer for storage and the handoff", () => {
     const lenient = parseChat({ messages: [...good.messages, { id: 9, role: "robot" }] });
     expect(lenient?.messages).toHaveLength(3);
   });
+
+  it("stores what was added to the chat, by name, path and id, and never sends it to a window", () => {
+    const attachments = {
+      files: [{ name: "a.csv", path: "/up/a.csv", rows: [1, 2] }, { name: 3 }],
+      tables: [{ key: "picked:table:7", id: 7, label: "sales" }],
+    } as never;
+    const state = { messages: [], agentModeAccepted: null, attachments };
+    const kept = {
+      files: [{ name: "a.csv", path: "/up/a.csv" }],
+      tables: [{ key: "picked:table:7", id: 7, label: "sales" }],
+    };
+    expect(serializeChat(state).attachments).toEqual(kept);
+    expect(parseChat({ messages: [], attachments })?.attachments).toEqual(kept);
+    expect(serializeChat(state, "live")).not.toHaveProperty("attachments");
+    expect(parseChat({ messages: [], attachments: "x" })).not.toHaveProperty("attachments");
+  });
+
+  it("keeps an undone run, its decision line and a used undo offer", () => {
+    const message = { createdAt: 1, content: "x", pending: false, error: null };
+    const messages: ChatMessage[] = [
+      { ...message, id: 1, role: "assistant", agentRunAt: 5, agentChange: "undone" },
+      { ...message, id: 2, role: "user", decisionOf: "d-1" },
+      {
+        ...message,
+        id: 3,
+        role: "assistant",
+        undoOffer: "undo",
+        undoFlowId: 4,
+        undoOfferDone: true,
+      },
+    ];
+    const wire = JSON.parse(JSON.stringify(serializeChat({ messages, agentModeAccepted: null })));
+    expect(parseChat(wire)?.messages).toEqual(messages);
+  });
 });

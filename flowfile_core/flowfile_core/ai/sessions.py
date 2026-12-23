@@ -199,12 +199,19 @@ class AgentSession(BaseModel):
     rationale: str | None = None
     last_assistant_text: str | None = None
     staged_node_ids: list[int] = Field(default_factory=list)
+    # Ids of steps the run staged and withdrew again; never handed out to a later step of the run.
+    withdrawn_node_ids: list[int] = Field(default_factory=list)
     last_added_source: tuple[str, int] | None = None
     selected_node_ids: list[int] = Field(default_factory=list)
     # The request only adds steps (a question about the data); no path changes, removes or disconnects a step there is.
     adds_only: bool = False
     # The person's own words for the run (their message, then each message they type after it); None on older sessions.
     own_words: str | None = None
+    # How many chat turns stood before the message the last run was for, and whether a turn it got may quote data.
+    chat_length: int | None = None
+    # The app's chat line for the rejection the last run answered; None when that run was for a typed message.
+    last_rejection: str | None = None
+    chat_values: bool = False
     pinned_node_ids: list[int] = Field(default_factory=list)
     stage: PlannerStage = "plan"
     picked_op_kind: PlannerOpKind | None = None
@@ -223,6 +230,10 @@ class AgentSession(BaseModel):
     # The catalog tables the run may add (``context.catalog.agent_menu``), built per request as the person reads them.
     catalog_menu: str | None = None
     catalog_offered: list[dict[str, Any]] = Field(default_factory=list)
+    # The schemas the person may write a new table to, by full name, the default one first.
+    catalog_schemas: list[str] = Field(default_factory=list)
+    # Why there are none, when that is the install's doing and not the person's.
+    no_catalog_schema: str | None = None
     catalog_table_ids: list[int] = Field(default_factory=list)
     # What the flow's context sent (``assist_stream.flow_sent``'s sources) and Live's rows shown since; for the record.
     context_sources: list[dict[str, Any]] | None = None

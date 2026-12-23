@@ -31,6 +31,7 @@ import type { AiMode, PromotionBanner } from "../features/ai/chatTrail";
 import { isAssistantParked } from "../features/assistant/assistantParking";
 import type { ChatMessage } from "./ai-store";
 import { isAiMode } from "./ai-mode-persistence";
+import { parseAttachments, type Attachments } from "./ask-attachments";
 import { isNumberList, isPlainObject, isPositiveInteger } from "./stateGuards";
 
 export const DEFAULT_CONVERSATION_ID = "default";
@@ -132,6 +133,8 @@ export interface PersistedAiState {
   messages: ChatMessage[];
   /** Hide the Auto build notice for this conversation. Every new message is still classified. */
   agentModeAccepted?: boolean | null;
+  /** The files and tables added to the chat; absent when there are none. */
+  attachments?: Attachments | null;
   /** **DEPRECATED** — replaced by the `mode` enum in the runtime store.
    * Read on hydration ONLY for the one-shot migration shim in
    * `ai-store.ts`; never written. */
@@ -210,6 +213,8 @@ export interface ChatLiveState {
 export interface ChatState extends Partial<ChatLiveState> {
   messages: ChatMessage[];
   agentModeAccepted: boolean | null;
+  /** In `stored` only: another window gets them with the ask store's state. */
+  attachments?: Attachments | null;
 }
 
 /** A message's fields that only mean something within the session that made them. */
@@ -226,6 +231,7 @@ const liveMessageFields = (obj: Record<string, unknown>): Partial<ChatMessage> =
   }
   if (isPositiveInteger(obj.buildFlowId)) out.buildFlowId = obj.buildFlowId;
   if (obj.typedReply === true) out.typedReply = true;
+  if (obj.mayBuild === true) out.mayBuild = true;
   if (obj.nodeDesign === true) out.nodeDesign = true;
   const target = obj.replyTarget;
   if (
@@ -306,17 +312,27 @@ const readChatLive = (raw: Record<string, unknown>): ChatLiveState | null => {
 /** The chat for storage (`stored`, no handoff context) or another window (`live`, every field and
  * the live state): the newest `MAX_PERSISTED_MESSAGES`, cards as task ids. */
 export const serializeChat = (state: ChatState, variant: StateVariant = "stored"): ChatState => {
-  const messages = state.messages
-    .slice(-MAX_PERSISTED_MESSAGES)
-    .map((m) =>
-      m.askTaskId !== undefined
-        ? askCard(m.id, m.createdAt, m.askTaskId, m.error, m.askShowsQuestion)
-        : variant === "live"
-          ? { ...m }
-          : { ...m, typedReply: undefined, replyTarget: undefined, nodeDesign: undefined },
-    );
+  const messages = state.messages.slice(-MAX_PERSISTED_MESSAGES).map((m) =>
+    m.askTaskId !== undefined
+      ? {
+          ...askCard(m.id, m.createdAt, m.askTaskId, m.error, m.askShowsQuestion),
+          ...(variant === "live" && m.replyTarget ? { replyTarget: m.replyTarget } : {}),
+        }
+      : variant === "live"
+        ? { ...m }
+        : {
+            ...m,
+            typedReply: undefined,
+            replyTarget: undefined,
+            nodeDesign: undefined,
+            mayBuild: undefined,
+          },
+  );
   const stored: ChatState = { messages, agentModeAccepted: state.agentModeAccepted ?? null };
-  if (variant === "stored") return stored;
+  if (variant === "stored") {
+    const attachments = parseAttachments(state.attachments);
+    return attachments ? { ...stored, attachments } : stored;
+  }
   return {
     ...stored,
     mode: state.mode ?? "auto",
@@ -350,7 +366,10 @@ export const parseChat = (
     messages,
     agentModeAccepted: typeof accepted === "boolean" ? accepted : null,
   };
-  if (!live) return state;
+  if (!live) {
+    const attachments = parseAttachments(raw.attachments);
+    return attachments ? { ...state, attachments } : state;
+  }
   const extras = readChatLive(raw);
   if (extras === null) return strict ? null : state;
   return { ...state, ...extras };
@@ -368,7 +387,11 @@ const sanitizeMessage = (raw: unknown, live = false): ChatMessage | null => {
   // ordering signal. New messages always carry ``createdAt`` (Date.now).
   const createdAt = typeof obj.createdAt === "number" ? obj.createdAt : obj.id;
   if (obj.askTaskId === null || (typeof obj.askTaskId === "string" && obj.askTaskId)) {
-    return askCard(obj.id, createdAt, obj.askTaskId, obj.error, obj.askShowsQuestion === true);
+    const { replyTarget } = live ? liveMessageFields(obj) : {};
+    return {
+      ...askCard(obj.id, createdAt, obj.askTaskId, obj.error, obj.askShowsQuestion === true),
+      ...(replyTarget ? { replyTarget } : {}),
+    };
   }
   // A pending message means the stream was open at persist time. On
   // hydration the stream is gone, so resurrect it as a non-pending message
@@ -407,7 +430,8 @@ const askCard = (
 /** Which model answered, what was sent and the AI record of a reply, an agent run's ending with what
  * became of its change, its answer's step and whether it was taken back, the mark of a question
  * about the data that went to the agent and of a reply to one asking for a dashboard, and the app's
- * offer to build a custom node with whether it was answered, kept when they are well formed. */
+ * offers to build a custom node or to take a change back with whether they were answered, kept when
+ * they are well formed. */
 const answerFields = (obj: Record<string, unknown>): Partial<ChatMessage> => {
   const out: Partial<ChatMessage> = {};
   const by = obj.answeredBy as { provider?: unknown; model?: unknown } | null | undefined;
@@ -421,10 +445,17 @@ const answerFields = (obj: Record<string, unknown>): Partial<ChatMessage> => {
   if (isSent(obj.sent)) out.sent = obj.sent;
   if (typeof obj.agentRunAt === "number") out.agentRunAt = obj.agentRunAt;
   if (typeof obj.agentDiffId === "string") out.agentDiffId = obj.agentDiffId;
-  if (obj.agentChange === "accepted" || obj.agentChange === "rejected") {
+  if (
+    obj.agentChange === "accepted" ||
+    obj.agentChange === "rejected" ||
+    obj.agentChange === "undone"
+  ) {
     out.agentChange = obj.agentChange;
   }
+  if (typeof obj.decisionOf === "string") out.decisionOf = obj.decisionOf;
   if (Number.isInteger(obj.agentAnswerStep)) out.agentAnswerStep = obj.agentAnswerStep as number;
+  if (typeof obj.agentHistoryLabel === "string") out.agentHistoryLabel = obj.agentHistoryLabel;
+  if (typeof obj.agentChangedAt === "number") out.agentChangedAt = obj.agentChangedAt;
   if (obj.agentWithdrawn === true) out.agentWithdrawn = true;
   if (
     typeof obj.agentFlowId === "number" &&
@@ -440,6 +471,12 @@ const answerFields = (obj: Record<string, unknown>): Partial<ChatMessage> => {
   if (obj.dashboardReply === true) out.dashboardReply = true;
   if (typeof obj.nodeOffer === "string" && obj.nodeOffer.trim()) out.nodeOffer = obj.nodeOffer;
   if (obj.nodeOfferDone === true) out.nodeOfferDone = true;
+  if (obj.undoOffer === "undo" || obj.undoOffer === "reject") {
+    out.undoOffer = obj.undoOffer;
+    if (isPositiveInteger(obj.undoFlowId)) out.undoFlowId = obj.undoFlowId;
+    if (typeof obj.undoDiffId === "string") out.undoDiffId = obj.undoDiffId;
+    if (obj.undoOfferDone === true) out.undoOfferDone = true;
+  }
   if (obj.fromValues === true) out.fromValues = true;
   if (obj.verdict === "right" || obj.verdict === "not_right") out.verdict = obj.verdict;
   if (typeof obj.verdictNote === "string") out.verdictNote = obj.verdictNote;
@@ -740,10 +777,11 @@ export const loadPersistedAiState = (
   const payload = readJsonObject(store, key);
   if (payload === null) return { ...EMPTY_STATE, messages: [] };
 
-  const { messages, agentModeAccepted } = parseChat(payload) as ChatState;
+  const { messages, agentModeAccepted, attachments } = parseChat(payload) as ChatState;
   return {
     messages,
     agentModeAccepted,
+    ...(attachments ? { attachments } : {}),
     autoPromote: typeof payload.autoPromote === "boolean" ? payload.autoPromote : null,
     ...readSettingsFields(payload),
   };
@@ -766,6 +804,7 @@ export const persistAiState = (
       serializeChat({
         messages: state.messages,
         agentModeAccepted: state.agentModeAccepted ?? null,
+        attachments: state.attachments,
       }),
     );
   } catch {

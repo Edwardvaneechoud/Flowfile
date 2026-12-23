@@ -26,6 +26,7 @@ import type {
   DesignerState,
   ExampleInput,
 } from "../pages/nodeDesigner/designerState";
+import type { DryRunResponse } from "../api/nodeDesigner";
 import { hasSampleData } from "../pages/nodeDesigner/inputPorts";
 import {
   columnDataToTable,
@@ -35,6 +36,8 @@ import {
 import { useNodeDesignerStore } from "./node-designer-store";
 
 export const HIGHLIGHT_MS = 4000;
+// The longest test error a turn may carry (core's `test_error`).
+export const TEST_ERROR_MAX = 4000;
 
 interface Applied {
   entryId: number;
@@ -60,6 +63,21 @@ export interface Highlight {
 
 type PreviewValues = Record<string, Record<string, unknown>>;
 
+/** What a failed Run test said, its traceback's end included; null for a passed or unfinished test. */
+const failureOf = (run: {
+  running: boolean;
+  result: DryRunResponse | null;
+  error: string | null;
+}): string | null => {
+  if (run.running) return null;
+  if (run.error) return run.error.slice(0, TEST_ERROR_MAX);
+  if (!run.result || run.result.success) return null;
+  const said = (run.result.error ?? "The test failed.").slice(0, TEST_ERROR_MAX);
+  const room = TEST_ERROR_MAX - said.length - 1;
+  const trace = run.result.traceback?.trim();
+  return trace && room > 0 ? `${said}\n${trace.slice(-room)}` : said;
+};
+
 const clone = <T>(value: T): T => JSON.parse(JSON.stringify(value)) as T;
 
 const holdsRows = (example: ExampleInput | null | undefined): boolean =>
@@ -75,6 +93,23 @@ export const useAiNodeDraftStore = defineStore("ai-node-draft", () => {
   let highlightTimer: ReturnType<typeof setTimeout> | null = null;
 
   const designer = () => useNodeDesignerStore();
+
+  // The form and code the last test ran on, so its error counts only while the draft is still that.
+  let testedKey: string | null = null;
+  watch(
+    () => [designer().dryRun, designer().dryRun.running] as const,
+    ([run, running], before) => {
+      const seenLate = before === undefined && failureOf(run) !== null;
+      if (running || seenLate) testedKey = nodeJson(designer().designerState);
+    },
+    { immediate: true, flush: "sync" },
+  );
+
+  /** The last Run test's error, while it is about the draft as it is now; else null. */
+  function testError(): string | null {
+    const failed = failureOf(designer().dryRun);
+    return failed !== null && testedKey === nodeJson(designer().designerState) ? failed : null;
+  }
 
   function forget() {
     applied.value = null;
@@ -163,6 +198,7 @@ export const useAiNodeDraftStore = defineStore("ai-node-draft", () => {
       handEdits: editsSince(handEditsSince),
       replaceableInputs: replaceableInputs(),
       replaceableSettings: replaceableSettings(),
+      testError: testError(),
     };
   }
 

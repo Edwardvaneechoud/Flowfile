@@ -12,9 +12,7 @@ import json
 import re
 from typing import Any, Final
 
-_CONNECTION_ID_ARROW_RE: Final = re.compile(
-    r"^\s*(\d+)\s*(?:->|→|:)\s*(\d+)\s*$"
-)
+_CONNECTION_ID_ARROW_RE: Final = re.compile(r"^\s*(\d+)\s*(?:->|→|:)\s*(\d+)\s*$")
 
 
 def _coerce_to_int_or_none(value: Any) -> int | None:
@@ -179,6 +177,31 @@ def _unwrap_json_string_values(value: Any) -> Any:
             return _unwrap_json_string_values(parsed)
         return value
     return value
+
+
+_WRITE_FIELDS = ("table_name", "namespace_full_name", "namespace_id", "write_mode", "description")
+
+
+def _coerce_catalog_write(tool_args: dict[str, Any]) -> dict[str, Any]:
+    """A Write to Catalog step's settings as the step takes them: fields written beside ``catalog_write_settings``
+    put inside it, ``catalog.schema.table`` in ``table_name`` taken apart, and the write mode ``error`` when none is
+    given or it is ``overwrite``, since an AI only makes new tables. The arguments as given when nothing is to do."""
+    nested = tool_args.get("catalog_write_settings")
+    if nested is not None and not isinstance(nested, dict):
+        return tool_args
+    beside = {name: tool_args[name] for name in _WRITE_FIELDS if name in tool_args and name != "description"}
+    written = {**beside, **(nested or {})}
+    if not written:
+        return tool_args
+    name = written.get("table_name")
+    if isinstance(name, str) and "." in name and not written.get("namespace_full_name"):
+        schema, _, table = name.rpartition(".")
+        written.update(namespace_full_name=schema, table_name=table)
+    if written.get("write_mode") in (None, "overwrite"):
+        written["write_mode"] = "error"
+    if written == nested:
+        return tool_args
+    return {**{k: v for k, v in tool_args.items() if k not in beside}, "catalog_write_settings": written}
 
 
 def _coerce_connection_id_to_flat(tool_args: dict[str, Any]) -> dict[str, Any]:

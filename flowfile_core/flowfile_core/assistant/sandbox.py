@@ -75,6 +75,7 @@ REFUSED_FF_NAMES: dict[str, str] = {
 Plan = Callable[[pl.LazyFrame, pl.Schema], pl.LazyFrame]
 """A plan built over the last frame and its schema, read in its place (an aggregate of one row, say)."""
 
+
 class VirtualTableRefusal(str):
     """The refusal for a virtual table. Reading one runs its producer flow or its query, which may hold any step, so
     the sandbox never does; a card words this refusal as a reason of its own."""

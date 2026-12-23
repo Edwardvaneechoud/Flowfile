@@ -14,10 +14,12 @@ import {
   answeredFromNames,
   askBack,
   cellText,
+  chartNote,
   chartOf,
   checkedBeforeText,
   checksLine,
   claimsText,
+  couldNotAnswer,
   decidedByReply,
   emptyText,
   failedText,
@@ -34,6 +36,7 @@ import {
   readingAskedLine,
   readingsMayGo,
   readingsOf,
+  rowsShownText,
   schemasFirst,
   sentOf,
   sourcesOf,
@@ -54,6 +57,8 @@ const props = defineProps<{
   // Someone takes the question asked again with a picked table or one of the model's readings.
   canAskAgain?: boolean;
   canAddCalculation?: boolean;
+  // Someone takes the question as a build in a flow.
+  canBuildInstead?: boolean;
   // Whether anything in the chat is being answered.
   answering?: boolean;
   pageSchemaId?: number | null;
@@ -72,6 +77,7 @@ const emit = defineEmits<{
   (e: "ask-reading", option: string): void;
   (e: "rerun-checked", taskId: string): void;
   (e: "forget"): void;
+  (e: "build-instead"): void;
 }>();
 
 const isProfile = computed(() => props.task.kind === "profile" && props.task.status === "done");
@@ -84,13 +90,12 @@ const chart = computed(() => (props.task.kind === "ask" ? chartOf(props.task) : 
 const checks = computed(() => (props.task.status === "done" ? checksLine(props.task) : ""));
 const rows = computed(() => props.task.table?.rows.slice(0, SHOWN_ROWS) ?? []);
 const numeric = computed(() => numericColumns(props.task.table));
-const moreRows = computed(() => {
-  const table = props.task.table;
-  if (!table) return "";
-  const hidden = table.rows.length - rows.value.length;
-  if (hidden > 0) return `${hidden} more ${hidden === 1 ? "row" : "rows"} not shown.`;
-  return table.truncated ? "The result has more rows than were read." : "";
-});
+const moreRows = computed(() => rowsShownText(props.task.table, rows.value.length));
+const onlyBars = computed(() => chartNote(props.task, chart.value));
+// The data at hand does not answer it, so the same words may be meant as steps to build.
+const offersBuild = computed(
+  () => props.canBuildInstead === true && couldNotAnswer(props.task) && props.task.kind === "ask",
+);
 const metric = computed(() => metricText(props.task.metric));
 const output = computed(() => props.task.tables.find((source) => source.flow_id !== undefined));
 const hasFlow = computed(() => keptFlow(props.task));
@@ -319,6 +324,9 @@ const pickReading = async (option: string): Promise<void> => {
           </p>
         </div>
         <AnswerChart v-if="chart" :chart="chart" />
+        <p v-if="onlyBars" class="answer-card__more" data-testid="answer-only-bars">
+          {{ onlyBars }}
+        </p>
       </template>
       <template v-else-if="fromNames">
         <p class="answer-card__names" data-testid="answer-names">{{ namesLine(task) }}</p>
@@ -563,6 +571,18 @@ const pickReading = async (option: string): Promise<void> => {
           </button>
           <span v-else>Return to the original flow to add this calculation.</span>
         </template>
+        <button
+          v-if="offersBuild"
+          type="button"
+          class="btn btn-sm btn-secondary assistant-btn"
+          title="Sends the same question as a build: the agent proposes steps to review."
+          data-testid="answer-build-instead"
+          :disabled="busy || answering"
+          @click="emit('build-instead')"
+        >
+          <i class="fa-solid fa-wand-magic-sparkles" aria-hidden="true"></i>
+          Build this instead
+        </button>
         <button
           v-if="task.status === 'done' && hasFlow && !output"
           type="button"

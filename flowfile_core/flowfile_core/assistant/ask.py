@@ -58,8 +58,10 @@
 7. :func:`render.render` writes the sentence from the result rows, after the last model call, and code writes its own
    ``notes`` beside it (:func:`_code_notes`, kinds in ``contract.NOTE_KINDS``), also when the rows are kept without a
    sentence: the sheet read of a workbook with more than one, rows cut before an aggregate, how many rows a sorted
-   ``head`` shows of how many and the rows that tie with its last one, each join between sources and whether it is
-   approved, each side of a join whose rows the join repeats before a sum, mean or count, and, after any first try
+   ``head`` shows of how many and the rows that tie with its last one, what each filter leaves out (``filter``: "Only
+   rows where status is paid.", "Leaves out 29 rows with no segment."), each join between sources and whether it is
+   approved, each side of a join whose rows the join repeats before a sum, mean or count, compared with the rows that
+   match when the join also leaves rows out, and, after any first try
    whose code gave no answer, why and what the second try changed. Its counts have a clock of their own and a budget
    in all, so the answer is kept when they run out. The message holds today's date, for periods relative to it.
 
@@ -101,18 +103,18 @@ approved metric's query names); a column the answer made is no source's. A follo
 for the earlier answer it sends, plus the chat's turns that went with it; the worked examples count as
 ``facts.examples``.
 
-The chat's settled turns before the question (``AskRequest.turns``, the last :data:`TURNS` the route kept, each cut to
-:data:`TURN_CHARS`) go to the ask's model as ``## The chat so far`` just before ``Today:`` and the question, and to the
-table finder before its question, one line each (:func:`chat_so_far`), so the model reads what "this" and "it" mean and
-what was just proposed. Which go is :func:`turns_to_send`: all of them where ``may_send_values`` holds for the provider,
-else the person's own and the app's fixed card lines (``data_rule.turns_that_may_go``, the router's rule), and for
-every model no assistant turn naming a column kept from AI in a source (for the finder, in any candidate, and so for
-the ask that follows it too). The finder also searches the catalog for the person's own turns among those, after the
-question, so a table they named earlier reaches its menu. ``sent.turns`` counts the most that reached one model; the
-turns' text is kept nowhere,
-neither in the task's request nor in its state. An answer asked with them is never matched as the same question nor
-shown as a worked example (:func:`knowledge.same_question`, :func:`knowledge.examples_for`), since its words may
-lean on turns no one kept.
+The chat's settled turns before the question (``AskRequest.turns``, the whole chat, cut to :data:`TURNS_CHARS` with
+each turn at most :data:`TURN_CHARS`, a list a reply offers kept whole; :data:`LOCAL_TURNS_CHARS` for the on-device
+model) go to the ask's model as ``## The chat so far`` just before ``Today:`` and the
+question, and to the table finder before its question, one line each (:func:`chat_so_far`), so the model reads what
+"this" and "it" mean and what was just proposed. Which go is :func:`turns_to_send`: all of them where
+``may_send_values`` holds for the provider, else the person's own and the app's fixed card lines
+(``data_rule.turns_that_may_go``, the router's rule), and for every model no assistant turn naming a column kept from
+AI in a source (for the finder, in any candidate, and so for the ask that follows it too). The finder also searches the
+catalog for the person's own turns among those, after the question, so a table they named earlier reaches its menu.
+``sent.turns`` counts the most that reached one model; the turns' text is kept nowhere, neither in the task's request
+nor in its state. An answer asked with them is never matched as the same question nor shown as a worked example
+(:func:`knowledge.same_question`, :func:`knowledge.examples_for`), since its words may lean on turns no one kept.
 
 A follow-up (``AskRequest.follows``) also sends the earlier question, its assumptions and the model's earlier lines,
 never the earlier result, and the model writes its lines again; :func:`changes` then says, by code, which steps changed.
@@ -164,7 +166,9 @@ from flowfile_core.ai.data_rule import (
 )
 from flowfile_core.ai.json_payload import parse_json_payload
 from flowfile_core.ai.local_model import code_build, oneshot
+from flowfile_core.ai.memory import ChatTurn, Memory, left_out_line, remember
 from flowfile_core.ai.providers.base import Message
+from flowfile_core.ai.providers.local import is_on_device
 from flowfile_core.ai.semantic_answer import decide_intent
 from flowfile_core.assistant import contract, flow_output, knowledge, model, render, sandbox, tasks
 from flowfile_core.catalog.semantic import activity
@@ -185,8 +189,12 @@ INSTRUCTION_CHARS = NOTE_CHARS * 5
 OTHER_NAMES = 10
 FACTS_SAID = 5
 MODEL_TEXT_CHARS = 500
-TURNS = 6
+TURNS_CHARS = 16_000
+LOCAL_TURNS_CHARS = 6000
 TURN_CHARS = 1000
+EARLIER_SEARCHED = 12
+FILTER_LINES = 6
+FILTER_VALUES = 5
 FILE_SUFFIXES = (".csv", ".xlsx", ".xls", ".parquet")
 
 IMPORT = "import flowfile as ff"
@@ -336,7 +344,7 @@ _TEXT_METHODS = frozenset(
 _DIGITS = re.compile(r"(?=.*\d)[\d\-/.: ]+")
 _EVALUATES = frozenset({"filter", "with_columns", "select", "agg"})
 """Frame calls whose expressions are evaluated on the frame they are called on."""
-_RECOUNTED = frozenset({"rows", "shown", "ties", "fan_out", "sheet", "empty"})
+_RECOUNTED = frozenset({"rows", "shown", "ties", "fan_out", "sheet", "empty", "filter"})
 """The note kinds Run again counts and writes again."""
 _ROW = "__flowfile_row"
 _METRIC_AGGREGATE = re.compile(r"\s*(SUM|COUNT|AVG)\s*\(\s*([A-Za-z_]\w*|\*)\s*\)\s*", re.IGNORECASE)
@@ -412,14 +420,6 @@ def earlier(found: tasks.Followed, inherited: bool = False) -> Earlier:
     return Earlier(found.task_uuid, found.question or "", list(found.assumptions), lines, picked)
 
 
-@dataclass(frozen=True)
-class Turn:
-    """One settled turn of the chat the question was asked in: ``user`` or ``assistant``, and what it said."""
-
-    role: str
-    content: str
-
-
 @dataclass
 class AskRequest:
     """One question over checked file paths and readable tables; ``follows`` when it changes an earlier answer.
@@ -433,7 +433,7 @@ class AskRequest:
     follows: Earlier | None = None
     find_tables: bool = False
     near: Near | None = None
-    turns: list[Turn] = field(default_factory=list)
+    turns: list[ChatTurn] = field(default_factory=list)
     output: flow_output.FlowOutput | None = None
 
 
@@ -503,7 +503,8 @@ class _About:
 @dataclass
 class Outcome:
     """What an ask came to, filled in as it goes, so a run stopped by the clock still keeps what it sent. ``picked``:
-    the tables the assistant chose, when it chose them; ``offered``: what its menu of tables sent."""
+    the tables the assistant chose, when it chose them; ``offered``: what its menu of tables sent. ``total_rows``: how
+    many rows a result cut to the sandbox's limit has in all."""
 
     outcome: str | None = None
     reason: str | None = None
@@ -516,6 +517,7 @@ class Outcome:
     options: list[str] = field(default_factory=list)
     rows: pl.DataFrame | None = None
     truncated: bool = False
+    total_rows: int | None = None
     detail: str | None = None
     code: str | None = None
     payload: dict[str, Any] | None = None
@@ -648,8 +650,8 @@ async def _answer(provider: Any, request: AskRequest, user: Any, o: Outcome) -> 
     o.examples_used = len(examples)
     if examples:
         o.sent.facts["examples"] = len(examples)
-    turns = turns_to_send(request.turns, share, [*kept, *menu_kept])
-    o.sent.turns = max(o.sent.turns, (1 if request.follows is not None else 0) + len(turns))
+    turns = turns_to_send(request.turns, share, [*kept, *menu_kept], provider)
+    o.sent.turns = max(o.sent.turns, (1 if request.follows is not None else 0) + len(turns.turns))
     chat = chat_so_far(turns)
     message = _user_message(request.question, block, sources, about, share, before, examples, chat)
     messages = [Message(role="system", content=system_prompt()), Message(role="user", content=message)]
@@ -666,7 +668,7 @@ async def _answer(provider: Any, request: AskRequest, user: Any, o: Outcome) -> 
         except model.ModelUnavailable as exc:
             return o.abstain("model_unavailable", str(exc))
         o.rows, o.rendered, o.code, o.payload, o.detail, o.assumptions, o.uses = None, None, None, None, None, [], []
-        o.claims, o.notes = [], []
+        o.claims, o.notes, o.total_rows = [], [], None
         code = code_build.extract_code(content)
         if code is None:
             named = _names_said(content)
@@ -707,6 +709,7 @@ async def _answer(provider: Any, request: AskRequest, user: Any, o: Outcome) -> 
                 if request.follows is not None and request.follows.lines:
                     o.changed = changes(request.follows.lines, part)
                 o.notes += await asyncio.to_thread(_code_notes, o.code, user.id, sources, about)
+                await asyncio.to_thread(_count_total, o, user.id)
                 if first is not None:
                     o.notes.append(_note("retry", _retried(first, part)))
                 if _unshown(part) is not None:
@@ -727,7 +730,14 @@ async def _answer(provider: Any, request: AskRequest, user: Any, o: Outcome) -> 
     o.outcome, o.reason = ("refused" if failure == "sandbox_refused" else "abstain"), failure
     if o.rows is not None and o.rows.height and o.code is not None:
         o.notes += await asyncio.to_thread(_code_notes, o.code, user.id, sources, about)
+        await asyncio.to_thread(_count_total, o, user.id)
     return o
+
+
+def _count_total(o: Outcome, user_id: int) -> None:
+    """Count the rows of a result cut to the sandbox's limit, so a card can say how many it does not show."""
+    if o.truncated and o.code is not None:
+        o.total_rows = _count_rows(o.code, user_id)
 
 
 async def _find_tables(
@@ -736,7 +746,7 @@ async def _find_tables(
     question: str,
     user: Any,
     near: Near | None = None,
-    turns: Sequence[Turn] = (),
+    turns: Sequence[ChatTurn] = (),
     values: bool = False,
 ) -> tuple[list[TableSource], list[str]] | None:
     """The tables the assistant picks for a question that names none (:mod:`find_tables`), those ``near`` first on the
@@ -746,14 +756,15 @@ async def _find_tables(
     go are searched too, so the tables they named earlier reach the menu."""
     from flowfile_core.assistant import find_tables
 
-    earlier = [t.content for t in reversed(turns_to_send(turns, values, ())) if t.role == "user"]
+    said = turns_to_send(turns, values, (), provider).turns
+    earlier = [t.content for t in reversed(said) if t.role == "user"][:EARLIER_SEARCHED]
     menu = await asyncio.to_thread(find_tables.menu_for, user, question, provider, near, earlier)
     if not menu.offered:
         _none_found(o, await asyncio.to_thread(_virtual_named, user, question, *earlier))
         return None
     o.offered = find_tables.sent_of(menu)
-    sent = turns_to_send(turns, values, menu.kept)
-    o.sent.turns = max(o.sent.turns, len(sent))
+    sent = turns_to_send(turns, values, menu.kept, provider)
+    o.sent.turns = max(o.sent.turns, len(sent.turns))
     try:
         picked = await asyncio.wait_for(
             find_tables.pick(
@@ -2028,11 +2039,11 @@ class _Lineage:
     rows at (:class:`_Piece`: an aggregate's input, a ``filter``'s output, the rows where an ``ff.when`` condition holds
     and the rows where a comparison of a column with a written value holds), with the aggregates that read it; each row
     cut that feeds an aggregate, and whether it sits on the side of a left or right join that only looks rows up; each
-    ``head`` with no aggregate after it; each join with the measures an aggregate after it takes, each with the columns
-    it reads (``None`` when they cannot be told), a ``unique`` after the join taking them off; and each left, right or
-    full join with the nearest aggregate after it. Counts in the sandbox are kept per cut script, with the columns of
-    the frame counted, so a piece is counted once, each on its own short clock (:data:`COUNT_SECONDS`) and, once
-    ``deadline`` is set, none after it."""
+    ``head`` with no aggregate after it; each ``filter``; each join with the measures an aggregate after it takes, each
+    with the columns it reads (``None`` when they cannot be told), a ``unique`` after the join taking them off; and
+    each left, right or full join with the nearest aggregate after it. Counts in the sandbox are kept per cut script,
+    with the columns of the frame counted, so a piece is counted once, each on its own short clock
+    (:data:`COUNT_SECONDS`) and, once ``deadline`` is set, none after it."""
 
     body: list[ast.stmt]
     fed_name: str
@@ -2041,6 +2052,7 @@ class _Lineage:
     pieces: dict[str, _Piece] = field(default_factory=dict)
     cuts: list[tuple[int, ast.Call, ast.expr, bool]] = field(default_factory=list)
     tops: list[tuple[int, ast.Call, ast.expr]] = field(default_factory=list)
+    filters: list[tuple[int, ast.Call, ast.expr]] = field(default_factory=list)
     joins: dict[int, tuple[int, ast.Call, frozenset[tuple[str, frozenset[str] | None]]]] = field(default_factory=dict)
     outer: list[tuple[int, ast.Call, ast.Call]] = field(default_factory=list)
     counted: dict[str, int | None] = field(default_factory=dict)
@@ -2103,6 +2115,8 @@ class _Lineage:
                     self._conditions(i, node, receiver, reader)
                     if attr == "filter":
                         self._filtered(i, node, receiver, reader)
+                        if not any(kept is node for _i, kept, _receiver in self.filters):
+                            self.filters.append((i, node, receiver))
                 node = receiver
             if isinstance(node, ast.Name):
                 j = _bound_at(self.body, i, node.id)
@@ -2376,25 +2390,190 @@ class _Lineage:
         result = sandbox.run(cut, user_id, rows=1, plan=plan, wall=wall)
         return int(result.rows.item()) if result.rows is not None and result.rows.shape == (1, 1) else None
 
-    def repeated(self, i: int, join: ast.Call, how: str | None, user_id: int) -> list[tuple[str, int, int, ast.expr]]:
+    def _sources(self) -> dict[str, set[str]]:
+        """The names the script binds to a source it reads, as :func:`_held` takes them."""
+        return {
+            name: set()
+            for name, value in self.assigned.items()
+            if isinstance(value, ast.Call)
+            and isinstance(value.func, ast.Attribute)
+            and isinstance(value.func.value, ast.Name)
+            and value.func.value.id == "ff"
+            and value.func.attr not in ("col", "lit")
+        }
+
+    def leaves_out(self, user_id: int) -> list[str]:
+        """What the script's filters keep and leave out, one sentence per condition: the rows with no value counted,
+        the others as the code's own comparison in words. With more than one source each names the one its rows come
+        from, so a filter on a side a join only looks up in is not read as one on the answer."""
+        sources = self._sources()
+        lines: list[str] = []
+        for i, call, frame in sorted(self.filters, key=lambda found: _place(found[1])):
+            held = _held(frame, self.body, i, sources)[0] if len(sources) > 1 else set()
+            rows = f"rows of {next(iter(held))}" if len(held) == 1 else "rows"
+            kept: list[str] = []
+            for condition in self._conjuncts(call):
+                column, empty = _null_check(condition)
+                if column is not None and empty:
+                    lines.append(f"Only {rows} with no {column}.")
+                elif column is not None:
+                    missing = ast.parse(f"ff.col({column!r}).is_null()", mode="eval").body
+                    count = self.count(self.cut(i, _filtered_by(frame, missing)), user_id)
+                    if count is None:
+                        lines.append(f"Leaves out {rows} with no {column}.")
+                    elif count:
+                        shown = rows if count != 1 else rows.replace("rows", "row", 1)
+                        lines.append(f"Leaves out {count:,} {shown} with no {column}.")
+                else:
+                    words, negated = _condition_words(condition)
+                    if negated:
+                        lines.append(f"Leaves out {rows} where {words}.")
+                    else:
+                        kept.append(words)
+            if kept:
+                lines.append(f"Only {rows} where {' and '.join(kept)}.")
+        return [one_line(line, NOTE_CHARS * 2) for line in dict.fromkeys(lines)][:FILTER_LINES]
+
+    def _conjuncts(self, call: ast.Call) -> list[ast.expr]:
+        todo = [_followed(a, self.assigned) for a in [*call.args, *_keyword_predicates(call)]]
+        out: list[ast.expr] = []
+        while todo:
+            node = todo.pop(0)
+            if isinstance(node, ast.BinOp) and isinstance(node.op, ast.BitAnd):
+                todo[:0] = [node.left, node.right]
+            else:
+                out.append(node)
+        return out
+
+    def repeated(
+        self, i: int, join: ast.Call, how: str | None, user_id: int, read: frozenset[str] | None = None
+    ) -> list[tuple[str, int, int, ast.expr]]:
         """Each side of ``join`` a row of which the join's result holds more than once, with the rows that show it and
-        the side's own rows: a side the join keeps every row of (both of an inner or a cross join, a left join's left
-        side, a right join's right side) when the join returns more rows than the side holds; any other side when the
-        rows the join matches, counted as an inner join, are more than it holds."""
+        the side's own rows: a side the join keeps every row of (both of a cross join, a left join's left side, a right
+        join's right side) when the join returns more rows than the side holds; any other side when the rows the join
+        matches, counted as an inner join, are more than it holds, or more than the rows of it that match (a semi
+        join), since a join that also leaves rows out hides the ones it repeats. With ``read``, the columns an
+        aggregate reads, only a side that holds one of them."""
         other = _join_other(join)
-        left = self.count(self.cut(i, join.func.value), user_id)
-        right = self.count(self.cut(i, other), user_id) if other is not None else None
-        after = self.count(self.cut(i, join), user_id)
-        matched = after if how in ("inner", "cross") else self.count(self.cut(i, _with_how(join, "inner")), user_id)
-        proofs = (
-            after if how in ("inner", "left", "cross") else matched,
-            after if how in ("inner", "right", "cross") else matched,
-        )
         out = []
-        for frame, rows, proof in ((join.func.value, left, proofs[0]), (other, right, proofs[1])):
-            if frame is not None and rows is not None and proof is not None and proof > rows:
+        for frame, whole, flipped in (
+            (join.func.value, how in ("left", "cross"), False),
+            (other, how in ("right", "cross"), True),
+        ):
+            if frame is None:
+                continue
+            cut = self.cut(i, frame)
+            rows = self.count(cut, user_id)
+            held = self.columns(cut, user_id) if read is not None else None
+            if rows is None or (held is not None and not read & held):
+                continue
+            kept = join if whole or how == "inner" else _with_how(join, "inner")
+            proof = self.count(self.cut(i, kept), user_id)
+            if proof is None:
+                continue
+            if proof <= rows and not whole:
+                matching = _matching(join, flipped)
+                rows = self.count(self.cut(i, matching), user_id) if matching is not None else None
+            if rows is not None and proof > rows:
                 out.append((_frame_name(frame), proof, rows, frame))
         return out
+
+
+def _null_check(node: ast.expr) -> tuple[str | None, bool]:
+    """The column a condition checks for having a value and whether it keeps the rows without one; ``None`` for any
+    other condition."""
+    empty = True
+    while isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.Invert):
+        node, empty = node.operand, not empty
+    if _method_call(node, "is_null", "is_not_null") and not node.args:
+        return _plain_column(node.func.value), empty is (node.func.attr == "is_null")
+    return None, False
+
+
+_DATE_PARTS = {"year": "the year of", "month": "the month of", "day": "the day of", "weekday": "the weekday of"}
+_SAME_COLUMN = frozenset({"cast", "to_lowercase", "to_uppercase", "strip_chars", "to_date", "to_datetime"})
+_COMPARED = {
+    ast.Gt: ("is more than", "is after"),
+    ast.GtE: ("is at least", "is on or after"),
+    ast.Lt: ("is less than", "is before"),
+    ast.LtE: ("is at most", "is on or before"),
+}
+_FLIPPED = {ast.Gt: ast.Lt, ast.GtE: ast.LtE, ast.Lt: ast.Gt, ast.LtE: ast.GtE}
+_MATCH_WORDS = {"starts_with": "starts with", "ends_with": "ends with", "contains": "contains"}
+
+
+def _column_words(node: ast.expr) -> str | None:
+    """A column as a sentence names it: its name, a part of its date, or its name again under a cast or a change of
+    letter case; ``None`` for anything worked out."""
+    column = _plain_column(node)
+    if column is not None:
+        return column
+    if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)):
+        return None
+    inner, attr = node.func.value, node.func.attr
+    if isinstance(inner, ast.Attribute) and inner.attr in ("dt", "str"):
+        inner = inner.value
+    base = _column_words(inner)
+    if base is None:
+        return None
+    if attr in _DATE_PARTS:
+        return f"{_DATE_PARTS[attr]} {base}"
+    return base if attr in _SAME_COLUMN else None
+
+
+def _value_words(value: Any) -> str:
+    return value.strip() or "empty text" if isinstance(value, str) else str(value)
+
+
+def _written(node: ast.expr) -> Any:
+    """:func:`_written_value`, with a written ``True`` or ``False`` too."""
+    if isinstance(node, ast.Constant) and isinstance(node.value, bool):
+        return "true" if node.value else "false"
+    return _written_value(node)
+
+
+def _compared_words(node: ast.expr) -> tuple[str, bool] | None:
+    """A comparison of a column with written values in words, and whether it says which rows are left out."""
+    if isinstance(node, ast.Compare) and len(node.ops) == 1:
+        left, right, op = node.left, node.comparators[0], type(node.ops[0])
+        if _written(left) is not _NOT_WRITTEN:
+            left, right, op = right, left, _FLIPPED.get(op, op)
+        column, value = _column_words(left), _written(right)
+        if column is None or value is _NOT_WRITTEN:
+            return None
+        if op in (ast.Eq, ast.NotEq):
+            return f"{column} is {_value_words(value)}", op is ast.NotEq
+        if op in _COMPARED:
+            return f"{column} {_COMPARED[op][isinstance(value, str)]} {_value_words(value)}", False
+        return None
+    if _method_call(node, "is_in") and len(node.args) == 1 and isinstance(node.args[0], ast.List | ast.Tuple):
+        column, values = _column_words(node.func.value), [_written(e) for e in node.args[0].elts]
+        if column is None or not values or _NOT_WRITTEN in values:
+            return None
+        shown = [_value_words(v) for v in values[:FILTER_VALUES]]
+        if len(values) > FILTER_VALUES:
+            shown.append(f"one of {len(values) - FILTER_VALUES} more")
+        listed = shown[0] if len(shown) == 1 else f"{', '.join(shown[:-1])} or {shown[-1]}"
+        return f"{column} is {listed}", False
+    if _method_call(node, *_MATCH_WORDS) and node.args and isinstance(node.func.value, ast.Attribute):
+        column, value = _column_words(node.func.value.value), _written(node.args[0])
+        if column is not None and isinstance(value, str):
+            return f"{column} {_MATCH_WORDS[node.func.attr]} {_value_words(value)}", False
+    column = _plain_column(node)
+    return (f"{column} is true", False) if column is not None else None
+
+
+def _condition_words(node: ast.expr) -> tuple[str, bool]:
+    """A filter's condition in words, and whether it says which rows are left out; one that has no words as the code
+    writes it."""
+    if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.Invert):
+        words, negated = _condition_words(node.operand)
+        return words, not negated
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.BitOr):
+        sides = [_condition_words(side) for side in (node.left, node.right)]
+        if not any(negated or "`" in words for words, negated in sides):
+            return " or ".join(words for words, _negated in sides), False
+    return _compared_words(node) or (f"`{one_line(ast.unparse(node), NOTE_CHARS)}` holds", False)
 
 
 def _counts(expr: ast.expr) -> bool:
@@ -2434,10 +2613,11 @@ def _code_notes(script: str, user_id: int, sources: list[_Source], about: _About
 def _written_notes(script: str, user_id: int, sources: list[_Source], about: _About | None) -> list[dict[str, str]]:
     """The sheet read of a workbook with more than one; rows cut before an aggregate (none when the cut keeps every
     row); for a ``head`` the answer is read from, how many rows it shows of how many and how many left out tie with
-    its last one; each join between sources, named by the source whose listed columns hold its key, and whether it is
-    an approved join (left out when ``about`` is ``None``, as which joins are approved is not known, and when a key
-    column was made or renamed on the way); and each side of a join, semi and anti joins aside, whose rows the join
-    repeats with a sum, mean or count after it. Counted in the sandbox, for at most :data:`NOTES_SECONDS` in all."""
+    its last one; what each filter keeps and leaves out; each join between sources, named by the source whose listed
+    columns hold its key, and whether it is an approved join (left out when ``about`` is ``None``, as which joins are
+    approved is not known, and when a key column was made or renamed on the way); and each side of a join, semi and
+    anti joins aside, whose rows the join repeats with a sum, mean or count after it. Counted in the sandbox, for at
+    most :data:`NOTES_SECONDS` in all."""
     from flowfile_core.utils.excel_file_manager import get_sheet_names
 
     notes = []
@@ -2456,6 +2636,7 @@ def _written_notes(script: str, user_id: int, sources: list[_Source], about: _Ab
             notes.append(_note("rows", said))
     for i, head, receiver in lineage.tops:
         notes += lineage.shown(i, head, receiver, user_id)
+    notes += [_note("filter", line) for line in lineage.leaves_out(user_id)]
     columns = {s.var: {name for name, _ in s.columns} for s in sources}
     for i, join, measures in lineage.joins.values():
         how = _join_how(join, lineage.assigned)
@@ -2465,11 +2646,7 @@ def _written_notes(script: str, user_id: int, sources: list[_Source], about: _Ab
         if how in ("semi", "anti") or not measures:
             continue
         read = lineage.read_columns(measures)
-        for side, rows, alone, frame in lineage.repeated(i, join, how, user_id):
-            if read is not None:
-                held = lineage.columns(lineage.cut(i, frame), user_id)
-                if held is not None and not read & held:
-                    continue
+        for side, rows, alone, _frame in lineage.repeated(i, join, how, user_id, read):
             said = f"This join repeats rows of {side}: {rows:,} rows for {alone:,}."
             notes.append(_note("fan_out", said))
     return notes
@@ -2557,6 +2734,24 @@ def _with_how(join: ast.Call, how: str) -> ast.Call:
     other = given.pop("other", None)
     given["how"] = ast.Constant(how)
     return ast.Call(join.func, [other] if other is not None else [], [ast.keyword(k, v) for k, v in given.items()])
+
+
+def _matching(join: ast.Call, flipped: bool) -> ast.Call | None:
+    """The rows of a join's left side that match its other side, or of the other side when ``flipped``, as a semi
+    join; ``None`` when the join names no key columns."""
+    given = _join_arguments(join)
+    other, left = given.get("other"), join.func.value
+    if other is None or not ("on" in given or ("left_on" in given and "right_on" in given)):
+        return None
+    if "on" in given:
+        keys = {"on": given["on"]}
+    elif flipped:
+        keys = {"left_on": given["right_on"], "right_on": given["left_on"]}
+    else:
+        keys = {"left_on": given["left_on"], "right_on": given["right_on"]}
+    frame, matched = (other, left) if flipped else (left, other)
+    keywords = [ast.keyword(k, v) for k, v in {**keys, "how": ast.Constant("semi")}.items()]
+    return ast.Call(ast.Attribute(frame, "join", ast.Load()), [matched], keywords)
 
 
 def _joined(
@@ -3178,20 +3373,24 @@ def _user_message(
 _SPEAKERS = {"user": "The person", "assistant": "The assistant"}
 
 
-def turns_to_send(turns: Sequence[Turn], values: bool, kept: Sequence[str]) -> list[Turn]:
-    """The chat's turns a model may read, at most the last :data:`TURNS`: those :func:`data_rule.turns_that_may_go`
-    lets go for ``values``, less, whatever the model, an assistant turn that names a column of ``kept`` (kept from
-    AI)."""
-    shown = [t for t in turns_that_may_go(turns, values) if t.role == "user" or not names_any(t.content, kept)]
-    return shown[-TURNS:]
+def turns_to_send(turns: Sequence[ChatTurn], values: bool, kept: Sequence[str], provider: Any = None) -> Memory:
+    """The chat's turns a model may read, in :data:`TURNS_CHARS` (:data:`LOCAL_TURNS_CHARS` for the on-device model;
+    :func:`flowfile_core.ai.memory.remember`), and how many that left out: those
+    :func:`data_rule.turns_that_may_go` lets go for ``values``, less, whatever the model, an assistant turn that names
+    a column of ``kept`` (kept from AI)."""
+    shown = turns_that_may_go(turns, values, kept)
+    room = LOCAL_TURNS_CHARS if is_on_device(provider) else TURNS_CHARS
+    return remember(shown, room, TURN_CHARS)
 
 
-def chat_so_far(turns: Sequence[Turn]) -> str:
-    """The ``## The chat so far`` section, one line per turn, oldest first, each cut to :data:`TURN_CHARS`; empty with
-    no turn."""
-    if not turns:
+def chat_so_far(memory: Memory) -> str:
+    """The ``## The chat so far`` section, one line per turn, oldest first, after how many earlier messages are left
+    out; empty with no turn."""
+    if not memory.turns:
         return ""
-    lines = [f"- {_SPEAKERS.get(t.role, t.role)}: {one_line(t.content, TURN_CHARS)}" for t in turns]
+    lines = [f"- {_SPEAKERS.get(t.role, t.role)}: {one_line(t.content, len(t.content))}" for t in memory.turns]
+    if memory.left_out:
+        lines.insert(0, left_out_line(memory.left_out))
     return "## The chat so far\n" + "\n".join(lines)
 
 
@@ -3564,8 +3763,9 @@ def json_cell(value: Any) -> Any:
     return value
 
 
-def _json_table(rows: pl.DataFrame, truncated: bool) -> dict[str, Any]:
-    """The result as JSON: temporal values as ISO text, NaN and infinity as null, binary columns left out."""
+def _json_table(rows: pl.DataFrame, truncated: bool, total: int | None = None) -> dict[str, Any]:
+    """The result as JSON: temporal values as ISO text, NaN and infinity as null, binary columns left out.
+    ``total_rows`` is how many rows the result has in all, ``None`` when it was cut and not counted."""
     columns = [c for c in rows.columns if not isinstance(rows.schema[c], pl.Binary)]
     frame = rows.select(columns)
     return {
@@ -3573,6 +3773,7 @@ def _json_table(rows: pl.DataFrame, truncated: bool) -> dict[str, Any]:
         "types": [str(frame.schema[c]) for c in columns],
         "rows": [[json_cell(v) for v in row] for row in frame.iter_rows()],
         "truncated": truncated,
+        "total_rows": total if truncated else rows.height,
     }
 
 
@@ -3588,6 +3789,7 @@ def rerun(
     answered = rendered is not None and rendered.sentence is not None
     outcome = "answer" if answered else "refused" if reason == "sandbox_refused" else "abstain"
     rows = result.rows if rendered is not None else None
+    total = _count_rows(code, user_id) if rows is not None and result.truncated else None
     notes = []
     if rows is not None and rows.height:
         sources = [_Source(var="", line="", shown=dict(t)) for t in tables]
@@ -3597,7 +3799,7 @@ def rerun(
         task_id,
         outcome=outcome,
         state=state,
-        result=_result(rows, result.truncated, detail),
+        result=_result(rows, result.truncated, detail, total),
         notes=notes,
         replaces=_RECOUNTED,
     )
@@ -3655,11 +3857,13 @@ def _state(rendered: render.Rendered | None) -> dict[str, Any]:
     }
 
 
-def _result(rows: pl.DataFrame | None, truncated: bool, detail: str | None) -> dict[str, Any] | None:
+def _result(
+    rows: pl.DataFrame | None, truncated: bool, detail: str | None, total: int | None = None
+) -> dict[str, Any] | None:
     """The result rows as JSON with the detail beside them, or ``None`` when there is neither."""
     if rows is None and not detail:
         return None
-    result = _json_table(rows, truncated) if rows is not None else {}
+    result = _json_table(rows, truncated, total) if rows is not None else {}
     if detail:
         result["detail"] = detail
     return result
@@ -3694,7 +3898,7 @@ def _keep(task_id: tasks.Opened, o: Outcome) -> None:
         task_id,
         outcome=o.outcome or "abstain",
         state=state,
-        result=_result(o.rows, o.truncated, o.detail),
+        result=_result(o.rows, o.truncated, o.detail, o.total_rows),
         sent=_with_chosen(_with_offered(o.sent, o.offered), o.picked),
         usage=o.usage,
         code=o.code,

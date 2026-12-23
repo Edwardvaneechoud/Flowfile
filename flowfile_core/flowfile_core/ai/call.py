@@ -51,7 +51,7 @@ logger = logging.getLogger(__name__)
 NOT_SET_UP = "AI is not set up yet. Add a provider key, an Ollama address or the on-device model in Settings, AI."
 TIME_LIMIT_SECONDS = 120.0
 LOCAL_TIME_LIMIT_SECONDS = 300.0
-USAGE_KEYS = ("calls", "prompt_tokens", "completion_tokens", "total_tokens")
+USAGE_KEYS = ("calls", "prompt_tokens", "completion_tokens", "total_tokens", "cached_tokens")
 _JSON_MODE = {"type": "json_object"}
 _UNREADABLE = {
     "empty_response": "The model's answer was empty.",

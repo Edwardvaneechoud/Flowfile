@@ -307,6 +307,8 @@ def read(owner_id: int, task_uuid: str) -> dict[str, Any] | None:
         live = task.result_json is not None and task.result_expires_at is not None and task.result_expires_at > _now()
         result = json.loads(task.result_json) if live else {}
         table = {k: result[k] for k in ("columns", "types", "rows", "truncated")} if "columns" in result else None
+        if table is not None:
+            table["total_rows"] = result.get("total_rows")
         status, error_code, error_message = _status(task)
         return {
             **state,

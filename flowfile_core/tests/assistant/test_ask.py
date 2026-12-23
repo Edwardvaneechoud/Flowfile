@@ -237,7 +237,7 @@ def test_a_total_over_no_matching_rows_is_no_number_and_a_count_is_0_with_the_em
             assert (task["outcome"], task["sentence"], task["notes"]) == (
                 "answer",
                 "orders is 0.",
-                [{"kind": "empty", "text": step}],
+                [{"kind": "empty", "text": step}, {"kind": "filter", "text": "Only rows where amount is more than 100000."}],
             ), last_line
 
 
@@ -813,6 +813,7 @@ def test_an_assumption_holding_a_number_the_code_does_not_use_goes_back_once_the
     assert len(recorder.calls) == 2 and f"line 2 of your lines: {ask._ASSUMPTION_UNSHOWN}" in repair
     assert (task["sentence"], task["assumptions"]) == ("total is 70.00.", [])
     assert task["notes"] == [
+        {"kind": "filter", "text": "Only rows where status is paid."},
         {"kind": "retry", "text": "The first try was sent back for its `# Assumes:` line. The steps are the same."},
         {"kind": "assumption", "text": ask._ASSUMPTION_LEFT_OUT},
     ]
@@ -1368,6 +1369,120 @@ def test_the_fan_out_line_is_written_only_for_a_side_an_aggregate_reads_and_a_un
     assert fan_out(reads) == ["This join repeats rows of orders: 12 rows for 6."]
 
 
+def test_a_join_that_also_leaves_rows_out_still_says_that_it_repeats_the_ones_it_keeps(tmp_path):
+    orders, customers = tmp_path / "orders.csv", tmp_path / "customers.csv"
+    pl.DataFrame({"order_id": list(range(8)), "customer_id": [1, 1, 2, 2, 3, 4, 5, 6], "amount": [10.0] * 8}).write_csv(orders)
+    pl.DataFrame({"id": [1, 1, 2, 3], "country": ["NL", "NL", "NL", "DE"]}).write_csv(customers)
+    paths = {"orders": str(orders), "customers": str(customers)}
+    total = '\nanswer = j.group_by([]).agg(ff.col("amount").sum().alias("total"))'
+    dutch = 'nl = customers.filter(ff.col("country") == "NL")\n'
+
+    def fan_out(join: str) -> list[str]:
+        notes = ask._code_notes(_script(paths, dutch + join + total), 1, [], None)
+        return [n["text"] for n in notes if n["kind"] == "fan_out"]
+
+    said = ["This join repeats rows of orders: 6 rows for 4."]
+    assert fan_out('j = orders.join(nl, left_on="customer_id", right_on="id", how="inner")') == said
+    assert fan_out('j = nl.join(orders, left_on="id", right_on="customer_id", how="left")') == said
+    assert fan_out('j = orders.join(nl.unique(["id"], keep="first"), left_on="customer_id", right_on="id")') == []
+
+
+def test_the_app_writes_what_the_codes_filters_keep_and_leave_out(tmp_path):
+    paths = _shop(tmp_path, "orders", "customers")
+
+    def said(part: str, *only: str) -> list[str]:
+        read = {name: paths[name] for name in only} or paths
+        notes = ask._code_notes(_script(read, part), 1, [], None)
+        return [n["text"] for n in notes if n["kind"] == "filter"]
+
+    count = '\nanswer = f.group_by(["segment"]).agg(ff.col("customer_id").count().alias("customers"))'
+    assert said(f'f = customers.filter(ff.col("email").is_not_null()){count}', "customers") == [
+        "Leaves out 2 rows with no email."
+    ]
+    assert said(f'f = customers.filter(ff.col("customer_id").is_not_null()){count}', "customers") == []
+    assert said(f'f = customers.filter(~ff.col("email").is_not_null()){count}', "customers") == [
+        "Only rows with no email."
+    ]
+    total = '\nanswer = f.group_by([]).agg(ff.col("amount").sum().alias("total"))'
+    several = (
+        'f = orders.filter((ff.col("status").is_in(["P", "R"])) & (ff.col("amount") >= 10), ff.col("city") != "Lindmere")'
+    )
+    assert said(several + total, "orders") == [
+        "Leaves out rows where city is Lindmere.",
+        "Only rows where status is P or R and amount is at least 10.",
+    ]
+    looked_up = (
+        'known = customers.filter(ff.col("segment") == "K")\n'
+        'j = orders.join(known, on="customer_id", how="left")\n'
+        'f = j.filter(ff.col("amount") > ff.col("customer_id"))'
+    )
+    assert said(looked_up + total) == [
+        "Only rows of customers where segment is K.",
+        "Only rows where `ff.col('amount') > ff.col('customer_id')` holds.",
+    ]
+
+
+def test_a_filters_condition_in_words():
+    def words(code: str) -> tuple[str, bool]:
+        return ask._condition_words(ast.parse(code, mode="eval").body)
+
+    assert words('ff.col("d").dt.year() == 2025') == ("the year of d is 2025", False)
+    assert words('100 < ff.col("amount")') == ("amount is more than 100", False)
+    assert words('ff.col("d") >= "2025-01-01"') == ("d is on or after 2025-01-01", False)
+    assert words('~ff.col("s").is_in(["a", "b"])') == ("s is a or b", True)
+    assert words('ff.col("s").str.to_lowercase() == "nl"') == ("s is nl", False)
+    assert words('(ff.col("s") == "a") | (ff.col("n") <= 3)') == ("s is a or n is at most 3", False)
+    assert words('ff.col("s").str.starts_with("Zz")') == ("s starts with Zz", False)
+
+
+def test_a_result_cut_to_the_sandboxs_limit_says_how_many_rows_it_has_in_all_also_after_a_rerun(
+    client, monkeypatch, tmp_path
+):
+    path = tmp_path / "orders.csv"
+    pl.DataFrame({"order_id": range(341), "status": ["paid"] * 341}).write_csv(path)
+    fake_litellm(monkeypatch, [_py('answer = orders.filter(ff.col("status") == "paid")')])
+
+    task = _ask(client, question="Show only the paid orders", files=[str(path)])
+    again = client.post(f"/ai/assistant/tasks/{task['id']}/rerun").json()
+
+    for found in (task, again):
+        table = found["table"]
+        assert (len(table["rows"]), table["truncated"], table["total_rows"]) == (sandbox.DEFAULT_ROWS, True, 341)
+        assert [n["text"] for n in found["notes"] if n["kind"] == "filter"] == ["Only rows where status is paid."]
+    fake_litellm(monkeypatch, [GOOD])
+    SALES.write_csv(tmp_path / "sales.csv")
+    whole = _ask(client, question="Which city sold the most?", files=[str(tmp_path / "sales.csv")])
+    assert whole["table"]["total_rows"] == 3
+
+
+def test_an_ask_is_told_what_was_done_in_another_flow_what_was_taken_back_and_what_is_left_out(
+    client, monkeypatch, tmp_path
+):
+    path = tmp_path / "sales.csv"
+    SALES.write_csv(path)
+    staged = "I staged a change to the flow for you to accept or reject."
+    ideas = "Ideas:\n1. Total per city\n2. Top cities\n3. " + "w" * 1500
+    turns = [
+        *({"role": "assistant", "content": "x" * 900} for _ in range(100)),
+        {"role": "assistant", "content": staged, "values": False, "elsewhere": "Old flow"},
+        {"role": "assistant", "content": staged, "values": False, "undone": True},
+        {"role": "user", "content": "give me ideas"},
+        {"role": "assistant", "content": ideas},
+        *({"role": "user", "content": f"question {i}"} for i in range(4)),
+    ]
+    recorder = fake_litellm(monkeypatch, [GOOD, GOOD])
+
+    _ask(client, question="Which city sold the most?", files=[str(path)], turns=turns, send_values=True)
+    _ask(client, question="Which city sold the most?", files=[str(path)], turns=turns)
+
+    first, second = (next(m["content"] for m in call if m["role"] == "user") for call in recorder.calls)
+    chat = first.split("## The chat so far\n", 1)[1].split("\nToday: ", 1)[0]
+    assert chat.splitlines()[0].endswith("earlier messages are left out.)")
+    assert 'another flow, "Old flow"' in chat and "took it back; it is not in the flow" in chat
+    assert "w" * 1500 in chat and len(chat) < ask.TURNS_CHARS + 2_000
+    assert 'another flow, "Old flow"' in second and "Ideas:" not in second
+
+
 def test_the_period_line_says_when_it_was_asked_and_lists_the_filters_the_code_has(tmp_path):
     today = date.today().isoformat()
     plain = 'answer = orders.group_by([]).agg(ff.col("amount").sum().alias("total"))'
@@ -1424,15 +1539,16 @@ def test_an_ask_reads_the_chat_so_far_and_with_values_off_only_the_persons_turns
 
     chat = prompt.split("## The chat so far\n", 1)[1].split("\nToday: ", 1)[0].splitlines()
     assert chat == [
-        f"- The person: {'y' * 1000}",
+        "- The person: Hello there",
+        f"- The person: {'y' * 997}...",
         "- The person: How do I total the sales per city?",
         f"- The assistant: {reply}",
         "- The assistant: I answered that from the data.",
         "- The person: Thanks",
         "- The assistant: You are welcome.",
     ]
-    assert prompt.index("## The chat so far") < prompt.index("## Question") and "Hello there" not in prompt
-    assert task["sent"]["turns"] == 6
+    assert prompt.index("## The chat so far") < prompt.index("## Question")
+    assert task["sent"]["turns"] == 7
     with get_db_context() as db:
         row = db.query(AssistantTask).filter(AssistantTask.task_uuid == task["id"]).one()
         assert "turns" not in row.request_json and "How do I total" not in f"{row.request_json}{row.state_json}"
@@ -1442,7 +1558,7 @@ def test_an_ask_reads_the_chat_so_far_and_with_values_off_only_the_persons_turns
     assert "- The person: How do I total the sales per city?" in prompt
     assert "- The assistant: I answered that from the data." in prompt
     assert reply not in prompt and "You are welcome." not in prompt
-    assert task["sent"]["turns"] == 4
+    assert task["sent"]["turns"] == 5
 
 
 CUSTOMER_SALES = pl.DataFrame(

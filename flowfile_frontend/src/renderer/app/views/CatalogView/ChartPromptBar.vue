@@ -399,8 +399,8 @@ onBeforeUnmount(() => {
 }
 .chart-prompt__icon {
   font-size: 18px;
-  color: var(--color-accent);
   margin-top: 6px;
+  color: var(--color-ai-text);
 }
 .chart-prompt__input {
   flex: 1;
@@ -419,9 +419,9 @@ onBeforeUnmount(() => {
   padding: 0 12px;
   font-size: 13px;
   font-weight: 500;
-  color: var(--color-accent);
-  background-color: var(--color-accent-subtle);
-  border: 1px solid var(--color-accent);
+  color: var(--color-ai-text);
+  background-color: var(--color-ai-subtle);
+  border: 1px solid var(--color-ai-border);
   border-radius: 4px;
   cursor: pointer;
   white-space: nowrap;
@@ -430,8 +430,8 @@ onBeforeUnmount(() => {
     color 0.15s;
 }
 .chart-prompt__generate:hover:not(:disabled) {
-  background-color: var(--color-accent);
-  color: var(--color-text-inverse);
+  background-color: var(--color-ai);
+  color: #ffffff;
 }
 .chart-prompt__generate:focus-visible {
   outline: 2px solid var(--color-focus-ring-accent, var(--color-accent));

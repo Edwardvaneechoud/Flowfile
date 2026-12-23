@@ -399,6 +399,7 @@ flowfile_ctx.explore(df)      # full explorer</code></pre>
           :active="cell.id === store.active.focusedCellId"
           :dragging="drag.draggingId.value === cell.id"
           :stoppable="!!flowId && !!store.active.kernelId"
+          :code-help="() => codeHelpFor(cell.id)"
           @run="store.runCell(cell.id)"
           @stop="store.interruptSession()"
           @run-advance="onRunAdvance(cell.id)"
@@ -452,6 +453,17 @@ flowfile_ctx.explore(df)      # full explorer</code></pre>
         >
           <i class="fa-solid fa-plus"></i>
           <span>Add cell</span>
+        </button>
+        <button
+          v-if="aiSettings.aiUsable"
+          type="button"
+          class="nb-add-btn nb-add-btn--ai"
+          data-testid="nb-add-ai-cell"
+          :disabled="structuralDisabled"
+          @click="onAddAiCell"
+        >
+          <span class="material-icons" aria-hidden="true">auto_awesome</span>
+          <span>Write with AI</span>
         </button>
       </div>
     </div>
@@ -561,8 +573,11 @@ import {
 import { FlowApi } from "../../api/flow.api";
 import { copyTextEverywhere } from "../../utils/clipboardUtils";
 import { saveFile } from "../../utils/tableExport";
-import { cellPresentation } from "../../components/notebook/cellPresentation";
+import { cellPresentation, openCellAi } from "../../components/notebook/cellPresentation";
 import { cellSelector, focusCell, ownerIdForNotebook } from "../../components/notebook/editorViews";
+import type { CodeHelpContext } from "../../features/ai/code/codeHelp";
+import { kernelFrames } from "../../features/ai/code/kernelFrames";
+import { useAiSettingsStore } from "../../stores/ai-settings-store";
 import {
   attachDataframeSchemas,
   refresh as refreshDataframeSchemas,
@@ -972,6 +987,36 @@ function priorCells(idx: number): { id: string; code: string }[] {
     .map((c) => ({ id: c.id, code: c.code }));
 }
 
+const aiSettings = useAiSettingsStore();
+
+/** What the AI is told about a cell: the Python cells in order, and what the kernel holds. */
+async function codeHelpFor(cellId: string): Promise<CodeHelpContext> {
+  const nb = store.active;
+  const cell = nb?.cells.find((c) => c.id === cellId);
+  const context: CodeHelpContext = {
+    place: nb?.flowId != null ? "flow_notebook" : "notebook",
+    flowId: nb?.flowId,
+    code: cell?.code ?? "",
+    error: cell?.output?.error ?? null,
+    cells: nb ? pythonCellsOf(nb.tabId).map((c) => ({ id: c.id, code: c.code })) : [],
+    cellId,
+    kernel: !!nb?.kernelId,
+    kernelId: nb?.kernelId,
+  };
+  // A flow's frames are the canvas's own steps, whose columns core knows.
+  if (nb && nb.flowId == null) context.frames = await kernelFrames(nb.kernelId, nb.sessionFlowId);
+  return context;
+}
+
+/** A new last cell with its AI bar open; an empty last Python cell is used instead of adding one. */
+function onAddAiCell() {
+  const nb = store.active;
+  if (!nb || structuralDisabled.value) return;
+  const last = nb.cells[nb.cells.length - 1];
+  const cell = last?.cellType === "python" && !last.code.trim() ? last : store.addCell("python");
+  if (cell) openCellAi(nb.tabId, cell.id);
+}
+
 function pythonCellsOf(tabId: string): NotebookCellModel[] {
   const nb = store.openNotebooks.find((n) => n.tabId === tabId);
   return (nb?.cells ?? []).filter((c) => c.cellType === "python");
@@ -1157,6 +1202,7 @@ function pickDefaultKernel() {
 }
 
 onMounted(async () => {
+  void aiSettings.ensureLoaded();
   if (props.flowId) {
     try {
       await store.loadFlowStatus();
@@ -1616,18 +1662,18 @@ async function onDelete() {
   opacity: 0.5;
   cursor: not-allowed;
 }
-/* Run all mirrors the designer header's Run button (accent purple). */
+/* Run all mirrors the designer header's Run button. */
 .nb-btn--run {
-  border-color: var(--color-accent-purple);
-  background: var(--color-accent-purple);
-  color: #fff;
+  border-color: var(--color-accent-dark);
+  background: var(--color-accent-dark);
+  color: var(--color-text-inverse);
 }
 .nb-btn--run > i {
   color: inherit;
 }
 .nb-btn--run:hover:not(:disabled) {
-  border-color: var(--color-accent-purple-hover);
-  background: var(--color-accent-purple-hover);
+  border-color: var(--color-accent-dark-hover);
+  background: var(--color-accent-dark-hover);
 }
 .nb-batch-progress {
   font-size: var(--font-size-xs);
@@ -1999,6 +2045,8 @@ async function onDelete() {
 }
 .nb-add-row {
   display: flex;
+  flex-wrap: wrap;
+  gap: var(--spacing-2);
   justify-content: center;
   margin-top: var(--spacing-3);
 }
@@ -2006,11 +2054,12 @@ async function onDelete() {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  height: 28px;
-  padding: 0 12px;
-  border: 1px dashed var(--color-border-secondary);
-  border-radius: var(--border-radius-md);
-  background: transparent;
+  height: 30px;
+  padding: 0 12px 0 10px;
+  border: 1px solid var(--color-border-primary);
+  border-radius: var(--border-radius-lg);
+  background: var(--color-background-primary);
+  box-shadow: var(--shadow-xs);
   color: var(--color-text-secondary);
   font-family: inherit;
   font-size: var(--font-size-sm);
@@ -2021,11 +2070,23 @@ async function onDelete() {
 .nb-add-btn > i {
   font-size: 10px;
 }
+.nb-add-btn .material-icons {
+  font-size: 15px;
+}
 .nb-add-btn:hover:not(:disabled) {
-  border-style: solid;
   border-color: var(--color-accent);
   background: var(--color-accent-subtle);
   color: var(--color-accent-dark);
+}
+.nb-add-btn--ai {
+  border-color: var(--color-ai-border);
+  background: color-mix(in srgb, var(--color-ai) 5%, var(--color-background-primary));
+  color: var(--color-ai-text);
+}
+.nb-add-btn--ai:hover:not(:disabled) {
+  border-color: var(--color-ai);
+  background: color-mix(in srgb, var(--color-ai) 12%, var(--color-background-primary));
+  color: var(--color-ai-text);
 }
 .nb-add-btn:disabled {
   opacity: 0.45;

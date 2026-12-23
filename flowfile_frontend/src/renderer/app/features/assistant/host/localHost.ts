@@ -8,6 +8,8 @@ import { useFlowSyncStore } from "../../../stores/flow-sync-store";
 import { useNodeDesignerStore } from "../../../stores/node-designer-store";
 import { useNodeStore } from "../../../stores/node-store";
 import { useResultsStore } from "../../../stores/results-store";
+import { lastHistoryStep } from "../../../views/DesignerView/historyStep";
+import { NOTHING_TO_UNDO } from "../../ai/chatTrail";
 import { locate } from "../../ai/nodeDesigner/nodeDesign";
 import { canvasNode, readCanvasSelection } from "../canvasSelection";
 import type {
@@ -116,9 +118,13 @@ export function createLocalAssistantHost(
           (result) => result.success === false && result.error,
         );
         if (node) {
-          const label = node.node_name
-            ? `${node.node_name} (node ${node.node_id})`
-            : `node ${node.node_id}`;
+          // The canvas's name for the step: the run's own can be a function's, such as "_func".
+          const onCanvas = nodes.value.find((shown) => shown.id === node.node_id)?.typeName;
+          const name = onCanvas ?? node.node_name;
+          const label =
+            name && !name.startsWith("_")
+              ? `${name} (node ${node.node_id})`
+              : `node ${node.node_id}`;
           failedNode = { nodeId: node.node_id, label };
         }
       }
@@ -152,6 +158,7 @@ export function createLocalAssistantHost(
         flowRunning: computed(() => editorStore().isRunning),
         lastRun,
         closedFlows: computed(() => useFlowSyncStore(pinia).closeCount),
+        historyStep: lastHistoryStep,
         nodeDraft,
       }),
     ) as Readonly<AssistantContext>;
@@ -219,6 +226,13 @@ export function createLocalAssistantHost(
       case "resetLayout": {
         const flows = flowStore();
         if (flows.flowId === command.flowId) flows.requestLayoutReset();
+        return;
+      }
+      case "undoLastChange": {
+        const { pressHistory } = await import("../../../views/DesignerView/flowHistory");
+        const outcome = await pressHistory("undo", { flowId: command.flowId, fresh: true });
+        if (outcome === "nothing") throw new Error(NOTHING_TO_UNDO);
+        if (outcome === "failed") throw new Error("The last change could not be undone.");
         return;
       }
       case "setNodeDescription": {

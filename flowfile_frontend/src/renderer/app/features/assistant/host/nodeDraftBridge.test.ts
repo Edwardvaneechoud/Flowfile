@@ -14,7 +14,7 @@ const mocks = vi.hoisted(() => ({
     messages: { id: number; role: string; content: string; [key: string]: unknown }[];
     chatCleared: number;
     appendMessages: (...turns: Record<string, unknown>[]) => unknown[];
-    nodeTurns: (limit: number) => { role: string; content: string }[];
+    nodeTurns: () => { role: string; content: string }[];
     noteNodeOffer: (id: number) => void;
   },
   tables: null as unknown as { value: unknown[] },

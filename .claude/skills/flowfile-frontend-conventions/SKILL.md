@@ -77,7 +77,7 @@ Files live in `app/stores/`, kebab-case `xxx-store.ts` (one legacy exception:
 | `auth`, `theme` | user/session; light/dark/system (localStorage `flowfile-theme-preference`). |
 | `column` | **deprecated shim** — re-exports `useNodeStore`; `Canvas.vue` still imports it under this name for back-compat. Don't add new state here. |
 | Feature stores | `fileBrowserStore`, `global-store`, `project-store`, `catalog-store` (829 LOC), `dashboards-store`, `sharing-store`, `tutorial-store`, `notebook-store`, `community-nodes-store`, `node-designer-store`, `notifications-store`, `sql-editor-store`, `telemetry-store`, `update-store`, `drawer-store` (full list: `ls app/stores`). |
-| AI stores | `ai-store` (1666 LOC), `ai-agent-store`, `ai-diff-store`, `ai-command-palette-store`, `ai-ghost-node-store`, `ai-autocomplete-store`, `ai-code-generator-store` (+ `*-persistence.ts` siblings). These have colocated `*.test.ts` — Vitest picks up `src/**/*.test.ts` only. |
+| AI stores | `ai-store` (1666 LOC), `ai-agent-store`, `ai-diff-store`, `ai-command-palette-store`, `ai-ghost-node-store`, `ai-autocomplete-store` (+ `*-persistence.ts` siblings). These have colocated `*.test.ts` — Vitest picks up `src/**/*.test.ts` only. |
 
 **The signal-counter pattern** (flow-store): `pendingReloadCounter` +
 `requestReload()` means "re-read the graph from core". It is used after an

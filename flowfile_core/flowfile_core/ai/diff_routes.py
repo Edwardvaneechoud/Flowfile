@@ -51,6 +51,7 @@ from sqlalchemy.orm import Session
 
 from flowfile_core import flow_file_handler
 from flowfile_core.ai import audit, diff, record, sessions
+from flowfile_core.ai.context.catalog_targets import NotWritable
 from flowfile_core.ai.tools.dry_run import DryRunCache
 from flowfile_core.ai.tools.executor import InsertionContext, execute_tool_call
 from flowfile_core.auth.jwt import get_current_active_user
@@ -384,6 +385,8 @@ async def accept_diff(
                 "diff_id": diff_id,
             },
         ) from exc
+    except NotWritable as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     except HTTPException:
         raise
     except Exception as exc:

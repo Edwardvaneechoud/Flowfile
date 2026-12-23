@@ -15,7 +15,7 @@ from typing import TYPE_CHECKING
 
 from flowfile_core.ai import sessions
 from flowfile_core.ai.providers.base import ToolSpec
-from flowfile_core.ai.tools import availability
+from flowfile_core.ai.tools import availability, step_menu
 from flowfile_core.ai.tools.meta_ops import build_pick_upstream_spec
 from flowfile_core.ai.tools.registry import build_staged_fill_tool_spec, build_tool_catalog
 
@@ -93,8 +93,9 @@ def turn_tools(session: sessions.AgentSession, flow: FlowGraph) -> tuple[list[To
 
     The one selection for a turn: the provider gets these tools and the system prompt describes them
     (:func:`flowfile_core.ai.tools.availability.documented`). The surface and stage pick the candidates, and the
-    flow's state (:func:`flow_state`) cuts them to what has something to work on. Two stages build their one tool
-    per turn because its schema depends on the session:
+    flow's state (:func:`flow_state`) cuts them to what has something to work on. Single-shot full then gets the
+    common steps whole and the others through one tool (:func:`flowfile_core.ai.tools.step_menu.with_menu`). Two
+    stages build their one tool per turn because its schema depends on the session:
 
     * ``pick_upstream`` — the upstream-id enum is the union of the live node ids and the ids the run staged, so a
       multi-node turn (filter → sort) sees the prior add's id.
@@ -122,7 +123,8 @@ def turn_tools(session: sessions.AgentSession, flow: FlowGraph) -> tuple[list[To
         return [spec], None
 
     tools = build_tool_catalog(surface=_resolve_current_surface(session))
-    return availability.available(tools, flow_state(flow, session)), None
+    offered = availability.available(tools, flow_state(flow, session))
+    return offered if staged else step_menu.with_menu(offered), None
 
 
 def _log_stage_transition(

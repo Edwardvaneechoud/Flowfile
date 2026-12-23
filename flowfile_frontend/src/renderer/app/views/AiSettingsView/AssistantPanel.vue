@@ -517,8 +517,8 @@ const TASK_GROUPS: ReadonlyArray<TaskGroup> = [
       },
       {
         surface: "node_code",
-        label: "Code from words",
-        hint: "Writes a Polars Code, SQL or Python Script node's code.",
+        label: "Code",
+        hint: "Writes, fixes and explains the code in steps and notebooks.",
       },
     ],
   },

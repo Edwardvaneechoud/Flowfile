@@ -8,17 +8,20 @@
       <div class="sql-editor-wrapper">
         <div class="sql-editor-header">
           <h4 class="section-subtitle">SQL Query</h4>
-          <AiGenerateCodeButton
-            v-if="aiGenerateEnabled && nodeSqlQuery"
-            :flow-id="Number(nodeSqlQuery.flow_id)"
-            :node-id="nodeSqlQuery.node_id"
-            node-type="sql_query"
-            @code-generated="applyGeneratedCode"
-          />
         </div>
         <p class="section-hint">
           Connected inputs are available as <code>input_1</code>, <code>input_2</code>, etc.
         </p>
+        <CodeHelpBar
+          :key="`${nodeSqlQuery.flow_id}:${nodeSqlQuery.node_id}`"
+          class="code-help-bar"
+          language="sql"
+          :context="codeHelpContext"
+          :code="sqlCode"
+          :error="lastError"
+          :untouched="sqlCode === DEFAULT_SQL_CODE"
+          @use="useCode"
+        />
         <div class="editor-container">
           <codemirror
             v-model="sqlCode"
@@ -42,17 +45,17 @@ import { ref, computed, watch } from "vue";
 import { CodeLoader } from "vue-content-loader";
 import { ElMessage } from "element-plus";
 import { sql } from "@codemirror/lang-sql";
-import { oneDark } from "@codemirror/theme-one-dark";
 import { Codemirror } from "vue-codemirror";
+import { flowfileEditorTheme } from "@/utils/codemirrorTheme";
 import { useNodeStore } from "../../../../../stores/node-store";
 import { useNodeSettings } from "../../../../../composables/useNodeSettings";
 import type { NodeData } from "../../../baseNode/nodeInterfaces";
-import { createSqlQueryNode } from "./utils";
+import { DEFAULT_SQL_CODE, createSqlQueryNode } from "./utils";
 
 import type { NodeSqlQuery } from "../../../baseNode/nodeInput";
 import GenericNodeSettings from "../../../baseNode/genericNodeSettings.vue";
-import AiGenerateCodeButton from "../../../../../features/designer/editor/AiGenerateCodeButton.vue";
-import { AI_GENERATE_CODE_ENABLED as aiGenerateEnabled } from "../../../../../stores/ai-code-generator-store";
+import CodeHelpBar from "../../../../../features/ai/code/CodeHelpBar.vue";
+import { useStepCodeHelp } from "../../../../../composables/useStepCodeHelp";
 
 const nodeStore = useNodeStore();
 const dataLoaded = ref(false);
@@ -61,7 +64,7 @@ const nodeSqlQuery = ref<NodeSqlQuery | null>(null);
 const nodeData = ref<null | NodeData>(null);
 const sqlCode = ref("");
 
-const extensions = computed(() => [sql({ upperCaseKeywords: true }), oneDark]);
+const extensions = computed(() => [sql({ upperCaseKeywords: true }), flowfileEditorTheme()]);
 
 watch(sqlCode, (newCode) => {
   if (nodeSqlQuery.value) {
@@ -69,7 +72,13 @@ watch(sqlCode, (newCode) => {
   }
 });
 
-const applyGeneratedCode = (code: string) => {
+const { context: codeHelpContext, lastError } = useStepCodeHelp(
+  "sql_query",
+  nodeSqlQuery,
+  () => sqlCode.value,
+);
+
+const useCode = (code: string) => {
   // sqlCode is the codemirror v-model; assigning it updates the editor and the
   // watcher above syncs it back to the node model.
   sqlCode.value = code;
@@ -143,10 +152,13 @@ defineExpose({ loadNodeData, pushNodeData, saveSettings });
   font-size: 0.8rem;
 }
 
+.code-help-bar {
+  margin-bottom: 10px;
+}
+
 .editor-container {
-  border: 1px solid var(--color-border-primary);
-  border-radius: 4px;
+  border: 1px solid var(--color-border-light);
+  border-radius: var(--border-radius-lg);
   overflow: hidden;
-  font-size: 13px;
 }
 </style>

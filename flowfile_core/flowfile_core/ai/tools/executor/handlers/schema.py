@@ -19,6 +19,46 @@ VALUES_MAY_NOT_GO = "No sample rows: data values may not be sent to this model h
 COLUMN_KEPT_BACK = "No sample rows: a column of this flow is kept from AI. Work from the column types."
 
 
+def _describe_step(
+    tool_name: str,
+    tool_args: dict[str, Any],
+    redacted_args: dict[str, Any],
+    session_id: str,
+    user_id: int,
+    flow_id: int,
+) -> ToolExecutionResult:
+    """The settings of the kind of step ``node_type`` names, as text under ``extra["text"]``."""
+    from flowfile_core.ai.tools.step_menu import describe
+
+    node_type = tool_args.get("node_type")
+    text = describe(node_type) if isinstance(node_type, str) else None
+    if text is None:
+        return _reject_and_audit(
+            tool_name=tool_name,
+            tool_args=redacted_args,
+            session_id=session_id,
+            user_id=user_id,
+            flow_id=flow_id,
+            refusal_reason=None,
+            refusal_detail=f"describe_step: {node_type!r} is no step you can add; use a node_type of the tool catalog.",
+        )
+    audit_row = _record_event(
+        session_id=session_id,
+        user_id=user_id,
+        tool_name=tool_name,
+        flow_id=flow_id,
+        tool_args=redacted_args,
+        result_status="success",
+    )
+    return ToolExecutionResult(
+        status="applied",
+        tool_name=tool_name,
+        audit_id=audit_row.id if audit_row is not None else None,
+        executed_args=redacted_args,
+        extra={"text": text},
+    )
+
+
 def _handle_schema(
     *,
     op: str,
@@ -32,8 +72,15 @@ def _handle_schema(
     staged_samples: dict[int, dict[str, list[str]]] | None = None,
     send_values: bool = False,
     kept_columns: Collection[str] = (),
+    staged_steps: dict[int, dict[str, Any]] | None = None,
 ) -> ToolExecutionResult:
-    """Read-only introspection ops — never mutate the graph."""
+    """Read-only introspection ops — never mutate the graph.
+
+    ``staged_steps`` are the payloads of the steps this session staged, by node id: a staged plain local Read
+    step answers its file's first rows to ``read_node_preview`` as one on the canvas does.
+    """
+    if op == "describe_step":
+        return _describe_step(tool_name, tool_args, redacted_args, session_id, user_id, flow.flow_id)
     node_id_raw = tool_args.get("node_id")
     node_id = _coerce_to_int_or_none(node_id_raw)
     if node_id is None:
@@ -108,6 +155,8 @@ def _handle_schema(
             else:
                 offered = (staged_samples or {}).get(node_id, {})
                 samples = {name: values[:limit] for name, values in offered.items()}
+                if not samples:
+                    samples = _as_samples(_staged_file_rows((staged_steps or {}).get(node_id), flow, user_id, limit))
                 note = (
                     None
                     if samples
@@ -185,8 +234,7 @@ def _preview_samples(
     (:func:`flowfile_core.ai.node_policy.catalog_read_check`, the current version, no change feed) or a plain local
     file Read step (parquet, ipc, ndjson, UTF-8 csv) gets its first rows without running any step.
     """
-    from flowfile_core.ai.context.builder import _safe_get_sample_data, _stringify
-    from flowfile_core.ai.safety import FlowSafetyConfig, prepare_samples
+    from flowfile_core.ai.context.builder import _safe_get_sample_data
 
     if not send_values:
         return {}, VALUES_MAY_NOT_GO
@@ -202,11 +250,39 @@ def _preview_samples(
             f"No sample rows: step {node.node_id} has not run yet, and a step is not run to read its rows. "
             "Read a Read from Catalog or Read file step above it, or ask the person to run the flow first."
         )
+    samples = _as_samples(rows)
+    return samples, None if samples else VALUES_MAY_NOT_GO
+
+
+def _as_samples(rows: list[dict[str, Any]]) -> dict[str, list[str]]:
+    """``rows`` as values per column, masked like every sample a prompt carries."""
+    from flowfile_core.ai.context.builder import _stringify
+    from flowfile_core.ai.safety import FlowSafetyConfig, prepare_samples
+
     samples: dict[str, list[str]] = {}
-    for row in prepare_samples(rows, FlowSafetyConfig(sample_mode="regex", sample_row_count=n)):
+    if not rows:
+        return samples
+    for row in prepare_samples(rows, FlowSafetyConfig(sample_mode="regex", sample_row_count=len(rows))):
         for name, value in row.items():
             samples.setdefault(str(name), []).append(_stringify(value))
-    return samples, None if samples else VALUES_MAY_NOT_GO
+    return samples
+
+
+def _staged_file_rows(payload: dict[str, Any] | None, flow: Any, user_id: int, n: int) -> list[dict[str, Any]]:
+    """The first ``n`` rows of the file a staged plain local Read step names, through :func:`_file_reader_rows` and
+    so with its checks; none for any other staged step. Nothing is run: the step is not on the canvas."""
+    from types import SimpleNamespace
+
+    from flowfile_core.schemas import input_schema
+
+    if not isinstance(payload, dict) or payload.get("node_type") != "read":
+        return []
+    try:
+        settings = input_schema.NodeRead.model_validate(payload.get("settings") or {})
+    except Exception:  # noqa: BLE001
+        return []
+    stand_in = SimpleNamespace(node_type="read", setting_input=settings, node_id=settings.node_id)
+    return _file_reader_rows(stand_in, flow, user_id, n)
 
 
 def _catalog_table_rows(node: Any, user_id: int, n: int) -> list[dict[str, Any]]:

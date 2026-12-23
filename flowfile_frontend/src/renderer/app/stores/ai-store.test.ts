@@ -34,12 +34,21 @@ const mockSymbols = vi.hoisted(() => {
     agentStoreStart: vi.fn(),
     agentStoreAbort: vi.fn(),
     agentStoreRekeyFlow: vi.fn(),
+    sessionForFollowup: vi.fn((): string | null => null),
+    resumeAfterMessage: vi.fn(async () => undefined),
     agentSession: { id: null as string | null, status: "idle" as string },
     clearDiffPayload: vi.fn(),
     diffStore: {
       currentDiff: null as { diff_id: string; session_id: string; flow_id?: number } | null,
-      clear: vi.fn(),
+      waitingDiffs: [] as { diff_id: string; session_id: string; flow_id: number }[],
+      dropFlow: vi.fn(),
+      diffOf: (flowId: number) => {
+        const waiting = mockSymbols.diffStore.currentDiff;
+        return waiting?.flow_id === flowId ? waiting : null;
+      },
       rekeyFlow: vi.fn(),
+      reject: vi.fn(async () => undefined),
+      undoLastChange: vi.fn(async () => "done"),
     },
     rejectDiff: vi.fn(async () => ({})),
     flowData: vi.fn(async () => ({ node_inputs: [] as { id: number; item: string }[] })),
@@ -155,6 +164,8 @@ vi.mock("./ai-agent-store", async () => {
       currentSessionId: mockSymbols.agentSession.id,
       status: mockSymbols.agentSession.status,
       clearLastResultDiffPayload: mockSymbols.clearDiffPayload,
+      sessionForFollowup: mockSymbols.sessionForFollowup,
+      resumeAfterMessage: mockSymbols.resumeAfterMessage,
     }),
   };
 });
@@ -282,7 +293,8 @@ beforeEach(() => {
   mockSymbols.agentSession.status = "idle";
   mockSymbols.clearDiffPayload.mockReset();
   mockSymbols.diffStore.currentDiff = null;
-  mockSymbols.diffStore.clear.mockReset();
+  mockSymbols.diffStore.waitingDiffs = [];
+  mockSymbols.diffStore.dropFlow.mockReset();
   mockSymbols.rejectDiff.mockReset();
   mockSymbols.rejectDiff.mockResolvedValue({});
   mockSymbols.flowData.mockReset();
@@ -572,7 +584,7 @@ describe("useAiStore - sendMessage with mode", () => {
   it("forwards recent chat history to /ai/route", async () => {
     // Short follow-ups like "can you implement?" only classify
     // correctly when the LLM sees the prior assistant suggestion.
-    // The store passes the last few non-pending messages to /ai/route.
+    // The store passes the settled messages to /ai/route; core cuts them.
     mockSymbols.routeMessage.mockResolvedValue({
       verdict: "agent",
       kind: "build",
@@ -610,16 +622,10 @@ describe("useAiStore - sendMessage with mode", () => {
     ]);
     expect(mockSymbols.agentStoreStart).toHaveBeenCalledTimes(1);
 
-    // The agent's prompt is enriched with the chat transcript so the
-    // planner knows what to build. Without this, the agent receives
-    // only "can you implement?" and asks the user to clarify what
-    // they want — defeating the auto-promotion.
+    // Without the chat the agent receives only "can you implement?" and asks what is meant.
     const agentArgs = mockSymbols.agentStoreStart.mock.calls[0][0];
-    expect(agentArgs.prompt).toContain("how do I count customers per city?");
-    expect(agentArgs.prompt).toContain("Add a group_by node grouping on city");
-    expect(agentArgs.prompt).toContain("can you implement?");
-    expect(agentArgs.prompt).toContain("User:");
-    expect(agentArgs.prompt).toContain("Assistant:");
+    expect(agentArgs.prompt).toBe("can you implement?");
+    expect(agentArgs.history).toEqual(callBody.history);
   });
 
   it("dispatches the bare message when there's no prior chat history", async () => {
@@ -1460,7 +1466,11 @@ describe("useAiStore - a data question asks the data", () => {
     expect(body.question).toBe("How many records join?");
     expect(body.turns).toEqual([
       { role: "user", content: "How do I join sales to the regions?" },
-      { role: "assistant", content: "Join shop.sales to shop.regions on region_id." },
+      {
+        role: "assistant",
+        content: "Join shop.sales to shop.regions on region_id.",
+        values: false,
+      },
     ]);
   });
 
@@ -1550,14 +1560,43 @@ describe("useAiStore - a data question asks the data", () => {
         table_ids: [7, 9],
       }),
     );
-    expect(mockSymbols.agentStoreStart.mock.calls[0][0].prompt).toContain(
-      "How do I join sales to the regions?",
-    );
+    expect(mockSymbols.agentStoreStart.mock.calls[0][0].history).toEqual([
+      { role: "user", content: "How do I join sales to the regions?" },
+      {
+        role: "assistant",
+        content: "Join shop.sales to shop.regions on region_id.",
+        values: false,
+      },
+    ]);
     // When the run finishes, its ending lands in the same conversation with its flow id.
     store.keepAgentEnding(42, 999, { diff_id: "d-42", op_count: 2, rationale: "Joined them." });
     expect(store.messages.find((m) => m.agentRunAt === 999)).toMatchObject({
       agentFlowId: 42,
     });
+  });
+
+  it("gives a new flow's run the chat for a request that stands on its own too", async () => {
+    mockSymbols.desktop.on = true;
+    mockSymbols.createFlow.mockResolvedValue(42);
+    const location = reactive({ fullPath: "/main/catalog", name: "catalog" });
+    const push = vi.fn(async () => {
+      location.name = "designer";
+    });
+    const pinia = createPinia();
+    setAssistantRouter({ push, currentRoute: ref(location) } as never);
+    setActivePinia(pinia);
+    const store = _withProvider();
+    store.setPageContext([]);
+    store.messages = [
+      { id: 1, createdAt: 1, role: "user", content: "An active customer has two orders or more." },
+    ];
+
+    mockSymbols.routeMessage.mockResolvedValueOnce({ ...route("agent", false), kind: "build" });
+    await store.sendMessage("Build a flow that counts the active customers per region");
+
+    expect(mockSymbols.agentStoreStart.mock.calls[0][0].history).toEqual([
+      { role: "user", content: "An active customer has two orders or more." },
+    ]);
   });
 
   it("keeps the tables a draft was built from for the next request on that flow, and for no other flow", async () => {
@@ -1956,8 +1995,8 @@ describe("useAiStore - a data question asks the data", () => {
   });
 });
 
-describe("useAiStore - added sources belong to the page", () => {
-  it("clears the files and tables added by hand when the page changes", async () => {
+describe("useAiStore - added sources belong to the chat", () => {
+  it("keeps the files and tables added by hand when the page changes, and stores them", async () => {
     const where = reactive({ fullPath: "/main/catalog?tableId=7", name: "catalog" });
     const pinia = createPinia();
     setAssistantRouter({ currentRoute: ref(where) } as never);
@@ -1969,8 +2008,32 @@ describe("useAiStore - added sources belong to the page", () => {
 
     where.fullPath = "/main/catalog?tableId=8";
     await nextTick();
-    expect(asks.pickedTables).toEqual([]);
+    expect(asks.pickedTables).toHaveLength(1);
+    expect(asks.files).toHaveLength(1);
+
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    const [state] = mockSymbols.persistAiState.mock.calls.at(-1) as [Record<string, unknown>];
+    expect(state.attachments).toEqual({
+      files: [{ name: "a.csv", path: "/data/a.csv" }],
+      tables: [{ key: "picked:table:9", id: 9, label: "shop.sales.customers" }],
+    });
+  });
+
+  it("puts them back after a reload, and a new chat empties them", () => {
+    mockSymbols.loadPersistedAiState.mockReturnValue({
+      messages: [],
+      attachments: {
+        files: [{ name: "a.csv", path: "/data/a.csv" }],
+        tables: [{ key: "picked:table:9", id: 9, label: "customers" }],
+      },
+    } as never);
+    const store = useAiStore();
+    const asks = useAssistantAskStore();
+    expect(store.chatSources).toEqual({ files: ["/data/a.csv"], table_ids: [9] });
+
+    store.clearMessages();
     expect(asks.files).toEqual([]);
+    expect(asks.pickedTables).toEqual([]);
   });
 });
 
@@ -2399,7 +2462,7 @@ describe("useAiStore - the conversation keeps no settings", () => {
     // Throttled flow-blob writes from earlier specs may still land during the
     // wait; what matters is that no flow-blob write ever carries a setting.
     for (const [state] of mockSymbols.persistAiState.mock.calls as [Record<string, unknown>][]) {
-      expect(Object.keys(state).sort()).toEqual(["agentModeAccepted", "messages"]);
+      expect(Object.keys(state).sort()).toEqual(["agentModeAccepted", "attachments", "messages"]);
     }
   });
 });
@@ -2741,6 +2804,8 @@ describe("useAiStore - one conversation across pages, flow tabs, Save As and clo
     expect(req.messages).toEqual([
       {
         role: "assistant",
+        elsewhere: "Sales",
+        change: "d-sales",
         content:
           'I staged a change to the flow "Sales" for you to accept or reject. Filtered to EU.',
       },
@@ -3142,34 +3207,42 @@ describe("useAiStore - Continue as agent and Keep this as chat act on one messag
   });
 });
 
-describe("useAiStore - the agent's prompt fits core's cap", () => {
-  it("drops the oldest turns, then cuts the oldest left, keeping the message and the note whole", () => {
+describe("useAiStore - an agent run gets the whole chat before its message", () => {
+  it("sends every settled turn, however many there are, apart from the message and the note", () => {
     const store = _withProvider();
-    const said = ["FIRST", "SECOND", "THIRD", "FOURTH"].map(
-      (word) => `${word} ${"x".repeat(1_990)}`,
-    );
-    store.messages = said.map((content, i) => ({
+    store.messages = Array.from({ length: 30 }, (_, i) => ({
       id: i + 1,
       createdAt: i + 1,
-      role: "user" as const,
-      content,
+      role: i % 2 ? ("assistant" as const) : ("user" as const),
+      content: `turn ${i} ${"x".repeat(1_990)}`,
     }));
     const asked = "Which city sold the most?";
 
-    const prompt = store.buildAgentPromptWithHistory(asked, DATA_QUESTION_NOTE);
+    const sent = store.agentRequest(asked, DATA_QUESTION_NOTE);
 
-    expect(prompt.length).toBeLessThanOrEqual(5_000);
-    expect(prompt).not.toContain("FIRST");
-    expect(prompt).toMatch(/User: SECOND x+\.\.\.\n/);
-    expect(prompt).not.toContain(said[1]);
-    expect(prompt).toContain(`User: ${said[2]}`);
-    expect(prompt).toContain(`User: ${said[3]}`);
-    expect(prompt).toContain(`User's latest message: ${asked}\n`);
-    expect(prompt.endsWith(`\n\n${DATA_QUESTION_NOTE}`)).toBe(true);
+    expect(sent.prompt).toBe(`${asked}\n\n${DATA_QUESTION_NOTE}`);
+    expect(sent.history).toEqual(store.messages.map(({ role, content }) => ({ role, content })));
+    expect(store.agentRequest(asked, undefined, false)).toEqual({
+      prompt: asked,
+      history: [],
+      heldValues: false,
+    });
+  });
 
-    store.messages = [];
-    const long = "y".repeat(5_001);
-    expect(store.buildAgentPromptWithHistory(long)).toBe(long);
+  it("leaves out the message itself when it is already in the trail", () => {
+    const store = _withProvider();
+    store.messages = [
+      { id: 1, createdAt: 1, role: "assistant", content: "Add a Group by step." },
+      { id: 2, createdAt: 2, role: "user", content: "do it" },
+    ];
+
+    expect(store.agentRequest("do it").history).toEqual([
+      { role: "assistant", content: "Add a Group by step." },
+    ]);
+
+    // Sent again after a failed agent run, whose message stayed in the trail with its mark.
+    store.messages[1].content = "[Agent] do it";
+    expect(store.agentRequest("do it").history).toHaveLength(1);
   });
 });
 
@@ -3198,9 +3271,8 @@ describe("useAiStore - a written reply can be handed to the agent", () => {
     expect(mockSymbols.routeMessage).not.toHaveBeenCalled();
     const started = mockSymbols.agentStoreStart.mock.calls[0][0];
     expect(started).toMatchObject({ flow_id: 1, surface: "agent_staged", skip_plan: false });
-    expect(started.prompt).toContain("User's latest message: How many currencies are there?");
-    expect(started.prompt).toContain("A Drop duplicates step on currency");
-    expect(started.prompt.endsWith(`\n\n${HANDED_NOTE}`)).toBe(true);
+    expect(started.prompt).toBe(`How many currencies are there?\n\n${HANDED_NOTE}`);
+    expect(started.history[1].content).toContain("A Drop duplicates step on currency");
     expect(started.asked).toBe("How many currencies are there?");
     expect(store.promotionBanner).toMatchObject({
       message: "How many currencies are there?",
@@ -3238,7 +3310,7 @@ describe("useAiStore - a written reply can be handed to the agent", () => {
     await store.handToAgent(written.id);
     expect(mockSymbols.agentStoreStart).toHaveBeenCalledTimes(1);
     expect(mockSymbols.agentStoreStart.mock.calls[0][0].prompt).toContain(
-      "User's latest message: How many rows per currency?",
+      "How many rows per currency?",
     );
   });
 
@@ -3308,12 +3380,12 @@ describe("useAiStore - what the walk in the maintainer's flow found", () => {
     expect(agentEndingLine(staged)).toBe(line);
     expect(mockSymbols.routeMessage.mock.calls[1][0].history).toEqual([
       { role: "user", content: "Add the distinct values" },
-      { role: "assistant", content: line },
+      { role: "assistant", content: line, values: false, change: "d-1" },
       { role: "user", content: "[Rejected]" },
     ]);
     expect(mockSymbols.streamChat.mock.calls[0][0].messages).toEqual([
       { role: "user", content: "Add the distinct values" },
-      { role: "assistant", content: line },
+      { role: "assistant", content: line, change: "d-1" },
       { role: "user", content: "[Rejected]" },
       { role: "user", content: "we don't need the amount column" },
     ]);
@@ -3338,7 +3410,10 @@ describe("useAiStore - what the walk in the maintainer's flow found", () => {
     await store.sendMessage("add a column with the rate times 100");
     const ranAt = Date.now();
     store.keepAgentEnding(1, ranAt, staged);
-    mockSymbols.diffStore.currentDiff = { diff_id: "d-1", session_id: "s-1" };
+    // the person is on another flow by now, whose own proposal shows first
+    const other = { diff_id: "d-9", session_id: "s-other", flow_id: 2 };
+    mockSymbols.diffStore.currentDiff = other;
+    mockSymbols.diffStore.waitingDiffs = [{ diff_id: "d-1", session_id: "s-1", flow_id: 1 }, other];
     await store.undoPromotion();
 
     // its run reads as taken back; what ran before it and what runs after do not
@@ -3348,8 +3423,7 @@ describe("useAiStore - what the walk in the maintainer's flow found", () => {
     // and its ending, which the chat stores, says so after a reload or a restart
     expect(store.messages.find((m) => m.agentRunAt === ranAt)?.agentWithdrawn).toBe(true);
     expect(mockSymbols.rejectDiff).toHaveBeenCalledWith("d-1");
-    expect(mockSymbols.diffStore.clear).toHaveBeenCalledTimes(1);
-    expect(mockSymbols.clearDiffPayload).toHaveBeenCalledTimes(1);
+    expect(mockSymbols.diffStore.dropFlow.mock.calls).toEqual([[1]]);
     expect(mockSymbols.streamChat.mock.calls[0][0].messages).toEqual([
       { role: "user", content: "add a column with the rate times 100" },
     ]);
@@ -3358,10 +3432,10 @@ describe("useAiStore - what the walk in the maintainer's flow found", () => {
     // a change staged by another run stays
     mockSymbols.routeMessage.mockResolvedValueOnce(build);
     await store.sendMessage("now sort it");
-    mockSymbols.diffStore.currentDiff = { diff_id: "d-9", session_id: "s-other" };
+    mockSymbols.diffStore.waitingDiffs = [other];
     await store.undoPromotion();
     expect(mockSymbols.rejectDiff).toHaveBeenCalledTimes(1);
-    expect(mockSymbols.diffStore.clear).toHaveBeenCalledTimes(1);
+    expect(mockSymbols.diffStore.dropFlow).toHaveBeenCalledTimes(1);
   });
 
   it("marks what became of a run's change on its ending in the conversation", async () => {
@@ -3806,10 +3880,11 @@ describe("useAiStore - which data there is, and a dashboard, are answered in the
         },
       ];
 
-      expect(store.nodeTurns(8)).toEqual([
+      expect(store.nodeTurns()).toEqual([
         { role: "user", content: "Fix the TypeError" },
         {
           role: "assistant",
+          values: false,
           content: "I proposed, and the person discarded it: Fixes the TypeError.",
         },
       ]);
@@ -4143,5 +4218,273 @@ describe("useAiStore - a new user starts with an empty chat", () => {
       (m: { content: string }) => m.content,
     );
     expect(sent).toEqual(["bob: hello"]);
+  });
+});
+
+describe("useAiStore - what became of a run goes with its turn", () => {
+  const staged = { diff_id: "d-1", op_count: 1, rationale: "Joined the customers." };
+
+  it("marks a run on another flow, and one taken back, with its accept line, in every request", async () => {
+    const store = _withProvider();
+    store.setPageContext([{ ...FLOW_CONTEXT[0], flowId: 2 }]);
+    store.keepAgentEnding(1, 100, staged, "Sales report");
+    store.keepAgentEnding(2, 200, { ...staged, diff_id: "d-2" }, "Customers");
+    // the older run is decided last, so its line must not go to the newest run
+    store.noteRunChange("d-2", "accepted", null);
+    store.appendMessages({ role: "user", content: "[Accepted] 1 step added." });
+    store.noteRunChange("d-1", "accepted", null);
+    store.appendMessages({ role: "user", content: "[Accepted] 2 steps added." });
+    store.noteRunChange("d-2", "undone", null);
+
+    const { history } = store.agentRequest("customers per country");
+    const content = expect.any(String);
+    expect(history).toEqual([
+      { role: "assistant", content, elsewhere: "Sales report", change: "d-1" },
+      { role: "assistant", content, undone: true, change: "d-2" },
+      { role: "user", content, undone: true, change: "d-2" },
+      { role: "user", content, elsewhere: "Sales report", change: "d-1" },
+    ]);
+    expect(store.fixContext(1).history[0]).not.toHaveProperty("elsewhere");
+    expect(store.fixContext(1).history[1]).toMatchObject({ elsewhere: "Customers", undone: true });
+
+    await store.sendMessage("and per segment?");
+    expect(mockSymbols.routeMessage.mock.calls[0][0].history[0]).toMatchObject({
+      elsewhere: "Sales report",
+    });
+    // the chat stream and the node task get the same marks, which core words
+    const marks = [
+      { role: "assistant", content, elsewhere: "Sales report", change: "d-1" },
+      { role: "assistant", content, undone: true, change: "d-2" },
+      { role: "user", content, undone: true, change: "d-2" },
+      { role: "user", content, elsewhere: "Sales report", change: "d-1" },
+    ];
+    expect(mockSymbols.streamChat.mock.calls[0][0].messages.slice(0, 4)).toEqual(marks);
+    expect(store.nodeTurns().slice(0, 4)).toEqual(marks);
+  });
+
+  it("says a run's line holds no values to every place that reads the chat, with the switch off", async () => {
+    const store = _withProvider();
+    useAiSettingsStore().shareData = false;
+    const sent = { level: "structure" as const, sources: [], facts: {}, calls: [] };
+    store.keepAgentEnding(7, 100, { ...staged, sent }, "Sales report");
+    const turn = expect.objectContaining({ values: false, elsewhere: "Sales report" });
+    expect(store.nodeTurns()).toEqual([turn]);
+    expect(store.fixContext(1).history).toEqual([turn]);
+    await store.sendMessage("and per segment?");
+    expect(mockSymbols.routeMessage.mock.calls[0][0].history).toEqual([turn]);
+  });
+
+  it("finds the run an undo or redo is about, the last accepted and the last undone", () => {
+    const store = _withProvider();
+    for (const [at, diff_id] of ["d-1", "d-2", "d-3"].entries()) {
+      store.keepAgentEnding(at === 2 ? 2 : 1, 100 + at, { ...staged, diff_id });
+    }
+    const label = "AI diff: Adds a filter";
+    store.noteRunChange("d-2", "accepted", 4, label);
+    store.noteRunChange("d-1", "accepted", null, label);
+    store.noteRunChange("d-3", "accepted", null, label);
+    expect(store.runOfHistoryStep(1, "undo", label)?.diffId).toBe("d-1");
+    expect(store.runOfHistoryStep(1, "undo", "Move node")).toBeNull();
+    expect(store.runOfHistoryStep(1, "undo", null)).toBeNull();
+    expect(store.runOfHistoryStep(1, "redo", label)).toBeNull();
+
+    store.noteRunChange("d-1", "undone");
+    store.noteRunChange("d-2", "undone");
+    expect(store.runOfHistoryStep(1, "undo", label)).toBeNull();
+    expect(store.runOfHistoryStep(1, "redo", label)).toEqual({
+      diffId: "d-2",
+      label,
+      answerStep: 4,
+    });
+  });
+
+  it("marks a new-flow build's whole history as elsewhere, and names a flow no name was kept for", () => {
+    const store = _withProvider();
+    store.keepAgentEnding(7, 100, staged);
+    expect(store.agentRequest("x", undefined, true, null).history[0]).toMatchObject({
+      elsewhere: "Flow 7",
+    });
+    expect(store.agentRequest("x", undefined, true, 7).history[0]).not.toHaveProperty("elsewhere");
+  });
+});
+
+describe("useAiStore - undo that", () => {
+  const undo = { verdict: "chat", kind: "undo", confidence: 0.9, reason: "", undo: true };
+
+  beforeEach(() => {
+    mockSymbols.diffStore.reject.mockReset();
+    mockSymbols.diffStore.undoLastChange.mockReset();
+    mockSymbols.routeMessage.mockResolvedValue(undo);
+  });
+
+  it("rejects only the proposal it was made for, never the one that replaced it", async () => {
+    const store = _withProvider();
+    mockSymbols.diffStore.currentDiff = { diff_id: "x", session_id: "s", flow_id: 1 };
+    await store.sendMessage("undo that");
+    const { id } = store.messages[1];
+    expect(store.messages[1].undoDiffId).toBe("x");
+
+    mockSymbols.diffStore.currentDiff = { diff_id: "y", session_id: "s2", flow_id: 1 };
+    await store.takeBack(id);
+    expect(mockSymbols.diffStore.reject).not.toHaveBeenCalled();
+    expect(store.messages[1].undoOfferDone).toBeUndefined();
+  });
+
+  it("offers the flow's Undo with no model call, once", async () => {
+    const store = _withProvider();
+    mockSymbols.diffStore.undoLastChange.mockResolvedValue("done");
+    await store.sendMessage("ok then undo that");
+
+    const offer = store.messages[1];
+    expect(offer).toMatchObject({
+      undoOffer: "undo",
+      undoFlowId: 1,
+      content: "This takes back the last change in this flow, also when you made it by hand.",
+    });
+    expect(mockSymbols.streamChat).not.toHaveBeenCalled();
+    expect(mockSymbols.agentStoreStart).not.toHaveBeenCalled();
+    expect(mockSymbols.createFlow).not.toHaveBeenCalled();
+
+    await store.takeBack(offer.id);
+    await store.takeBack(offer.id);
+    expect(mockSymbols.diffStore.undoLastChange.mock.calls).toEqual([[1]]);
+    expect(store.messages[1]).toMatchObject({ content: "Undone.", undoOfferDone: true });
+  });
+
+  it("keeps the button when the undo failed, and says so when there is nothing to undo", async () => {
+    const store = _withProvider();
+    mockSymbols.diffStore.undoLastChange.mockResolvedValue("failed");
+    await store.sendMessage("undo that");
+    await store.takeBack(store.messages[1].id);
+    expect(store.streamError).toContain("could not be undone");
+    expect(store.messages[1].undoOfferDone).toBeUndefined();
+
+    mockSymbols.diffStore.undoLastChange.mockResolvedValue("nothing");
+    await store.takeBack(store.messages[1].id);
+    expect(store.streamError).toBeNull();
+    expect(store.messages[1].content).toBe("There is nothing to undo in this flow.");
+  });
+
+  it("offers to reject while a proposal waits in this flow, and keeps the button when that fails", async () => {
+    const store = _withProvider();
+    mockSymbols.diffStore.currentDiff = { diff_id: "d", session_id: "s", flow_id: 1 };
+    await store.sendMessage("undo that");
+    const { id } = store.messages[1];
+    expect(store.messages[1].content).toBe("This proposal is not applied yet. Reject it?");
+
+    await store.takeBack(id);
+    expect(store.messages[1].undoOfferDone).toBeUndefined();
+
+    mockSymbols.diffStore.reject.mockImplementation(async () => {
+      mockSymbols.diffStore.currentDiff = null;
+      return undefined;
+    });
+    await store.takeBack(id);
+    expect(store.messages[1]).toMatchObject({ content: "Rejected.", undoOfferDone: true });
+    expect(mockSymbols.diffStore.undoLastChange).not.toHaveBeenCalled();
+  });
+});
+
+describe("useAiStore - build this instead", () => {
+  const cannot = {
+    id: "t9",
+    kind: "ask",
+    status: "done",
+    outcome: "abstain",
+    reason: "model_cannot",
+    question: "count the products per category",
+    tables: [],
+  } as unknown as AssistantTask;
+
+  it("sends the person's same words as a build in the open flow", async () => {
+    const store = _withProvider();
+    useAssistantAskStore().putTask(cannot);
+    store.appendMessages({ role: "user", content: "count the products per category" });
+    store.showAnswer("t9");
+    await store.buildInstead(store.messages[1].id);
+
+    const [body] = mockSymbols.agentStoreStart.mock.calls[0];
+    expect(body).toMatchObject({ flow_id: 1, asked: "count the products per category" });
+    expect(body.prompt).toBe("count the products per category");
+  });
+
+  it("builds nothing once the page shows another flow, or for a card kept from before a reload", async () => {
+    const store = _withProvider();
+    useAssistantAskStore().putTask(cannot);
+    store.showAnswer("t9");
+    const [card] = store.messages;
+    expect(store.canBuildFrom(card)).toBe(true);
+
+    store.setPageContext([{ ...FLOW_CONTEXT[0], flowId: 2 }]);
+    expect(store.canBuildFrom(card)).toBe(false);
+    await store.buildInstead(card.id);
+
+    store.setPageContext(FLOW_CONTEXT);
+    delete card.replyTarget;
+    expect(store.canBuildFrom(card)).toBe(false);
+    await store.buildInstead(card.id);
+    expect(mockSymbols.agentStoreStart).not.toHaveBeenCalled();
+  });
+
+  it("opens a new draft with no flow open", async () => {
+    mockSymbols.flowStoreState.flowId = null;
+    const store = _withProvider();
+    store.setPageContext([]);
+    useAssistantAskStore().putTask(cannot);
+    store.showAnswer("t9");
+    await store.buildInstead(store.messages[0].id);
+    expect(mockSymbols.createFlow).toHaveBeenCalledTimes(1);
+    expect(mockSymbols.agentStoreStart.mock.calls[0][0]).toMatchObject({ flow_id: 42 });
+  });
+
+  it("marks only a reply the router was unsure about", async () => {
+    const store = _withProvider();
+    mockSymbols.streamChat.mockImplementation(async (_body, handlers) => {
+      handlers.onDone("stop", {});
+    });
+    await store.sendMessage("what is a join?");
+    expect(store.messages[1].mayBuild).toBeUndefined();
+    mockSymbols.routeMessage.mockResolvedValue({ verdict: "chat", kind: "build", confidence: 0.5 });
+    await store.sendMessage("products per category");
+    expect(store.messages[3].mayBuild).toBe(true);
+  });
+});
+
+describe("useAiStore - a follow-up while a proposal waits", () => {
+  const agent = { verdict: "agent", kind: "build", confidence: 0.9, reason: "a change" };
+
+  beforeEach(() => {
+    mockSymbols.sessionForFollowup.mockReset().mockReturnValue(null);
+    mockSymbols.resumeAfterMessage.mockReset();
+    mockSymbols.routeMessage.mockResolvedValue(agent);
+    mockSymbols.diffStore.currentDiff = { diff_id: "d", session_id: "s", flow_id: 1 };
+  });
+
+  it("goes on in the Single-shot run that made it, told the change still waits", async () => {
+    const store = _withProvider();
+    useAiSettingsStore().selectedAgentSurface = "agent_complex";
+    mockSymbols.sessionForFollowup.mockReturnValue("s");
+    await store.sendMessage("yes please, connect it to the totals");
+
+    expect(mockSymbols.agentStoreStart).not.toHaveBeenCalled();
+    const [session, prompt, context] = mockSymbols.resumeAfterMessage.mock.calls[0] as unknown as [
+      string,
+      string,
+      { asked: string },
+    ];
+    expect(session).toBe("s");
+    expect(prompt).toContain("still waiting for review");
+    expect(context.asked).toBe("yes please, connect it to the totals");
+  });
+
+  it("starts anew on the default surface, or when another run made the proposal", async () => {
+    const store = _withProvider();
+    await store.sendMessage("round it");
+    useAiSettingsStore().selectedAgentSurface = "agent_complex";
+    mockSymbols.sessionForFollowup.mockReturnValue("other");
+    await store.sendMessage("round it again");
+    expect(mockSymbols.agentStoreStart).toHaveBeenCalledTimes(2);
+    expect(mockSymbols.agentStoreStart.mock.calls[1][0].prompt).toBe("round it again");
+    expect(mockSymbols.resumeAfterMessage).not.toHaveBeenCalled();
   });
 });

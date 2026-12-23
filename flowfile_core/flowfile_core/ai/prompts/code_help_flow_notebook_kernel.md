@@ -1,0 +1,1 @@
+This notebook runs on a kernel, so a cell may also hold other Python: `print(...)`, `.collect()`, `flowfile_ctx.display(df)`, loops and imports. Only what is written with the calls above can be pushed to the canvas, so use other Python only to look at something, when that is what they ask.

@@ -231,12 +231,12 @@ def _handle_connect(
                 f"connect: refusing to wire freshly-staged source node "
                 f"{from_id} into pre-existing live node {to_id}. The user "
                 f"did not explicitly ask for this connection — narrations "
-                f"like \"so the user can see the new data alongside …\" "
+                f'like "so the user can see the new data alongside …" '
                 f"are rationalisations, not user intent. Source-only "
                 f"types ({get_source_node_types_str()}) are stand-"
                 f"alone by default. If the user explicitly asked for "
-                f"this wiring (e.g. \"connect the new node to node "
-                f"{to_id}\"), restate that intent in your next assistant "
+                f'this wiring (e.g. "connect the new node to node '
+                f'{to_id}"), restate that intent in your next assistant '
                 f"message and re-emit; otherwise leave the new node "
                 f"stand-alone and end the turn."
             ),
@@ -244,7 +244,7 @@ def _handle_connect(
                 f"Refused: the user did not ask to wire node {from_id} "
                 f"into node {to_id}. Source-only nodes stand alone; do "
                 f"not re-emit this connect. Either end the turn via "
-                f"``classify_intent(op_kind=\"other\")`` or stage the "
+                f'``classify_intent(op_kind="other")`` or stage the '
                 f"next user-requested op."
             ),
         )
@@ -287,9 +287,7 @@ def _handle_connect(
             user_id=user_id,
             flow_id=flow.flow_id,
             refusal_reason="target_is_source",
-            refusal_detail=format_source_target_detail(
-                to_id, to_node.node_type if to_node is not None else None
-            ),
+            refusal_detail=format_source_target_detail(to_id, to_node.node_type if to_node is not None else None),
         )
 
     # Refuse ``connect`` whose target exists nowhere — not live, not staged
@@ -400,6 +398,76 @@ def _handle_connect(
     )
 
 
+def _withdraw_own_step(
+    node_id: int,
+    staged_steps: dict[int, dict[str, Any]],
+    staged_changes: dict[int, dict[str, Any]] | None,
+    tool_name: str,
+    redacted_args: dict[str, Any],
+    flow,
+    session_id: str,
+    user_id: int,
+) -> ToolExecutionResult:
+    """Take a step the session staged itself out of the change it is building: nothing is deleted, since the step
+    was never on the canvas. Refused while another staged step still reads from it, or a staged change points a
+    step of the canvas at it (``staged_changes``: the latest staged settings change per node).
+
+    The result carries ``extra["withdrawn_node_id"]``; the caller drops the step's staged entries and the staged
+    connections that name it.
+    """
+    readers = sorted(
+        other
+        for other, payload in staged_steps.items()
+        if other != node_id
+        and node_id
+        in (
+            *((payload.get("insertion_context") or {}).get("upstream_node_ids") or []),
+            (payload.get("insertion_context") or {}).get("right_input_node_id"),
+        )
+    )
+    readers += sorted(
+        changed
+        for changed, payload in (staged_changes or {}).items()
+        if (payload.get("new_settings") or {}).get("depending_on_id") == node_id
+        and (payload.get("old_settings") or {}).get("depending_on_id") != node_id
+    )
+    if readers:
+        named = ", ".join(f"node {reader}" for reader in readers)
+        return _reject_and_audit(
+            tool_name=tool_name,
+            tool_args=redacted_args,
+            session_id=session_id,
+            user_id=user_id,
+            flow_id=flow.flow_id,
+            refusal_reason=None,
+            refusal_detail=(
+                f"Staged node {node_id} cannot be withdrawn while {named} reads from it. Withdraw that step first, "
+                "or point it at another step with flowfile.graph.update_node_settings (`depending_on_id`)."
+            ),
+        )
+    audit_row = _record_event(
+        session_id=session_id,
+        user_id=user_id,
+        tool_name=tool_name,
+        flow_id=flow.flow_id,
+        tool_args=redacted_args,
+        result_status="success",
+    )
+    return ToolExecutionResult(
+        status="staged",
+        tool_name=tool_name,
+        audit_id=audit_row.id if audit_row is not None else None,
+        executed_args=redacted_args,
+        extra={
+            "withdrawn_node_id": node_id,
+            "text": (
+                f"Node {node_id} was a step you proposed in this session and is withdrawn: it is no longer part "
+                "of the change the person reviews, and nothing on the canvas is deleted."
+            ),
+        },
+    )
+
+
 def _handle_delete_node(
     tool_name: str,
     tool_args: dict[str, Any],
@@ -408,6 +476,8 @@ def _handle_delete_node(
     session_id: str,
     user_id: int,
     mode: ExecutionMode,
+    staged_steps: dict[int, dict[str, Any]] | None = None,
+    staged_changes: dict[int, dict[str, Any]] | None = None,
 ) -> ToolExecutionResult:
     node_id_raw = tool_args.get("node_id")
     node_id = _coerce_to_int_or_none(node_id_raw)
@@ -428,6 +498,21 @@ def _handle_delete_node(
         )
 
     target = flow.get_node(node_id)
+    if target is None and node_id in (staged_steps or {}):
+        return _withdraw_own_step(
+            node_id, staged_steps, staged_changes, tool_name, redacted_args, flow, session_id, user_id
+        )
+    if target is None and staged_steps is not None:
+        # A deletion of a step that is neither on the canvas nor staged would show as a removal of nothing.
+        return _reject_and_audit(
+            tool_name=tool_name,
+            tool_args=redacted_args,
+            session_id=session_id,
+            user_id=user_id,
+            flow_id=flow.flow_id,
+            refusal_reason=None,
+            refusal_detail=f"node {node_id} is not on the canvas and is not a step staged in this session.",
+        )
     if target is not None and node_policy.refused(target.node_type, "delete", target.setting_input):
         return _reject_and_audit(
             tool_name=tool_name,

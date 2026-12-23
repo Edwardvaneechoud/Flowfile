@@ -134,8 +134,10 @@ META_OPS_TOOLS: Final[list[ToolSpec]] = [
             "- 1 sentence per step describing what it does.\n"
             "- Don't include settings details — those land at fill_settings.\n"
             "- Don't propose writer nodes (output / database_writer / "
-            "  cloud_storage_writer / catalog_writer); you can suggest the "
-            "  user adds them but the agent isn't authorized to stage them.\n\n"
+            "  cloud_storage_writer); you can suggest the "
+            "  user adds them but the agent isn't authorized to stage them. A "
+            "  catalog_writer that saves the result as a new catalog table may be the "
+            "  last step, only when the user asks to save it.\n\n"
             "If the user's request is a question or doesn't require canvas "
             "changes, emit a one-line plan that says so (e.g. *\"User "
             "asked a question; will respond without staging changes.\"*) — "
@@ -350,8 +352,7 @@ META_OPS_TOOLS: Final[list[ToolSpec]] = [
                 "node_type": {
                     "type": "string",
                     # Drop writer-shaped node types (output,
-                    # database_writer, cloud_storage_writer,
-                    # catalog_writer) so the AI agent surfaces can
+                    # database_writer, cloud_storage_writer) so the AI agent surfaces can
                     # never stage one. Writers go to external
                     # destinations (files, DBs, cloud) and the user
                     # always adds them manually for safety.
@@ -360,8 +361,10 @@ META_OPS_TOOLS: Final[list[ToolSpec]] = [
                         "The chosen node type. Must be one of Flowfile's registered "
                         "types — exactly as it appears in the enum (snake_case "
                         "node_type identifier, NOT the snake-cased palette label). "
+                        "catalog_writer saves the result as a new catalog table, only when the user "
+                        "asks for that. "
                         "Writer-shaped node types (output, database_writer, "
-                        "cloud_storage_writer, catalog_writer) are intentionally "
+                        "cloud_storage_writer) are intentionally "
                         "absent from the enum — those write to external destinations "
                         "and must be added manually by the user. polars_code, sql_query, "
                         "run_flow and train_model are in the enum, and the user reviews "

@@ -56,9 +56,15 @@ export interface ChatMessage {
   /** On a run's ending: what became of its change, the canvas id of the step whose rows answer a
    * question about the data, and whether "Keep this as chat instead" took the run back. Stored, so the
    * run reads the same after a reload or a restart; nothing about the data. */
-  agentChange?: "accepted" | "rejected";
+  agentChange?: "accepted" | "rejected" | "undone";
   agentAnswerStep?: number;
+  /** What tells an undo or redo to be this change's once the page was loaded again: its step's
+   * description in core's history, and when it was last accepted, undone or put back. */
+  agentHistoryLabel?: string;
+  agentChangedAt?: number;
   agentWithdrawn?: boolean;
+  /** On the app's `[Accepted]` or `[Rejected]` line: the change it is about, by its diff id. */
+  decisionOf?: string;
   /** The flow an agent run worked on, and its tab's name as shown when the run ended. */
   agentFlowId?: number;
   agentFlowName?: string | null;
@@ -81,6 +87,14 @@ export interface ChatMessage {
    * Stored, with `nodeOfferDone` once it was answered. */
   nodeOffer?: string;
   nodeOfferDone?: boolean;
+  /** The app's offer to take back the last change of a flow (`undo`), or to reject the proposal waiting
+   * there (`reject`, `undoDiffId`), and that flow's id. Stored, with `undoOfferDone` once it was used. */
+  undoOffer?: "undo" | "reject";
+  undoFlowId?: number;
+  undoDiffId?: string;
+  undoOfferDone?: boolean;
+  /** A reply the router was not sure should be one: it offers "Build this instead". Not stored. */
+  mayBuild?: boolean;
   /** A reply whose request carried a reply written with data values, which it may repeat: later
    * requests treat it as written with values, whatever its own record says. Stored with the chat. */
   fromValues?: boolean;
@@ -109,10 +123,27 @@ export const HANDED_NOTE =
   "The user pressed 'Do this in the flow' under the assistant's last reply. " +
   "Make the changes to this flow that the reply describes. " +
   "If it describes no change to the flow, change nothing and say so in one sentence.";
+// What the agent is told when its own earlier proposal still waits for review.
+export const WAITING_NOTE =
+  "The change you staged before is still waiting for review and is not in the flow yet. " +
+  "What you stage now replaces it, so stage again every step of it that is still wanted, " +
+  "together with what is asked here.";
 // The banner's words when a question about the data goes to the agent.
 export const DATA_QUESTION_REASON =
   "a question about the data, so the steps that work it out go in this flow";
 export const HANDED_REASON = "you asked to do it in the flow";
+export const BUILD_INSTEAD_REASON = "you asked to build it instead";
+// What the app says to "undo that", before and after its button was pressed.
+export const UNDO_OFFER =
+  "This takes back the last change in this flow, also when you made it by hand.";
+export const UNDO_DONE = "Undone.";
+export const NOTHING_TO_UNDO = "There is nothing to undo in this flow.";
+export const UNDO_FAILED =
+  "The last change could not be undone. Try again, or use Undo in the toolbar.";
+export const REJECT_OFFER = "This proposal is not applied yet. Reject it?";
+export const REJECT_DONE = "Rejected.";
+// Below this the router's own pick of a written reply counts as a guess.
+export const SURE_REPLY = 0.7;
 export const NEW_FLOW_NOT_OPENED =
   "A new flow was made, but the Designer could not be opened. Open the Designer to build it there.";
 // What the router said about an ask, and the trail's last item before the message it sorted.
@@ -162,8 +193,6 @@ export const isDecisionLine = (message: Pick<ChatMessage, "role" | "content">): 
 
 // The longest question an ask takes (core's `AskIn.question`).
 export const ASK_QUESTION_MAX = 2_000;
-// How many earlier turns an ask reads (core keeps the last six).
-export const ASK_TURNS = 6;
 // How far back in the trail a written reply's tables stay at hand.
 export const REPLY_TABLES_WITHIN = 6;
 // How much of an agent run's own words a later request carries.

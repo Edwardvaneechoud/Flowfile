@@ -1,0 +1,13 @@
+# AI help in the code editors
+
+From `flowfile_core/CLAUDE.md`.
+
+**`POST /ai/code_help`** (`ai/code_help_routes.py`, `ai/code_help.py`, `ai/code_check.py`, prompts `code_help.md` plus one `code_help_<place>.md` per editor; record kind and model surface `node_code`): one route writes, fixes or explains the code of a Polars Code, SQL Query or Python Script step, a cell of the flow's notebook (`flow_notebook`) or of a catalog notebook (`notebook`).
+It places, saves and runs nothing: the answer is the whole text for the editor, and the browser shows it as a change.
+
+- **The answer** is a sentence or two and one fenced block, never JSON (regular expressions in code break JSON escapes). An answer without a block is asked about once, and code that fails its check goes back once; code that still fails is returned with `checked: "problem"`, `problem` and `line`.
+- **The check never runs the model's code over rows.** Polars Code is read (`polars_problem`: the sandbox's rules, the step's contract, a method no Polars object has), then run by the flow's compute over inputs with the right columns and no rows, only when `ai/plain_polars.py::is_plain_polars` says it only builds a query. **That function is a security line**: a list of the syntax, calls and names that are allowed, with the query's size worked out; never turn it into a list of what is refused. On a multi-user server Polars Code is only read. `predict_schema_checked(code_is_plain=True)` is for this caller alone.
+- **A cell of the flow's notebook** goes through the notebook's clean run after the cells above it, then each step it makes is predicted (`_check_steps`), and a changed cell also with the cells below. The Polars code a cell places (`_polars_in`: a `def` or a written-out text) has to be plain too before the clean run sees it. A new statement may not write, open a stored connection or read a catalog table the message did not offer (`one_call.check_catalog_reads`); a statement the cell already had is not judged. With a kernel, what only a kernel can run is `not_checked`; writing and stored connections stay refused.
+- **Values**: with values off or a column kept back, code goes through `data_rule.HiddenLiterals` and an error as its kind. Kept-back names are those of the flow's readers and of every catalog table whose name the code holds.
+- **A kernel's packages** come from `kernel.matching.kernel_provides`, for the person's own kernel only and from a manager that already runs (`get_kernel_manager_if_initialized`).
+- The prompts' examples are run or built by `tests/ai/test_code_help.py`; keep it that way when adding one.

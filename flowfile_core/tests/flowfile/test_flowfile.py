@@ -3707,3 +3707,14 @@ def test_run_graph_without_commit_sources_carries_into_a_subflow(monkeypatch):
     handle_run_info(graph.run_graph())
 
     assert committed == [1, 0], "the child committed inside the parent's committing run, then the parent"
+
+
+def test_a_step_is_named_by_its_type_however_it_was_added():
+    graph = create_graph(execution_location="local")
+    data = input_schema.RawData.from_pylist([{"city": "Utrecht"}])
+    graph.add_manual_input(input_schema.NodeManualInput(flow_id=1, node_id=1, raw_data_format=data))
+    add_manual_input(graph, [{"city": "Utrecht"}], node_id=2)
+
+    assert [graph.get_node(i).name for i in (1, 2)] == ["manual_input", "manual_input"]
+    names = {row.node_id: row.node_name for row in graph.run_graph().node_step_result}
+    assert names == {1: "manual_input", 2: "manual_input"}

@@ -127,6 +127,15 @@ class StagedSettingsUpdate(BaseModel):
 # GraphDiff bundle
 
 
+class DiffWarning(BaseModel):
+    """One thing the person should know before accepting: ``message`` in the app's words, about ``node_id`` when one
+    step is meant. ``kind`` is ``will_fail``, ``missing_file``, ``join_repeats`` or ``note``."""
+
+    kind: str
+    message: str
+    node_id: int | None = None
+
+
 class GraphDiff(BaseModel):
     """A bundle of staged graph mutations awaiting user accept / reject.
 
@@ -161,6 +170,9 @@ class GraphDiff(BaseModel):
     deletions: list[StagedDeletion] = Field(default_factory=list)
     connections_removed: list[StagedConnection] = Field(default_factory=list)
     rationale: str | None = None
+    warnings: list[DiffWarning] = Field(default_factory=list)
+    # Added steps the run changed after staging them; left out of what is stored and sent.
+    restaged_node_ids: list[int] = Field(default_factory=list, exclude=True)
     created_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
 
     @property
@@ -374,10 +386,21 @@ def bundle_staged_results(staged: list[StagedToolEntry]) -> GraphDiff:
     connections_added: list[StagedConnection] = []
     deletions: list[StagedDeletion] = []
     connections_removed: list[StagedConnection] = []
+    told: dict[int, list[DiffWarning]] = {}
+    restaged: set[int] = set()
 
     for entry in staged:
         tool_name = entry.tool_name
         payload = entry.staged_node_payload
+        if tool_name.startswith(_ADD_PREFIX) or tool_name == _UPDATE_SETTINGS_NAME:
+            # The last staging of a step decides what is said of it, as it decides its settings.
+            step_id = payload.get("node_id") if tool_name == _UPDATE_SETTINGS_NAME else None
+            if step_id is None and isinstance(payload.get("settings"), dict):
+                step_id = payload["settings"].get("node_id")
+            if isinstance(step_id, int):
+                told[step_id] = _payload_warnings(payload)
+                if payload.get("restaged"):
+                    restaged.add(step_id)
 
         if tool_name.startswith(_ADD_PREFIX):
             node_type = tool_name[len(_ADD_PREFIX) :]
@@ -468,6 +491,7 @@ def bundle_staged_results(staged: list[StagedToolEntry]) -> GraphDiff:
         additions,
         lambda a: a.settings.get("node_id") if isinstance(a.settings, dict) else None,
     )
+    additions = _in_input_order(additions)
 
     return GraphDiff(
         session_id="",
@@ -477,7 +501,115 @@ def bundle_staged_results(staged: list[StagedToolEntry]) -> GraphDiff:
         connections_added=connections_added,
         deletions=deletions,
         connections_removed=connections_removed,
+        warnings=[warning for warnings in told.values() for warning in warnings],
+        restaged_node_ids=sorted(restaged),
     )
+
+
+def _in_input_order(additions: list[StagedAddition]) -> list[StagedAddition]:
+    """``additions`` with each one after the additions it reads from, otherwise in the order they came: accept
+    places them one by one, and a step is wired to inputs that are there. Additions that read from each other in a
+    circle keep their order; the check at accept refuses them."""
+    ids = [_addition_id(add) for add in additions]
+    known = {node_id for node_id in ids if node_id is not None}
+    placed: set[int] = set()
+    out: list[StagedAddition] = []
+    waiting = list(zip(ids, additions, strict=True))
+    while waiting:
+        left: list[tuple[int | None, StagedAddition]] = []
+        for node_id, add in waiting:
+            context = add.insertion_context
+            reads = {*context.upstream_node_ids, context.right_input_node_id} & known - {node_id}
+            if reads <= placed:
+                out.append(add)
+                if node_id is not None:
+                    placed.add(node_id)
+            else:
+                left.append((node_id, add))
+        if len(left) == len(waiting):
+            out.extend(add for _node_id, add in left)
+            break
+        waiting = left
+    return out
+
+
+def _payload_warnings(payload: dict[str, Any]) -> list[DiffWarning]:
+    """The warnings the executor put on a staged step's payload (``diff_warnings``), unreadable ones left out."""
+    out: list[DiffWarning] = []
+    for given in payload.get("diff_warnings") or []:
+        try:
+            out.append(DiffWarning.model_validate(given))
+        except Exception:  # noqa: BLE001
+            continue
+    return out
+
+
+def stranded_steps(flow, diff: GraphDiff) -> list[int]:
+    """The steps of the canvas that ``diff`` leaves with no input at all though they have one now: every step they
+    read from is deleted or disconnected, and nothing is connected in its place. Such a step fails on the next run.
+
+    A step ``diff`` deletes is not listed, nor one it re-connects (a connection it adds, or a change of its settings
+    that names another ``depending_on_id``).
+    """
+    deleted = {d.delete_node_id for d in diff.deletions}
+    cut: set[tuple[Any, Any]] = set()
+    for removed in diff.connections_removed:
+        connection = removed.connection or {}
+        cut.add(
+            (
+                (connection.get("output_connection") or {}).get("node_id"),
+                (connection.get("input_connection") or {}).get("node_id"),
+            )
+        )
+    wired = {(c.connection or {}).get("input_connection", {}).get("node_id") for c in diff.connections_added}
+    repointed = {m.node_id: m for m in diff.modifications}
+    out: list[int] = []
+    for node in getattr(flow, "nodes", None) or []:
+        node_id = node.node_id
+        if node_id in deleted or node_id in wired:
+            continue
+        inputs = getattr(node, "node_inputs", None)
+        main_ids = [source.node_id for source in getattr(inputs, "main_inputs", None) or []]
+        right = getattr(inputs, "right_input", None)
+        source_ids = [*main_ids, *([right.node_id] if right is not None else [])]
+        change = repointed.get(node_id)
+        if change is not None and _reconnects(change, node_id, main_ids, deleted):
+            continue
+        if source_ids and all(sid in deleted or (sid, node_id) in cut for sid in source_ids):
+            out.append(node_id)
+    return out
+
+
+def _reconnects(change: StagedSettingsUpdate, node_id: int, main_ids: list[int], deleted: set[int]) -> bool:
+    """Whether accepting ``change`` connects its node to another step: its ``depending_on_id`` is one the apply
+    re-connects to (``handlers.update._new_primary_input``) and that step is not deleted by the same change. A
+    ``depending_on_id`` left out arrives as ``-1`` and re-connects nothing."""
+    wanted = change.new_settings.get("depending_on_id")
+    if not isinstance(wanted, int) or isinstance(wanted, bool) or wanted < 0 or wanted == node_id:
+        return False
+    if len(main_ids) > 1 or wanted in main_ids or wanted in deleted:
+        return False
+    return wanted != change.old_settings.get("depending_on_id")
+
+
+def stranded_warnings(flow, diff: GraphDiff) -> list[DiffWarning]:
+    """One ``note`` per step :func:`stranded_steps` finds, naming it as the canvas does."""
+    from flowfile_core.ai.place_record import node_name
+
+    out: list[DiffWarning] = []
+    for node_id in stranded_steps(flow, diff):
+        name = node_name(flow.get_node(node_id))
+        out.append(
+            DiffWarning(
+                kind="note",
+                node_id=node_id,
+                message=(
+                    f"Step {node_id} ({name}) is left without an input by this change, so it will fail when the "
+                    "flow runs. Delete it or connect it again."
+                ),
+            )
+        )
+    return out
 
 
 def staged_add_schema(entry: StagedToolEntry) -> tuple[int, list[Any]] | None:
@@ -725,7 +857,8 @@ def recheck_against_flow(flow, diff: GraphDiff) -> None:
     """Raise :class:`DiffRefusedError` for an operation the node policy refuses now, then
     :class:`DiffNodeChangedError` for a node the diff modifies or deletes whose settings digest moved since staging.
     A deletion staged without a digest named no node then, so a node holding its id now counts as changed. A
-    modification whose settings name another node than the one it modifies is refused.
+    modification whose settings name another node than the one it modifies is refused. A step that makes a new catalog
+    table is checked again last (:func:`_still_makes_a_new_table`).
     """
     added = {i for i in (_addition_id(add) for add in diff.additions) if i is not None}
     refused: list[tuple[int, str, str]] = []
@@ -761,6 +894,18 @@ def recheck_against_flow(flow, diff: GraphDiff) -> None:
         raise DiffRefusedError(refused)
     if changed:
         raise DiffNodeChangedError(sorted(set(changed)))
+    for add in diff.additions:
+        if add.node_type == "catalog_writer":
+            _still_makes_a_new_table(add, diff.user_id)
+
+
+def _still_makes_a_new_table(add: StagedAddition, user_id: int | None) -> None:
+    """Raise :class:`~flowfile_core.ai.context.catalog_targets.NotWritable` when the table a staged Write to Catalog
+    step makes is there by now, or the person may no longer write to its schema."""
+    from flowfile_core.ai.context import catalog_targets
+    from flowfile_core.schemas.input_schema import NodeCatalogWriter
+
+    catalog_targets.new_table(NodeCatalogWriter.model_validate(add.settings), user_id)
 
 
 # Apply orchestrator
@@ -808,7 +953,9 @@ def _with_live_layout(flow, mod: StagedSettingsUpdate) -> dict[str, Any]:
 
 def _apply_checked(flow, diff: GraphDiff) -> ApplyResult:
     """The batch itself, one transaction; :func:`apply_diff` checks the diff first."""
-    description = f"AI diff: {diff.rationale}" if diff.rationale else f"AI diff ({diff.op_count} ops)"
+    # The first line of the rationale is the app's own sentence; the browser builds the same label (historyLabelOf).
+    said = (diff.rationale or "").strip().split("\n")[0].strip()
+    description = f"AI diff: {said}" if said else f"AI diff ({diff.op_count} ops)"
 
     applied_node_ids: list[int] = []
     modified_node_ids: list[int] = []
@@ -902,6 +1049,7 @@ __all__ = [
     "DiffInconsistentError",
     "DiffNodeChangedError",
     "DiffRefusedError",
+    "DiffWarning",
     "GraphDiff",
     "StagedAddition",
     "StagedConnection",
@@ -912,6 +1060,8 @@ __all__ = [
     "StagedToolEntry",
     "apply_diff",
     "bundle_staged_results",
+    "stranded_steps",
+    "stranded_warnings",
     "clear_for_tests",
     "collect_audit_ids",
     "get_diff",

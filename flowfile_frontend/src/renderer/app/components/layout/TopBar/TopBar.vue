@@ -492,10 +492,17 @@ const handleLogout = async () => {
 
 .app-topbar__assistant-icon {
   font-size: 16px;
+  color: var(--color-ai-text);
 }
 
 .app-topbar__assistant {
   position: relative;
+}
+
+.app-topbar__assistant.is-on,
+.app-topbar__assistant.is-on:hover {
+  background: var(--color-ai-subtle-hover);
+  color: var(--color-ai-text);
 }
 
 /* The assistant has its own window: the button focuses it. */

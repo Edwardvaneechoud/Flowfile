@@ -54,8 +54,14 @@ def execute_tool_call(
     staged_samples: dict[int, dict[str, list[str]]] | None = None,
     send_values: bool = False,
     kept_columns: Collection[str] = (),
+    staged_steps: dict[int, dict[str, Any]] | None = None,
+    staged_changes: dict[int, dict[str, Any]] | None = None,
 ) -> ToolExecutionResult:
     """Validate, predict, and dispatch a single LLM tool call.
+
+    ``staged_steps`` are the payloads of the steps the caller's session staged and has not applied, by node id; a
+    schema read of a staged step answers from them. ``staged_changes`` are its staged settings changes to steps of
+    the canvas, the latest per node id: a staged step one of them points at is not withdrawn.
 
     ``send_values`` and ``kept_columns`` are the caller's data rule for this run
     (:mod:`flowfile_core.ai.data_rule`); only ``read_node_preview`` reads them, and without them it answers no rows.
@@ -154,6 +160,9 @@ def execute_tool_call(
             staged_offset_index=staged_offset_index,
             extra_upstream_positions=extra_upstream_positions,
             extra_upstream_schemas=extra_upstream_schemas,
+            send_values=send_values,
+            staged_steps=staged_steps,
+            staged_changes=staged_changes,
         )
 
     if domain == "schema":
@@ -169,6 +178,7 @@ def execute_tool_call(
             staged_samples=staged_samples,
             send_values=send_values,
             kept_columns=kept_columns,
+            staged_steps=staged_steps,
         )
 
     if domain == "codegen":
@@ -260,6 +270,9 @@ def _handle_graph(
     staged_offset_index: int = 0,
     extra_upstream_positions: dict[int, tuple[float, float]] | None = None,
     extra_upstream_schemas: dict[int, Any] | None = None,
+    send_values: bool = False,
+    staged_steps: dict[int, dict[str, Any]] | None = None,
+    staged_changes: dict[int, dict[str, Any]] | None = None,
 ) -> ToolExecutionResult:
     if (
         op in _CHANGES_A_STEP
@@ -325,7 +338,17 @@ def _handle_graph(
             audit_meta=audit_meta,
         )
     if op == "delete_node":
-        return _handle_delete_node(tool_name, tool_args, redacted_args, flow, session_id, user_id, mode)
+        return _handle_delete_node(
+            tool_name,
+            tool_args,
+            redacted_args,
+            flow,
+            session_id,
+            user_id,
+            mode,
+            staged_steps=staged_steps,
+            staged_changes=staged_changes,
+        )
     if op == "delete_connection":
         return _handle_delete_connection(tool_name, tool_args, redacted_args, flow, session_id, user_id, mode)
     if op == "update_node_settings":
@@ -339,6 +362,9 @@ def _handle_graph(
             mode=mode,
             dry_run_cache=dry_run_cache,
             extra_upstream_schemas=extra_upstream_schemas,
+            send_values=send_values,
+            staged_steps=staged_steps,
+            staged_changes=staged_changes,
         )
 
     # ``run_node`` / ``propose_subgraph`` are not in the catalog —

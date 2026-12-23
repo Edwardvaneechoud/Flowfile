@@ -20,27 +20,54 @@ column is kept back, else only its Polars exception class does, to the model and
 (:func:`flowfile_core.ai.data_rule.error_for_model`). The record's ``Sent`` says ``values`` when values may go,
 ``structure`` otherwise, with the flow and the failed node as its sources, the node marked ``error`` when the error's
 text went whole.
+
+The chat the fix is asked in (``history``) goes with it, so the fix keeps what the person asked for: to the model that
+explains it as ``## The chat so far``, under the data rule and cut to :data:`CHAT_CHARS`, and to the staged agent as the
+``history`` of its start body, which ``/ai/agent/start`` puts through the same rule. The paths of the files attached in
+the chat go to both; a Read step whose file is not there gets the attached file of the same name named as its repair
+(:func:`missing_files`).
 """
 
 from __future__ import annotations
 
 import asyncio
-from dataclasses import dataclass
+import os
+from collections.abc import Sequence
+from dataclasses import dataclass, field
 from typing import Any
+
+from fastapi import HTTPException
 
 from flowfile_core.ai import data_rule, record
 from flowfile_core.ai.assist_stream import node_source
 from flowfile_core.ai.context import render_prompt_context
 from flowfile_core.ai.context.builder import CONTEXT_SAMPLE_ROWS
+from flowfile_core.ai.memory import ChatTurn, remember
 from flowfile_core.ai.providers import LOCAL_PROVIDER_ID, Message
 from flowfile_core.ai.run_failure_routes import _compose_failure_user_message, _resolve_error_message
 from flowfile_core.assistant import ask, model, tasks
+from flowfile_core.fileExplorer import workspace
+from shared.path_utils import is_cloud_path, is_url
 
 KIND = "fix_run"
 SURFACE = "explain"
 MAX_TOKENS = 1000
 ERROR_CHARS = 1500
 EXPLANATION_CHARS = 2500
+AGENT_PROMPT_CHARS = 5000
+CHAT_CHARS = 12_000
+LOCAL_CHAT_CHARS = 3000
+CHAT_TURN_CHARS = 1000
+MAX_FILES = 10
+KEEP_REQUEST = (
+    "Keep what the person asked for in the chat: repair the way this step does it. Never go back to a version they "
+    "complained about, corrected or rejected, and never drop the part of the request that fails."
+)
+DATE_FORMATS = (
+    "In a Flowfile formula, to_date([c]) and to_date([c], format) give a missing value, with no error, for text that "
+    "does not fit the format. When a column mixes formats, try them one after the other: "
+    "coalesce(to_date([c]), to_date([c], '%d/%m/%Y')). Say so when some values fit none."
+)
 NEXT_STEP = "Accept or reject the fix the assistant stages."
 
 REASONS: dict[str, tuple[str, str]] = {
@@ -55,7 +82,8 @@ class Failure:
     """A node that failed in a flow's last run, with the messages that ask the model to explain it: ``error`` as the
     run gave it, for the person, ``error_sent`` as the model that explains it gets it, and ``error_agent`` as the staged
     agent gets it: that agent runs on a cloud model, so it gets values only where a cloud model may have them, and the
-    explanation, written with values for the on-device model, goes along only then (``explain_to_agent``)."""
+    explanation, written with values for the on-device model, goes along only then (``explain_to_agent``).
+    ``history``, ``files`` and ``missing`` are the chat, its attached files and the Read steps to point at one."""
 
     flow_id: int
     node_id: int
@@ -66,6 +94,59 @@ class Failure:
     sent: record.Sent
     error_agent: str = ""
     explain_to_agent: bool = True
+    history: list[ChatTurn] = field(default_factory=list)
+    files: list[str] = field(default_factory=list)
+    missing: list[tuple[int, str, str]] = field(default_factory=list)
+
+
+def attached_files(files: Sequence[str], user_id: int | None) -> list[str]:
+    """The attached paths that are files the person may read here; any other is left out."""
+    found = []
+    for path in dict.fromkeys(files):
+        try:
+            checked = workspace.checked_data_path(path, user_id)
+        except HTTPException:
+            continue
+        if os.path.isfile(checked):
+            found.append(checked)
+    return found[:MAX_FILES]
+
+
+def missing_files(flow: Any, files: Sequence[str], user_id: int | None) -> list[tuple[int, str, str]]:
+    """Each Read step whose local file does not exist while one attached file has its name: the node, the path it
+    reads and the attached path. A step that reads a URL or a path the person may not use here is left out before the
+    disk is asked, so nothing says whether such a file exists."""
+    found = []
+    for node in flow.nodes:
+        received = getattr(node.setting_input, "received_file", None) if node.node_type == "read" else None
+        if received is None or received.scan_mode != "single_file":
+            continue
+        path = received.abs_file_path or received.path
+        if any(is_url(p) or is_cloud_path(p) for p in (path, received.path)):
+            continue
+        try:
+            workspace.require_data_paths(workspace.running_person(user_id), path, shown=received.path)
+        except workspace.NotYours:
+            continue
+        if os.path.exists(path):
+            continue
+        name = ask._file_name(received.path).lower()
+        named = [file for file in files if ask._file_name(file).lower() == name]
+        if len(named) == 1:
+            found.append((node.node_id, received.path, named[0]))
+    return found
+
+
+def _files_text(files: Sequence[str], missing: Sequence[tuple[int, str, str]]) -> str:
+    parts = []
+    if files:
+        parts.append("Files the person attached in the chat:\n" + "\n".join(f"- {path}" for path in files))
+    parts += [
+        f"Step {node_id} reads `{read}`, which does not exist. The attached file `{path}` has the same name: set "
+        f"`path` and `abs_file_path` of that step's `received_file` to `{path}` and keep its other settings."
+        for node_id, read, path in missing
+    ]
+    return "\n\n".join(parts)
 
 
 def failed_node(flow: Any, node_id: int | None) -> int | None:
@@ -80,9 +161,17 @@ def failed_node(flow: Any, node_id: int | None) -> int | None:
 
 
 def prepare(
-    flow: Any, node_id: int, provider_name: str, *, send_values: bool | None, user_id: int | None = None
+    flow: Any,
+    node_id: int,
+    provider_name: str,
+    *,
+    send_values: bool | None,
+    user_id: int | None = None,
+    history: Sequence[ChatTurn] = (),
+    files: Sequence[str] = (),
 ) -> Failure:
-    """The failure, and the messages the run-failure route sends for it, under the data rule."""
+    """The failure, and the messages the run-failure route sends for it with the chat and its attached files before
+    the failure, under the data rule."""
     node = flow.get_node(node_id)
     error = _resolve_error_message(flow, node_id, None)
     share = data_rule.may_send_values(send_values, provider_name)
@@ -103,9 +192,14 @@ def prepare(
     )
     label = getattr(node, "name", None) or getattr(node, "node_type", None) or f"node-{node_id}"
     error_sent = data_rule.without_names(data_rule.error_for_model(error, share, kept), kept)
-    user = _compose_failure_user_message(
-        rendered_user=data_rule.without_names(ctx.user, kept), node_label=label, node_id=node_id, error_text=error_sent
+    chat = remember(
+        data_rule.turns_that_may_go(history, share, kept), LOCAL_CHAT_CHARS if local else CHAT_CHARS, CHAT_TURN_CHARS
     )
+    files = attached_files(files, user_id)
+    missing = missing_files(flow, files, user_id)
+    told = [ask.chat_so_far(chat), KEEP_REQUEST if chat.turns else "", _files_text(files, missing), DATE_FORMATS]
+    before = "\n\n".join([data_rule.without_names(ctx.user, kept), *(text for text in told if text)])
+    user = _compose_failure_user_message(rendered_user=before, node_label=label, node_id=node_id, error_text=error_sent)
     messages = [Message(role="system", content=ctx.system), Message(role="user", content=user)]
     shown = [c for n in ctx.snapshot.nodes for c in n.schema_columns or []]
     columns = {c.name for c in shown} - set(kept)
@@ -121,24 +215,46 @@ def prepare(
     if failed and error_sent == error:
         failed[0]["error"] = True
     sent = record.Sent(level="values" if share else "structure", sources=[source, *failed], calls=["explain"])
+    sent.turns = len(chat.turns)
     cloud_share = data_rule.may_send_values(send_values)
     error_agent = data_rule.without_names(data_rule.error_for_model(error, cloud_share, kept), kept)
     return Failure(
-        flow.flow_id, node_id, label, error, error_sent, messages, sent, error_agent, cloud_share or not share
+        flow.flow_id,
+        node_id,
+        label,
+        error,
+        error_sent,
+        messages,
+        sent,
+        error_agent,
+        cloud_share or not share,
+        history=list(history),
+        files=files,
+        missing=missing,
     )
 
 
 def agent_prompt(failure: Failure, explanation: str) -> str:
-    """What the staged agent starts from: the failing node, its error as that agent may get it and the explanation,
-    each cut to fit."""
+    """What the staged agent starts from: the failing node, its error as that agent may get it, the attached files and
+    the explanation, each cut to fit; the chat goes beside it, as the start body's ``history``."""
     parts = [
         f"Fix node `{failure.label}` (id {failure.node_id}). It failed in the last run with this error:",
         f"```\n{failure.error_agent[:ERROR_CHARS]}\n```",
     ]
-    if explanation and failure.explain_to_agent:
-        parts.append(f"What went wrong, as explained to the user:\n\n{explanation[:EXPLANATION_CHARS]}")
-    parts.append("Change only what the error needs, so the flow runs.")
-    return "\n\n".join(parts)
+    files = _files_text(failure.files, failure.missing)
+    if len(files) > ERROR_CHARS:
+        files = _files_text([], failure.missing)[:ERROR_CHARS]
+    closing = [
+        *([files] if files else []),
+        *([KEEP_REQUEST] if failure.history else []),
+        DATE_FORMATS,
+        "Change only what the error needs, so the flow runs.",
+    ]
+    said = "What went wrong, as explained to the user:\n\n"
+    room = AGENT_PROMPT_CHARS - len("\n\n".join([*parts, said, *closing])) - 2
+    if explanation and failure.explain_to_agent and room > 0:
+        parts.append(f"{said}{explanation[: min(EXPLANATION_CHARS, room)]}")
+    return "\n\n".join([*parts, *closing])
 
 
 async def explain(task_id: tasks.Opened, failure: Failure, provider: Any, user_id: int) -> dict[str, Any] | None:
@@ -166,8 +282,9 @@ async def explain(task_id: tasks.Opened, failure: Failure, provider: Any, user_i
     return {
         "surface": "agent_staged",
         "prompt": agent_prompt(failure, explanation),
-        "selected_node_ids": [failure.node_id],
+        "selected_node_ids": list(dict.fromkeys([failure.node_id, *(node_id for node_id, *_ in failure.missing)])),
         "skip_plan": True,
+        **({"history": [turn.model_dump() for turn in failure.history]} if failure.history else {}),
     }
 
 

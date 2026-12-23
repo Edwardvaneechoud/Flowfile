@@ -19,12 +19,12 @@ the node type:
 
 The 31-entry explicit ``static`` set covers everything in
 ``NODE_TYPE_TO_SETTINGS_CLASS`` whose schema is derivable from
-``(settings, upstream_schema)`` without code execution. The 9-entry ``dynamic``
+``(settings, upstream_schema)`` without code execution. The 8-entry ``dynamic``
 set names the nodes whose schema callback either reads the upstream lazy frame
 (``pivot``, and ``dynamic_rename`` whose ``first_row`` mode promotes data
 values to column names) or executes user code (``polars_code`` /
-``python_script`` / ``sql_query``) or expands rows in non-deterministic ways
-(``unpivot`` / ``text_to_rows`` / ``graph_solver``). ``user_defined`` is
+``python_script``) or expands rows in non-deterministic ways
+(``text_to_rows`` / ``graph_solver``). ``user_defined`` is
 dynamic because the underlying class is runtime-registered, and ``run_flow``
 is dynamic because its output schema only exists after the referenced subflow
 is executed.
@@ -58,7 +58,8 @@ _NODE_CLASS_MAP: Final[dict[str, NodeClass]] = {
     "group_by": "static",
     "window_functions": "static",
     "pivot": "dynamic",
-    "unpivot": "dynamic",
+    # unpivot's columns are its index columns plus variable and value, resolved over the input's columns alone.
+    "unpivot": "static",
     "text_to_rows": "dynamic",
     "graph_solver": "dynamic",
     # Unlike graph_solver, the output columns are fixed per output_detail.

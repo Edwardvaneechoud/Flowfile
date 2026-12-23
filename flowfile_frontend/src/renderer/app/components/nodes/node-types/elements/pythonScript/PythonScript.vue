@@ -211,13 +211,6 @@
           <div class="code-header">
             <label class="setting-label">Code</label>
             <div class="code-header-actions">
-              <AiGenerateCodeButton
-                v-if="aiGenerateEnabled && nodePythonScript"
-                :flow-id="Number(nodePythonScript.flow_id)"
-                :node-id="nodePythonScript.node_id"
-                node-type="python_script"
-                @code-generated="applyGeneratedCode"
-              />
               <el-dropdown
                 trigger="click"
                 @command="loadFromNotebook"
@@ -349,8 +342,6 @@ import {
 import { disposeCellHistory } from "../../../../notebook/useCellHistory";
 import { attachDataframeSchemas } from "../../../../notebook/useDataframeSchemas";
 import GenericNodeSettings from "../../../baseNode/genericNodeSettings.vue";
-import AiGenerateCodeButton from "../../../../../features/designer/editor/AiGenerateCodeButton.vue";
-import { AI_GENERATE_CODE_ENABLED as aiGenerateEnabled } from "../../../../../stores/ai-code-generator-store";
 import { scanCatalogRefs } from "./dataframeSchemaInference";
 import FlowfileApiHelp from "./FlowfileApiHelp.vue";
 import NotebookEditor from "./NotebookEditor.vue";
@@ -708,13 +699,6 @@ watch(
 
 const handleCellsUpdate = (updatedCells: NotebookCell[]) => {
   cells.value = updatedCells;
-  syncCellsToNode();
-};
-
-const applyGeneratedCode = (code: string) => {
-  // Append the generated code as a new cell rather than overwriting existing
-  // work, then sync the combined code back to the node.
-  cells.value = [...cells.value, { id: newCellId(), code, output: null }];
   syncCellsToNode();
 };
 

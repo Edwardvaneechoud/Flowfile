@@ -4,8 +4,8 @@
 // Mounted from `AiAssistant.vue` below the message list. Renders
 // nothing while no diff is staged (so the chat surface remains
 // clean for read-only conversation), and the diff preview
-// otherwise. The "last applied" toast is a brief confirmation that
-// the user can dismiss; it auto-clears when the next diff is staged.
+// otherwise. The "last applied" line belongs to one change: it goes when
+// it is closed, at the next request, on another flow, after an undo or Clear.
 //
 // The optional rejection-note input lives inside AiDiffPreview's
 // sticky footer (replaces Accept/Reject in-place when the user
@@ -16,11 +16,12 @@
 // (string | null); we forward it to the
 // store as before.
 
-import { computed } from "vue";
+import { computed, watch } from "vue";
 import { useAiDiffStore } from "../../stores/ai-diff-store";
 import { useAiStore } from "../../stores/ai-store";
 import AiDiffPreview from "./AiDiffPreview.vue";
 import { appliedText } from "./diffWords";
+import { useAssistantWork } from "../assistant/assistantBusy";
 import { assistantHost } from "../assistant/host";
 
 const aiDiffStore = useAiDiffStore();
@@ -32,6 +33,23 @@ const diffOnScreen = computed<boolean>(
 );
 const diffFlowName = computed<string | null>(() => aiStore.flowNameOf(diffFlowId.value));
 const diffFlowOpen = computed<boolean | null>(() => aiStore.isFlowOpen(diffFlowId.value));
+
+// A request started: a reply, an agent run, a node turn or a paste, but not this change's own accept.
+const work = useAssistantWork();
+watch(work, (now, before) => {
+  if (now !== null && now !== before && !aiDiffStore.loading) aiDiffStore.clearOutcome();
+});
+watch(() => aiStore.chatCleared, aiDiffStore.clearOutcome);
+
+// A flow that was closed takes its waiting change along.
+watch(
+  () => aiStore.openFlows,
+  () => {
+    for (const { flow_id } of [...aiDiffStore.waitingDiffs]) {
+      if (aiStore.isFlowOpen(flow_id) === false) aiDiffStore.dropFlow(flow_id);
+    }
+  },
+);
 
 const handleAccept = (): void => {
   void aiDiffStore.accept();

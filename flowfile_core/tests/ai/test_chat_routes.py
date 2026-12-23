@@ -1400,3 +1400,59 @@ def test_flow_chat_shows_samples_for_unrun_catalog_reader_and_counts_rows_sample
     finally:
         catalog_samples.clear_cache()
         drop_world(world)
+
+
+def test_a_long_chat_goes_whole_to_a_cloud_model_and_as_its_newest_messages_to_the_on_device_one(
+    authed_client: TestClient, patch_get_configured_provider: FakeProvider
+) -> None:
+    turns = [{"role": role, "content": f"{i} " + "w" * 1_500} for i in range(60) for role in ("user", "assistant")]
+    messages = [*turns, {"role": "user", "content": "and now?"}]
+
+    def sent(provider: str) -> list[dict[str, Any]]:
+        patch_get_configured_provider.name = provider
+        response = authed_client.post("/ai/chat/preview", json={"provider": provider, "messages": messages})
+        assert response.status_code == 200, response.text
+        return [m for m in response.json()["messages"] if m["role"] != "system"]
+
+    whole, cut = sent("anthropic"), sent("local")
+    chat = [m["content"] for m in messages]
+    assert [m["content"] for m in whole if m["content"] in chat] == chat
+    kept = [m["content"] for m in cut if m["content"] in chat]
+    assert 1 < len(kept) < len(chat) and kept == chat[-len(kept) :]
+    assert cut[0]["content"] == f"({len(chat) - len(kept)} earlier messages are left out.)"
+    assert sum(m["char_count"] for m in cut) < 16_384 * chat_routes_module.LOCAL_CHARS_PER_TOKEN
+
+
+def test_a_decision_made_out_of_order_is_read_with_its_own_change(
+    authed_client: TestClient, patch_get_configured_provider: FakeProvider
+) -> None:
+    messages = [
+        {"role": "assistant", "content": 'I staged a change to the flow "A".', "change": "a"},
+        {"role": "assistant", "content": 'I staged a change to the flow "B".', "change": "b", "elsewhere": "B"},
+        {"role": "user", "content": "[Accepted] 1 step added.", "change": "a"},
+        {"role": "user", "content": "what now?"},
+    ]
+
+    response = authed_client.post("/ai/chat/preview", json={"provider": "anthropic", "messages": messages})
+
+    a, b = [m["content"] for m in response.json()["messages"] if "I staged a change" in m["content"]]
+    assert "The person accepted this change; it is in the flow. What it did: 1 step added." in a
+    assert "accepted" not in b
+
+
+def test_a_reply_about_another_flow_says_so_in_the_chat(
+    authed_client: TestClient, patch_get_configured_provider: FakeProvider
+) -> None:
+    messages = [
+        {"role": "assistant", "content": "I staged a change to the flow.", "elsewhere": "Old sales"},
+        {"role": "assistant", "content": "I staged a change to the flow.", "undone": True, "change": "c" * 90},
+        {"role": "user", "content": "[Accepted] 1 step added.", "undone": True, "change": 5},
+        {"role": "user", "content": "what is in my flow?"},
+    ]
+
+    response = authed_client.post("/ai/chat/preview", json={"provider": "anthropic", "messages": messages})
+
+    assert response.status_code == 200, response.text
+    text = "\n".join(m["content"] for m in response.json()["messages"][1:])
+    assert "[Accepted]" not in text
+    assert 'another flow, "Old sales"' in text and "took it back; it is not in the flow" in text

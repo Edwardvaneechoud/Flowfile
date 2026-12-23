@@ -25,6 +25,7 @@ from flowfile_core.ai.tools.meta_ops import (
     PICKABLE_NODE_TYPES,
 )
 from flowfile_core.ai.tools.registry import build_tool_catalog
+from flowfile_core.ai.tools.step_menu import DESCRIBE_STEP, PLACE_STEP
 from flowfile_core.configs.node_store.nodes import get_source_node_types
 from flowfile_core.flowfile.flow_graph import FlowGraph
 from flowfile_core.schemas import input_schema, schemas
@@ -154,8 +155,8 @@ def test_a_flow_with_no_step_is_offered_source_steps_and_nothing_that_needs_a_st
 
     offered = _names(availability.available(full, _EMPTY))
 
-    assert offered == _SOURCE_TOOLS & _names(full)
-    assert offered and offered.isdisjoint(_CHANGING | _READING)
+    assert offered == (_SOURCE_TOOLS & _names(full)) | {DESCRIBE_STEP}
+    assert offered.isdisjoint(_CHANGING | _READING)
 
 
 def test_a_step_the_run_staged_counts_as_a_step_of_the_flow() -> None:
@@ -229,7 +230,7 @@ def test_the_system_prompt_describes_the_tools_offered_and_no_other() -> None:
 
     assert assemble_system_prompt("agent_complex", formula_reference=True, offered=full) == whole
     assert "### flowfile.graph.add_catalog_reader" in narrowed
-    for absent in ("### flowfile.graph.add_formula", "### flowfile.graph.connect", "### flowfile.schema."):
+    for absent in ("### flowfile.graph.add_formula", "### flowfile.graph.connect", "### flowfile.schema.read_"):
         assert absent in whole and absent not in narrowed
     assert "## Formula functions" in whole and "## Formula functions" not in narrowed
     assert len(narrowed) < len(whole) / 2
@@ -332,7 +333,7 @@ def test_single_shot_full_starts_an_empty_flow_from_a_source_and_builds_on_it_in
     events = _run(session, flow, provider)
 
     first, second = _names(provider.tools[0]), _names(provider.tools[1])
-    assert first == _SOURCE_TOOLS & first and first.isdisjoint(_CHANGING | _READING)
+    assert first - _SOURCE_TOOLS == {DESCRIBE_STEP, PLACE_STEP} and first.isdisjoint(_CHANGING | _READING)
     assert {"flowfile.graph.add_unique", *_CHANGING, *_READING} <= second
     assert "### flowfile.graph.add_unique" not in provider.calls[0][0].content
     assert "### flowfile.graph.add_unique" in provider.calls[1][0].content

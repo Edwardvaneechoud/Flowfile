@@ -7,6 +7,7 @@ import type { ChartRequest } from "../views/CatalogView/chartRequest";
 import type { DesignerState } from "../pages/nodeDesigner/designerState";
 import { isSent, type Sent } from "../features/ai/frame/sentLine";
 import { isAiOff } from "../features/ai/frame/aiError";
+import type { AgentChatTurn } from "../services/aiStreamClient";
 import {
   routeMessage,
   streamChat,
@@ -297,61 +298,81 @@ export const generateCronExpression = async (
   }
 };
 
-// Node code generation — POST /ai/generate_node_code. Plain-English + the
-// node's upstream schema → a code snippet for polars_code / sql_query /
-// python_script nodes.
+// AI help in a code editor: POST /ai/code_help writes, fixes or explains the code of a step or a cell.
 
-export interface GenerateNodeCodeRequest {
-  flowId: number;
-  nodeId: number | string;
+export type CodeHelpPlace =
+  | "polars_code"
+  | "sql_query"
+  | "python_script"
+  | "flow_notebook"
+  | "notebook";
+export type CodeHelpAction = "write" | "fix" | "explain";
+
+/** A frame a kernel holds, with its columns and their types. */
+export interface CodeHelpFrame {
+  name: string;
+  columns: [string, string][];
+}
+
+export interface CodeHelpRequest {
+  place: CodeHelpPlace;
+  action: CodeHelpAction;
   prompt: string;
-  provider?: string;
+  code: string;
+  error?: string | null;
+  flowId?: number;
+  nodeId?: number;
+  cells?: { id: string; code: string }[];
+  cellId?: string;
+  kernel?: boolean;
+  frames?: CodeHelpFrame[];
+  /** The kernel the code runs on, whose packages the model is told. */
+  kernelId?: string | null;
+  provider?: string | null;
   model?: string | null;
-  timeout?: number;
   sendValues?: boolean;
 }
 
-export interface NodeCodeGenerationResponse extends Partial<AnswerRecord> {
+export interface CodeHelpAnswer extends AnswerRecord {
+  /** The whole text for the editor; null when there is nothing to put there. */
   code: string | null;
   explanation: string | null;
-  degraded: boolean;
+  checked: "ok" | "problem" | "not_checked";
+  problem: string | null;
+  line: number | null;
+  columns: { name: string; data_type: string }[];
   reason: string | null;
+  provider: string | null;
+  model: string | null;
 }
 
-interface PyNodeCodeGenerationResponse {
-  code: string | null;
-  explanation: string | null;
-  degraded: boolean;
-  reason: string | null;
-}
-
-export const generateNodeCode = async (
-  body: GenerateNodeCodeRequest,
+export const codeHelp = async (
+  body: CodeHelpRequest,
   signal?: AbortSignal,
-): Promise<NodeCodeGenerationResponse> => {
-  const payload: Record<string, unknown> = {
-    flow_id: body.flowId,
-    node_id: body.nodeId,
-    prompt: body.prompt,
-  };
-  if (body.provider !== undefined) payload.provider = body.provider;
-  if (body.model !== undefined && body.model !== null) payload.model = body.model;
-  if (body.timeout !== undefined) payload.timeout = body.timeout;
-  if (body.sendValues !== undefined) payload.send_values = body.sendValues;
-
+): Promise<CodeHelpAnswer> => {
   try {
-    const response = await axios.post<PyNodeCodeGenerationResponse>(
-      "/ai/generate_node_code",
-      payload,
+    const { data } = await axios.post<Omit<CodeHelpAnswer, keyof AnswerRecord>>(
+      "/ai/code_help",
+      {
+        place: body.place,
+        action: body.action,
+        prompt: body.prompt,
+        code: body.code,
+        error: body.error ?? null,
+        flow_id: body.flowId ?? null,
+        node_id: body.nodeId ?? null,
+        cells: body.cells ?? [],
+        cell_id: body.cellId ?? null,
+        kernel: body.kernel ?? false,
+        frames: body.frames ?? [],
+        kernel_id: body.kernelId ?? null,
+        provider: body.provider ?? null,
+        model: body.model ?? null,
+        send_values: body.sendValues ?? null,
+      },
       { signal },
     );
-    return {
-      code: response.data.code,
-      explanation: response.data.explanation,
-      degraded: response.data.degraded,
-      reason: response.data.reason,
-      ...recordOf(response.data),
-    };
+    return { ...data, ...recordOf(data) };
   } catch (error) {
     if (isAiDisabledError(error)) throw new AiDisabledError();
     throw error;
@@ -1187,7 +1208,7 @@ export interface NodeDesignTurnBody {
   answers: { question: string; choices: string[]; text: string | null }[];
   decisions: string[];
   selection: { section: string | null; control: string | null } | null;
-  turns: { role: "user" | "assistant"; content: string }[];
+  turns: AgentChatTurn[];
   pending: { candidate: DesignerState; base_fingerprint: string; summary: string } | null;
   /** The first node turn for the draft on screen: only then may core offer nodes that exist. */
   offer_matches: boolean;
@@ -1203,6 +1224,8 @@ export interface NodeDesignTurnBody {
   /** The controls (`section.control`) whose test value is still the default or the AI's own untouched one,
    * which a proposal may set with `set_test_settings`; every other control keeps the person's value. */
   replaceable_test_settings: string[];
+  /** What the last Run test of this draft failed with, at most 4,000 characters. */
+  test_error?: string | null;
   provider: string | null;
   model: string | null;
   send_values: boolean;

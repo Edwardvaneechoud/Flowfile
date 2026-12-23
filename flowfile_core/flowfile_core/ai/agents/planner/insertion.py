@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, Any
 
 from flowfile_core.ai import sessions
 from flowfile_core.ai.providers.base import ToolCall
+from flowfile_core.ai.tools import step_menu
 from flowfile_core.ai.tools.classification import classify_node_type
 from flowfile_core.ai.tools.executor import InsertionContext
 from flowfile_core.ai.tools.meta_ops import JOIN_SHAPED_NODE_TYPES
@@ -51,6 +52,8 @@ def _allocate_node_id(flow: FlowGraph, session: sessions.AgentSession) -> int:
             nid = settings.get("node_id")
             if isinstance(nid, int):
                 used.add(nid)
+    # A withdrawn step's id stays taken: a staged change may still name it.
+    used.update(nid for nid in getattr(session, "withdrawn_node_ids", None) or [] if isinstance(nid, int))
     return (max(used) + 1) if used else 1
 
 
@@ -142,7 +145,7 @@ def _resolve_insertion_context(
        ``depending_on_ids`` names its left input first and, with no
        ``right_input_node_id``, its right input next (:func:`_join_inputs`).
        Any other node's ``depending_on_ids`` are its inputs in that order
-       (:func:`_listed_inputs`).
+       (:func:`_listed_inputs`), also with a ``depending_on_id`` beside them.
     3. Most-recent in-batch staged ``add_*`` from ``session.staged_results``
        (chained transformations: add_filter → add_sort).
     4. ``session.selected_node_ids`` — the user's canvas selection at start
@@ -172,7 +175,8 @@ def _resolve_insertion_context(
     node_type: str | None = None
     if tc.name and tc.name.startswith(_ADD_PREFIX):
         node_type = tc.name.removeprefix(_ADD_PREFIX)
-    is_source_only = bool(node_type) and classify_node_type(node_type) == "source"
+    custom_inputs = step_menu.custom_inputs(node_type)
+    is_source_only = custom_inputs == 0 or (bool(node_type) and classify_node_type(node_type) == "source")
     joined = _join_inputs(node_type, args)
 
     # Tier 0 — staged stage 3: session state is canonical. The LLM at
@@ -206,7 +210,10 @@ def _resolve_insertion_context(
             )
             upstream_ids = []
     else:
-        # Tier 2 — settings-field dependency hint.
+        # Tier 2 — settings-field dependency hint; a list of several inputs says more than the single field beside it.
+        listed = _listed_inputs(args)
+        if not upstream_ids and len(listed) > 1 and node_type not in JOIN_SHAPED_NODE_TYPES:
+            upstream_ids = listed
         if not upstream_ids:
             settings_dep = _read_settings_dependency_field(args)
             if settings_dep is not None:
@@ -214,7 +221,7 @@ def _resolve_insertion_context(
         if not upstream_ids and joined:
             upstream_ids = joined[:1]
         if not upstream_ids and node_type not in JOIN_SHAPED_NODE_TYPES:
-            upstream_ids = _listed_inputs(args)
+            upstream_ids = listed
 
         # Tier 3 — most-recent in-batch staged add_*.
         if not upstream_ids:
@@ -273,6 +280,8 @@ def _resolve_insertion_context(
         right_input_node_id = raw_right if isinstance(raw_right, int) else None
         if right_input_node_id is None:
             right_input_node_id = next((uid for uid in joined if uid not in upstream_ids), None)
+        if right_input_node_id is None and custom_inputs == 2 and len(upstream_ids) == 2:
+            upstream_ids, right_input_node_id = upstream_ids[:1], upstream_ids[1]
 
     pos_x = args.get("pos_x")
     pos_y = args.get("pos_y")

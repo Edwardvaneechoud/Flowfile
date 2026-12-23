@@ -47,7 +47,9 @@ Module also owns:
 from __future__ import annotations
 
 import itertools
-from typing import Any
+import logging
+from dataclasses import dataclass
+from typing import Any, Literal
 
 from pydantic import BaseModel
 
@@ -56,6 +58,8 @@ from flowfile_core.ai.tools.classification import (
 )
 from flowfile_core.flowfile.flow_data_engine.flow_file_column.main import FlowfileColumn
 from flowfile_core.schemas import input_schema, schemas
+
+logger = logging.getLogger(__name__)
 
 # Counter for unique mirror flow_ids — each predict_schema_static call gets a
 # distinct negative id so concurrent calls don't collide on FlowLogger setup.
@@ -94,12 +98,17 @@ def _ensure_promise_template_registered() -> None:
     )
 
 
-def _build_mirror_graph(upstream_schemas: dict[int, list[FlowfileColumn]]):
+def _build_mirror_graph(upstream_schemas: dict[int, list[FlowfileColumn]], flow=None):
     """Create a throwaway ``FlowGraph`` with promise-stub upstream nodes.
 
     Pre-populates ``predicted_schema`` on each promise so downstream callbacks
     that read ``node.node_inputs.main_inputs[0].schema`` see the right columns.
     Uses ``track_history=False`` so the mirror doesn't push spurious snapshots.
+
+    A stub is marked set up and holds its columns as its result schema too: ``FlowNode.schema`` answers no
+    columns for a node that is not set up, which made every callback reading an input's ``.schema`` (fuzzy match,
+    join, group by) predict from an input with no columns. The mirror computes where ``flow`` does and holds its
+    parameters.
     """
     # Local imports — keep top-level lazy so
     # ``import flowfile_core.ai.tools`` doesn't pull the full
@@ -108,7 +117,14 @@ def _build_mirror_graph(upstream_schemas: dict[int, list[FlowfileColumn]]):
     from flowfile_core.flowfile.flow_graph import FlowGraph
 
     _ensure_promise_template_registered()
-    flow_settings = schemas.FlowSettings(flow_id=_next_mirror_flow_id(), track_history=False)
+    of_flow = getattr(flow, "flow_settings", None)
+    location = getattr(of_flow, "execution_location", None)
+    where: dict[str, Any] = {"execution_location": location} if isinstance(location, str) and location else {}
+    # A ``${param}`` in a step's settings resolves on the mirror as it does on the canvas.
+    parameters = getattr(of_flow, "parameters", None)
+    if parameters:
+        where["parameters"] = list(parameters)
+    flow_settings = schemas.FlowSettings(flow_id=_next_mirror_flow_id(), track_history=False, **where)
     mirror = FlowGraph(flow_settings=flow_settings)
     for upstream_id, schema in upstream_schemas.items():
         promise = input_schema.NodePromise(
@@ -121,6 +137,9 @@ def _build_mirror_graph(upstream_schemas: dict[int, list[FlowfileColumn]]):
         node = mirror.get_node(upstream_id)
         if node is not None:
             node.node_schema.predicted_schema = list(schema)
+            if schema:
+                node.node_schema.result_schema = list(schema)
+                node.node_information.is_setup = True
     return mirror
 
 
@@ -148,21 +167,152 @@ def _wire_connections(
         add_connection(mirror, right_connection)
 
 
-def predict_schema_via_mirror(
+ProblemKind = Literal["missing_column", "type", "code", "unknown"]
+
+#: Steps that only build a lazy plan over their inputs, so their plan over empty inputs can be run for its types.
+_ZERO_ROW_TYPES = frozenset(
+    {
+        "filter", "formula", "multi_field_formula", "select", "sort", "record_id", "sample", "unique", "group_by",
+        "window_functions", "join", "union", "unpivot", "text_to_rows", "data_cleansing", "record_count",
+    }
+)  # fmt: skip
+ZERO_ROW_TIMEOUT_SECONDS = 5.0
+_PROBLEM_CHARS = 400
+
+
+@dataclass(frozen=True)
+class PredictionProblem:
+    """Why a step cannot run over the columns its inputs give it, in the words of the error itself.
+
+    ``kind`` says whose fault it can be: ``missing_column`` and ``code`` (SQL that does not parse, a function that
+    does not exist) are the step's own whenever the input's column names are known, ``type`` only when their types
+    are too, and ``unknown`` is never held against the step.
+    """
+
+    kind: ProblemKind
+    text: str
+
+
+def _one_line(error: BaseException) -> str:
+    """The error's own first lines as one line, without the plan Polars prints under it."""
+    text = str(error).split("Resolved plan until failure")[0]
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    said = " ".join(lines[:3]) or type(error).__name__
+    return said if len(said) <= _PROBLEM_CHARS else f"{said[: _PROBLEM_CHARS - 3]}..."
+
+
+_SQL_MARKS = ("sql parser error", "sqlsyntax", "sqlinterface", "sql interface", "unsupported function")
+_MISSING_MARKS = ("columnnotfound", "unable to find column", "not found: ", "relation '", "column not found")
+_TYPE_MARKS = (
+    "invalidoperation", "schemaerror", "schemamismatch", "not supported for dtype", "operation not supported",
+    "datatypes of join keys", "cannot compare", "expected `", "got invalid or ambiguous dtypes",
+    "failed to determine supertype", "invalid series dtype", "conversion from", "incompatible types",
+)  # fmt: skip
+
+
+def classify_problem(error: BaseException) -> PredictionProblem | None:
+    """The problem ``error`` names, or ``None`` when it says nothing about the step (compute that cannot be reached,
+    a node that is deferred until the flow runs)."""
+    import polars as pl
+
+    from flowfile_core.flowfile.execution.errors import ComputeError, TaskFailed
+
+    text = _one_line(error)
+    low = f"{type(error).__name__}: {text}".lower()
+    own_kind = getattr(error, "kind", None)
+    if own_kind in ("parse", "config"):
+        return PredictionProblem("code", text)
+    if own_kind in ("missing_column", "type"):
+        return PredictionProblem(own_kind, text)
+    if isinstance(error, ComputeError) and not isinstance(error, TaskFailed):
+        return None
+    if type(error).__name__ == "DeferredNodeError":
+        return None
+    if isinstance(error, pl.exceptions.ColumnNotFoundError) or any(mark in low for mark in _MISSING_MARKS):
+        return PredictionProblem("missing_column", text)
+    sql_errors = tuple(
+        cls
+        for name in ("SQLSyntaxError", "SQLInterfaceError")
+        if isinstance(cls := getattr(pl.exceptions, name, None), type)
+    )
+    if isinstance(error, sql_errors) or any(mark in low for mark in _SQL_MARKS):
+        return PredictionProblem("code", text)
+    if isinstance(error, pl.exceptions.InvalidOperationError | pl.exceptions.SchemaError) or any(
+        mark in low for mark in _TYPE_MARKS
+    ):
+        return PredictionProblem("type", text)
+    return PredictionProblem("unknown", text)
+
+
+def _record_failures(node: Any, raised: list[BaseException]) -> None:
+    """Keep every error ``node``'s function raises: ``FlowNode`` logs a failed prediction and answers no columns."""
+    function = node._function
+
+    def recording(*args: Any, **kwargs: Any) -> Any:
+        try:
+            return function(*args, **kwargs)
+        except Exception as exc:
+            raised.append(exc)
+            raise
+
+    # FlowNode reads the function's name to tell a placeholder from a set-up step.
+    name = getattr(function, "__name__", None)
+    recording.__name__ = name if isinstance(name, str) else "recording"
+    node._function = recording
+
+
+def _zero_row_failure(node: Any, mirror: Any, raised: list[BaseException]) -> BaseException | None:
+    """The error ``node``'s plan raises when it runs over inputs that have its inputs' columns and no rows.
+
+    Resolving a plan's columns does not check every type (``year`` of a text column, a sum of text), and running it
+    over no rows does. The plan is read through a bounded read on the mirror's compute backend, with a short wait;
+    ``None`` when it runs, when the backend does not answer in time, or when it cannot be reached.
+    """
+    from flowfile_core.ai.context.catalog_samples import _executor
+    from flowfile_core.flowfile.execution.context import current_context
+    from flowfile_core.flowfile.execution.errors import ComputeError, TaskFailed
+    from flowfile_core.flowfile.flow_data_engine import bounded
+
+    before = len(raised)
+    engine = node._predicted_data_getter()
+    if len(raised) > before:
+        return raised[-1]
+    frame = getattr(engine, "data_frame", None)
+    if frame is None:
+        return None
+    try:
+        backend = current_context(mirror).backend
+        future = _executor().submit(bounded.head_rows, backend, frame, 1)
+        future.result(timeout=ZERO_ROW_TIMEOUT_SECONDS)
+    except TaskFailed as exc:
+        return exc
+    except ComputeError:
+        return None
+    except TimeoutError:
+        logger.debug("zero-row check of node %s did not answer in time", getattr(node, "node_id", None))
+        return None
+    except Exception as exc:  # noqa: BLE001
+        return exc
+    return None
+
+
+def predict_schema_checked(
     node_type: str,
     settings: BaseModel,
     upstream_schemas: dict[int, list[FlowfileColumn]],
     *,
     right_input_node_id: int | None = None,
     flow=None,
-) -> list[FlowfileColumn] | None:
+    check_types: bool = False,
+    code_is_plain: bool = False,
+) -> tuple[list[FlowfileColumn] | None, PredictionProblem | None]:
     """Predict the output schema by dispatching ``add_<node_type>`` on a throwaway
-    :class:`FlowGraph` and reading the bound ``schema_callback``.
+    :class:`FlowGraph` and reading the bound ``schema_callback``; and say why when it cannot be predicted.
 
     Handles ``static`` / ``source`` / ``passthrough`` nodes via the existing
     production callbacks (which are themselves worker-aware where needed —
     ``add_read`` uses :meth:`FlowDataEngine.create_from_path` which routes
-    through the worker for non-trivial cases). Returns ``None`` for ``dynamic``
+    through the worker for non-trivial cases). Returns ``(None, None)`` for ``dynamic``
     nodes — the executor routes those to the kernel dry-run instead.
 
     The caller's ``settings`` is deep-copied before the mirror dispatch so the
@@ -171,18 +321,26 @@ def predict_schema_via_mirror(
     because they live on a separate :class:`FlowGraph` instance. ``flow`` is the
     flow the node is staged for: the mirror stands in for it, so it is held by
     the same person's session.
-    """
-    if not is_predictable_via_mirror(node_type):
-        return None
 
-    mirror = _build_mirror_graph(upstream_schemas)
+    The second answer is the error the prediction raised (:func:`classify_problem`), which ``FlowNode`` itself only
+    logs. With ``check_types`` a step of ``_ZERO_ROW_TYPES`` whose columns were predicted is also run over inputs
+    with no rows (:func:`_zero_row_failure`), which finds the type errors a column prediction accepts.
+
+    ``code_is_plain`` predicts a Polars Code step too, by running its code over inputs with no rows; only a caller that
+    checked the code first may say so (:func:`flowfile_core.ai.code_check.is_plain_polars`).
+    """
+    if not is_predictable_via_mirror(node_type) and not (code_is_plain and node_type == "polars_code"):
+        return None, None
+
+    mirror = _build_mirror_graph(upstream_schemas, flow)
     mirror._session_user_id = getattr(flow, "_session_user_id", None)
     settings_clone = settings.model_copy(update={"flow_id": mirror.flow_id})
 
     add_method = getattr(mirror, f"add_{node_type}", None)
     if add_method is None:
-        return None
+        return None, None
 
+    raised: list[BaseException] = []
     try:
         add_method(settings_clone)
         target_id = settings_clone.node_id
@@ -190,15 +348,36 @@ def predict_schema_via_mirror(
             _wire_connections(mirror, target_id, upstream_schemas, right_input_node_id=right_input_node_id)
         target_node = mirror.get_node(target_id)
         if target_node is None:
-            return None
-        return target_node.get_predicted_schema(force=True)
-    except Exception:
-        # Mirror-graph prediction failures bubble up as ``None``; the executor
-        # surfaces them via a generic ``rejected`` ``ToolExecutionResult`` with
-        # the underlying exception in ``refusal_detail``. We don't re-raise here
-        # because the caller (executor) needs to record an audit event before
-        # failing.
-        return None
+            return None, None
+        _record_failures(target_node, raised)
+        schema = target_node.get_predicted_schema(force=True)
+        if not schema:
+            failed = raised[-1] if raised else getattr(target_node._schema_callback, "_exception", None)
+            return None, classify_problem(failed) if failed is not None else None
+        if check_types and node_type in _ZERO_ROW_TYPES and upstream_schemas:
+            failed = _zero_row_failure(target_node, mirror, raised)
+            problem = classify_problem(failed) if failed is not None else None
+            # Only an error that names the step's columns or types counts here: the columns were predicted.
+            if problem is not None and problem.kind != "unknown":
+                return schema, problem
+        return schema, None
+    except Exception as exc:
+        # A step the mirror cannot even place would not be placed on the canvas either.
+        return None, classify_problem(exc)
+
+
+def predict_schema_via_mirror(
+    node_type: str,
+    settings: BaseModel,
+    upstream_schemas: dict[int, list[FlowfileColumn]],
+    *,
+    right_input_node_id: int | None = None,
+    flow=None,
+) -> list[FlowfileColumn] | None:
+    """The columns :func:`predict_schema_checked` predicts, ``None`` when it predicts none."""
+    return predict_schema_checked(
+        node_type, settings, upstream_schemas, right_input_node_id=right_input_node_id, flow=flow
+    )[0]
 
 
 # Backwards-compatible alias — earlier draft used the narrower name.
@@ -421,6 +600,9 @@ def schema_to_dict_list(schema: list[FlowfileColumn] | None) -> list[dict[str, A
 
 
 __all__ = [
+    "PredictionProblem",
+    "classify_problem",
+    "predict_schema_checked",
     "predict_schema_via_mirror",
     "predict_schema_static",  # backwards-compatible alias
     "_resolve_upstream_schemas",

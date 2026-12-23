@@ -5,14 +5,16 @@
       @update:model-value="handleGenericSettingsUpdate"
       @request-save="saveSettings"
     >
-      <div v-if="aiGenerateEnabled && showEditor && nodePolarsCode" class="code-toolbar">
-        <AiGenerateCodeButton
-          :flow-id="Number(nodePolarsCode.flow_id)"
-          :node-id="nodePolarsCode.node_id"
-          node-type="polars_code"
-          @code-generated="applyGeneratedCode"
-        />
-      </div>
+      <CodeHelpBar
+        v-if="showEditor"
+        :key="`${nodePolarsCode.flow_id}:${nodePolarsCode.node_id}`"
+        class="code-help-bar"
+        :context="codeHelpContext"
+        :code="nodePolarsCode.polars_code_input.polars_code"
+        :error="lastError"
+        :untouched="nodePolarsCode.polars_code_input.polars_code === DEFAULT_POLARS_CODE"
+        @use="useCode"
+      />
       <pythonEditor
         v-if="showEditor && nodePolarsCode"
         ref="editorChild"
@@ -32,10 +34,10 @@ import { ElMessage } from "element-plus";
 import { useNodeStore } from "../../../../../stores/node-store";
 import { useNodeSettings } from "../../../../../composables/useNodeSettings";
 import pythonEditor from "../../../../../features/designer/editor/pythonEditor.vue";
-import AiGenerateCodeButton from "../../../../../features/designer/editor/AiGenerateCodeButton.vue";
-import { AI_GENERATE_CODE_ENABLED as aiGenerateEnabled } from "../../../../../stores/ai-code-generator-store";
+import CodeHelpBar from "../../../../../features/ai/code/CodeHelpBar.vue";
+import { useStepCodeHelp } from "../../../../../composables/useStepCodeHelp";
 import { NodeData } from "../../../baseNode/nodeInterfaces";
-import { createPolarsCodeNode } from "./utils";
+import { DEFAULT_POLARS_CODE, createPolarsCodeNode } from "./utils";
 
 import { NodePolarsCode } from "../../../baseNode/nodeInput";
 import GenericNodeSettings from "../../../baseNode/genericNodeSettings.vue";
@@ -71,7 +73,13 @@ const handleEditorUpdate = (newCode: string) => {
   }
 };
 
-const applyGeneratedCode = (code: string) => {
+const { context: codeHelpContext, lastError } = useStepCodeHelp(
+  "polars_code",
+  nodePolarsCode,
+  () => nodePolarsCode.value?.polars_code_input.polars_code ?? "",
+);
+
+const useCode = (code: string) => {
   // setCode updates the CodeMirror view; its emit syncs back to the model.
   editorChild.value?.setCode?.(code);
   if (nodePolarsCode.value?.polars_code_input) {
@@ -105,9 +113,7 @@ defineExpose({ loadNodeData, pushNodeData, saveSettings });
 </script>
 
 <style scoped>
-.code-toolbar {
-  display: flex;
-  justify-content: flex-end;
-  margin-bottom: 6px;
+.code-help-bar {
+  margin-bottom: 10px;
 }
 </style>

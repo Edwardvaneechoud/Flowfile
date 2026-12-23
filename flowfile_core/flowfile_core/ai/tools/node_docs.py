@@ -579,7 +579,8 @@ NODE_LONG_DESCRIPTIONS: Final[dict[str, str]] = {
     ),
     "catalog_writer": (
         "Write the upstream output to a catalog table. Use as a terminal step "
-        "for governed datasets. Append / overwrite / merge semantics depending "
+        "for governed datasets. An AI agent only makes a new table with it (write mode 'error'), when the user "
+        "asks to save the result. Append / overwrite / merge semantics depending "
         "on the catalog binding. Don't use 'cloud_storage_writer' when the target "
         "is a catalog table — the catalog writer maintains the metadata correctly. "
         "An 'scd2' mode keeps a slowly-changing dimension: it end-dates the rows "

@@ -57,6 +57,7 @@
           :prior-cell-codes="cells.slice(0, index).map((c) => c.code)"
           :prior-cells="cells.slice(0, index).map((c) => ({ id: c.id, code: c.code }))"
           :lsp-context="lspContext"
+          :code-help="codeHelp ? () => codeHelp!(cell.id) : undefined"
           @update:code="(code) => updateCellCode(cell.id, code)"
           @run-cell="() => runCell(cell.id)"
           @run-cell-and-advance="() => runCellAndAdvance(cell.id)"
@@ -102,6 +103,7 @@
 import { ref, computed, nextTick } from "vue";
 import { ElMessage } from "element-plus";
 import type { CellOutput, NotebookCell } from "../../types/node.types";
+import type { CodeHelpContext } from "../../features/ai/code/codeHelp";
 import NotebookCellComponent from "../nodes/node-types/elements/pythonScript/NotebookCell.vue";
 import type { UpstreamColumn } from "../nodes/node-types/elements/pythonScript/useUpstreamColumns";
 import {
@@ -144,11 +146,14 @@ interface Props {
   ownerId: string;
   inputNames?: string[];
   upstreamColumns?: UpstreamColumn[];
+  /** What the AI is told about a cell; without it the cells offer no AI. */
+  codeHelp?: (cellId: string) => CodeHelpContext | Promise<CodeHelpContext>;
 }
 
 const props = withDefaults(defineProps<Props>(), {
   inputNames: () => [],
   upstreamColumns: () => [],
+  codeHelp: undefined,
 });
 const emit = defineEmits<{
   (e: "update:cells", cells: NotebookCell[]): void;
@@ -508,15 +513,19 @@ const resetSession = async () => {
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 0.3rem;
-  width: 100%;
-  padding: 0.3rem;
-  border: 1px dashed var(--el-border-color);
-  border-radius: 0 0 3px 3px;
-  background: transparent;
+  gap: 6px;
+  height: 28px;
+  margin: 8px auto;
+  padding: 0 12px 0 10px;
+  border: 1px solid var(--color-border-primary);
+  border-radius: var(--border-radius-lg);
+  background: var(--color-background-primary);
+  box-shadow: var(--shadow-xs);
   cursor: pointer;
-  font-size: 0.75rem;
-  color: var(--el-text-color-secondary);
+  font-family: inherit;
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-medium);
+  color: var(--color-text-secondary);
   transition: all 0.15s;
 }
 

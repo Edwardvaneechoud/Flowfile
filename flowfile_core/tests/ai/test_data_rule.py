@@ -302,7 +302,7 @@ def test_a_chat_writes_its_record_and_answers_its_id(client: TestClient, provide
     assert kept["request"]["question"] == "what is this?"
     assert (kept["provider"], kept["model"]) == ("scripted", "scripted-1")
     assert kept["sent"]["level"] == "nothing" and kept["sent"]["calls"] == ["chat"]
-    assert kept["usage"] == {"calls": 1, "prompt_tokens": 11, "completion_tokens": 3, "total_tokens": 14}
+    assert kept["usage"] == {"calls": 1, "prompt_tokens": 11, "completion_tokens": 3, "total_tokens": 14, "cached_tokens": 0}
     with get_db_context() as db:
         row = db.query(AssistantTask).filter(AssistantTask.task_uuid == done["record_id"]).one()
         assert json.loads(row.result_json) == {"text": "Count the rows."}

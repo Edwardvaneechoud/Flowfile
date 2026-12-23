@@ -1,6 +1,7 @@
 <script setup lang="ts">
 /** Pop-ups anchor to the host, the nearest positioned ancestor, so a clipping panel keeps them. */
 import { computed, onBeforeUnmount, onMounted, ref } from "vue";
+import { ElMessageBox } from "element-plus";
 import { useAiAgentStore } from "../../stores/ai-agent-store";
 import { useAiSettingsStore } from "../../stores/ai-settings-store";
 import { useAiStore } from "../../stores/ai-store";
@@ -90,7 +91,18 @@ const openAiSettings = (tab: AiSettingsTabKey): void => {
 };
 
 // The agent's trail and kept state go too, so the conversation is empty from any page.
-const handleClear = (): void => {
+const startNewChat = async (): Promise<void> => {
+  try {
+    await ElMessageBox.confirm(
+      "The messages and the files and tables added to this chat are removed. Your flows stay as they are.",
+      "Start a new chat?",
+      { confirmButtonText: "New chat", cancelButtonText: "Keep this chat", type: "warning" },
+    );
+  } catch {
+    return;
+  }
+  // a run may have started while the question was open
+  if (busy.value) return;
   aiStore.clearMessages();
   agentStore.clear();
 };
@@ -169,7 +181,9 @@ const handleClear = (): void => {
                 <kbd>{{ modKeyLabel }}</kbd> + <kbd>⇧</kbd> + <kbd>M</kbd> cycles available modes.
               </li>
               <li>Your conversation stays open across pages, flows and reloads.</li>
-              <li><strong>Clear</strong> empties the conversation; use it when you change task.</li>
+              <li>
+                <strong>New chat</strong> empties the conversation; use it when you change task.
+              </li>
             </ul>
           </div>
         </div>
@@ -272,11 +286,12 @@ const handleClear = (): void => {
         type="button"
         class="btn btn-ghost btn-icon btn-sm assistant-header__tool"
         :disabled="busy"
-        aria-label="Clear conversation"
-        title="Clear conversation"
-        @click="handleClear"
+        aria-label="New chat"
+        title="New chat: removes this conversation"
+        data-testid="chat-new"
+        @click="startNewChat"
       >
-        <i class="fa-regular fa-trash-can" aria-hidden="true"></i>
+        <i class="fa-regular fa-pen-to-square" aria-hidden="true"></i>
       </button>
     </div>
     <div class="assistant-header__actions">
@@ -303,7 +318,7 @@ const handleClear = (): void => {
   flex-shrink: 0;
   margin-right: var(--spacing-1);
   font-size: var(--font-size-xl);
-  color: var(--color-accent);
+  color: var(--color-ai-text);
 }
 
 /* Too narrow for the whole word, the word wraps onto a hidden second line instead of showing cut. */
@@ -350,8 +365,8 @@ const handleClear = (): void => {
 }
 
 .assistant-header__tool.is-open {
-  border-color: var(--color-accent-purple, #667eea);
-  color: var(--color-accent-purple, #667eea);
+  border-color: var(--color-ai-text);
+  color: var(--color-ai-text);
   background-color: var(--color-background-primary);
 }
 
@@ -503,7 +518,7 @@ const handleClear = (): void => {
   padding: 8px 6px 4px;
   border: none;
   background: transparent;
-  color: var(--color-accent-purple, #667eea);
+  color: var(--color-ai-text);
   font-size: 12px;
   font-weight: 500;
   font-family: inherit;
@@ -513,7 +528,7 @@ const handleClear = (): void => {
 }
 
 .assistant-header__settings-link:hover {
-  color: var(--color-accent-purple-hover, #4f5fcc);
+  color: var(--color-text-primary);
 }
 
 .assistant-header__settings-link i {

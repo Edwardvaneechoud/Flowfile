@@ -378,7 +378,9 @@ def test_a_failed_run_keeps_what_it_staged_and_says_it_stopped_early() -> None:
     assert not _named(events, "error")
     complete = events[-1]
     assert complete.event == "complete" and complete.payload["stopped_early"] is True
-    assert complete.payload["rationale"].startswith("Stopped early")
+    app_line, stopped_line = complete.payload["rationale"].split("\n")[:2]
+    assert app_line.startswith("Adds 1 step: ")
+    assert stopped_line.startswith("Stopped early: its last 3 attempts at this step were refused")
     assert [a["node_type"] for a in complete.payload["diff_payload"]["additions"]] == ["manual_input"]
 
 

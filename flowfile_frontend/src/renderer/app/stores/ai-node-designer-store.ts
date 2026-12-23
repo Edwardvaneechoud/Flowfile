@@ -32,7 +32,6 @@ import { useAiSettingsStore } from "./ai-settings-store";
 import { useAiStore, type ChatMessage } from "./ai-store";
 
 const MAX_DECISIONS = 12;
-const MAX_TURNS = 8;
 const STOPPED = "Stopped. The draft is as it was.";
 const DROPPED = "This reply was for a draft that is no longer open.";
 
@@ -244,7 +243,7 @@ export const useAiNodeDesignerStore = defineStore("ai-node-designer", () => {
     cancel();
     const settings = useAiSettingsStore();
     const pick = settings.requestFor("node_code");
-    const earlier = chat().nodeTurns(MAX_TURNS);
+    const earlier = chat().nodeTurns();
     const draftId = open.draftId;
     if (options.shown !== null) {
       chat().appendMessages({ role: "user", content: options.shown ?? text });
@@ -322,6 +321,7 @@ export const useAiNodeDesignerStore = defineStore("ai-node-designer", () => {
         ...(options.changeThis ? { change_this: true } : {}),
         replaceable_test_inputs: input.replaceableInputs,
         replaceable_test_settings: input.replaceableSettings,
+        ...(input.testError ? { test_error: input.testError } : {}),
         ...pick,
       };
       const response = await nodeDesignTurn(body, controller.signal);

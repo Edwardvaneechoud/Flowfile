@@ -306,11 +306,7 @@ onBeforeUnmount(() => {
   height: 45px;
   border-radius: 50%;
   border: none;
-  background: linear-gradient(
-    135deg,
-    var(--color-gradient-purple-start) 0%,
-    var(--color-gradient-purple-end) 100%
-  );
+  background: var(--color-accent);
   box-shadow: var(--shadow-md);
   cursor: move;
   display: flex;
@@ -451,7 +447,7 @@ onBeforeUnmount(() => {
   background: linear-gradient(
     90deg,
     transparent,
-    var(--color-focus-ring-purple-light),
+    var(--color-focus-ring-accent),
     transparent
   );
   transition: left 0.5s;
@@ -469,21 +465,13 @@ onBeforeUnmount(() => {
 
 /* Accent button style for Reset Layout Graph */
 .control-btn.accent {
-  background: linear-gradient(
-    135deg,
-    var(--color-focus-ring-purple-light) 0%,
-    var(--color-focus-ring-purple-light) 100%
-  );
-  border-color: var(--color-gradient-purple-end);
+  background: var(--color-focus-ring-accent);
+  border-color: var(--color-accent);
 }
 
 .control-btn.accent:hover {
-  background: linear-gradient(
-    135deg,
-    var(--color-focus-ring-purple) 0%,
-    var(--color-focus-ring-purple) 100%
-  );
-  border-color: var(--color-gradient-purple-start);
+  background: var(--color-focus-ring-accent-strong);
+  border-color: var(--color-accent);
 }
 
 .control-btn .icon {
