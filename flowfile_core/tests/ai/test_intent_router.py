@@ -39,7 +39,9 @@ from __future__ import annotations
 import asyncio
 import importlib
 import json
+import re
 import sys
+import time
 from typing import Any
 
 import pytest
@@ -693,3 +695,97 @@ async def test_a_message_that_names_a_file_by_its_path_is_pointed_at_its_rule(me
 
     last = provider.last_call_kwargs["messages"][0].content.rsplit("\n\n", 1)[1]
     assert ("The message names a file by its path" in last) is names
+
+
+# the patterns as they were when each could take the square of the text's length
+_OLD_NAMES_PATH = re.compile(
+    r"(?:^|[\s\"'`(])(?:/(?=[^\s\"'`])|~[/\\]|[A-Za-z]:[/\\]|\\\\)[^\n]*?"
+    r"\.(?:csv|tsv|txt|xlsx?|parquet|json|ndjson|ipc|arrow|avro)\b",
+    re.IGNORECASE,
+)
+_OLD_DRAG = re.compile(r"\bdrag\s+\*?\*?\w[\w ]*\*?\*?\s+from\b", re.IGNORECASE)
+_DRAG = next(p for p in intent_router._BUILD_SHAPE_PATTERNS if p.pattern.startswith(r"\bdrag"))
+
+
+@pytest.mark.parametrize(
+    ("message", "names"),
+    [
+        ("/data/orders.csv", True),
+        ("read /data/my files/products.csv and count the products", True),
+        ("read (/data/orders.csv)", True),
+        ('read "/data/my files/orders.JSON"', True),
+        ("read `/data/orders.ndjson`", True),
+        ("lees C:\\files\\sales.xlsx in", True),
+        ("open d:/files/my sales.xls", True),
+        ("open \\\\server\\share\\sales.parquet", True),
+        ("read '~/orders.parquet' and count", True),
+        ("read ~\\orders.tsv", True),
+        ("read this:\n/data/orders.avro\nand count", True),
+        ("read this:\r\n\t/data/orders.arrow\r\nand count", True),
+        ("look in /data and read orders.csv", True),
+        ("not / this, but /data/orders.csv", True),
+        ("orders.csv is in /data, next to items.csv", True),
+        ("read products.csv", False),
+        ("read ./data/orders.csv", False),
+        ("read ../orders.csv", False),
+        ("read data/orders.csv", False),
+        ("read data\\orders.csv", False),
+        ("read https://example.com/orders.csv", False),
+        ("orders.csv is in /data", False),
+        ("look in /data\nand read orders.csv", False),
+        ("read /data/orders.csvx", False),
+        ("read /data/orders.docx", False),
+        ("read /data/orders", False),
+        ("/\norders.csv", False),
+        ("compare 2023 / 2024 totals in orders.csv", False),
+        ("what is revenue / orders in orders.csv?", False),
+        ("what is 3/4 of the orders?", False),
+        ("", False),
+    ],
+)
+def test_a_path_is_recognised_as_the_old_pattern_did(message: str, names: bool) -> None:
+    assert intent_router._names_path(message) is names
+    assert (_OLD_NAMES_PATH.search(message) is not None) is names
+
+
+@pytest.mark.parametrize(
+    ("reply", "offers"),
+    [
+        ("Drag a Sort node from the sidebar.", True),
+        ("drag **Group by** from the list", True),
+        ("drag *Sort* from the list", True),
+        ("drag **Group by **  from the list", True),
+        ("drag x from the list", True),
+        ("drag a Sort node\nfrom the sidebar", True),
+        ("drag a Sort node, then drag a Filter from the sidebar", True),
+        ("drag a new group by node and a sort node and a filter node and an output node onto the canvas "
+         "from the panel on the left", True),
+        ("drag from the sidebar", False),
+        ("drag a node, from the sidebar", False),
+        ("drag ***Sort*** from the list", False),
+        ("drag a node fromage", False),
+        ("dragging a node from the list", False),
+    ],
+)
+def test_a_reply_that_says_to_drag_a_node_is_recognised_as_the_old_pattern_did(reply: str, offers: bool) -> None:
+    assert (_DRAG.search(reply) is not None) is offers
+    assert (_OLD_DRAG.search(reply) is not None) is offers
+
+
+@pytest.mark.parametrize("part", ["\t\\\\", " /a", '"/a', " c:/", " ~/", " /a.csvx", "/ ", ".csv"])
+def test_a_long_hostile_message_is_read_for_a_path_quickly(part: str) -> None:
+    message = "\t/ " + part * 100_000
+    started = time.perf_counter()
+    intent_router._names_path(message)
+    assert time.perf_counter() - started < 2
+
+
+@pytest.mark.parametrize(
+    "reply",
+    ["drag " * 20_000, "drag a" + " " * 100_000, "drag a " * 10_000 + " " * 50_000],
+    ids=["words", "spaces", "words-then-spaces"],
+)
+def test_a_long_hostile_reply_is_read_for_an_offer_quickly(reply: str) -> None:
+    started = time.perf_counter()
+    assert not any(p.search(reply) for p in intent_router._BUILD_SHAPE_PATTERNS)
+    assert time.perf_counter() - started < 5

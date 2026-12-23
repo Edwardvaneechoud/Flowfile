@@ -69,7 +69,8 @@ _BUILD_SHAPE_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"\bLet me add\b", re.IGNORECASE),
     re.compile(r"\bI'?ll place\b", re.IGNORECASE),
     re.compile(r"\bAdding the node\b", re.IGNORECASE),
-    re.compile(r"\bdrag\s+\*?\*?\w[\w ]*\*?\*?\s+from\b", re.IGNORECASE),
+    # the length limit keeps a reply that repeats "drag" from being read again from every one of them
+    re.compile(r"\bdrag\s+\*{0,2}\w(?:[\w ]{0,200}\w)?(?: *\*{1,2})?\s+from\b", re.IGNORECASE),
     re.compile(r"\bsay ['\"]?do it['\"]?\b", re.IGNORECASE),
     re.compile(r"\bsay ['\"]?implement['\"]?\b", re.IGNORECASE),
     re.compile(r"\bswitch to agent mode\b", re.IGNORECASE),
@@ -152,11 +153,27 @@ LOCAL_HISTORY_CHARS: int = 4_000
 HISTORY_TURN_CHARS: int = 1_000
 
 
-_NAMES_PATH: re.Pattern[str] = re.compile(
-    r"(?:^|[\s\"'`(])(?:/(?=[^\s\"'`])|~[/\\]|[A-Za-z]:[/\\]|\\\\)[^\n]*?"
-    r"\.(?:csv|tsv|txt|xlsx?|parquet|json|ndjson|ipc|arrow|avro)\b",
-    re.IGNORECASE,
+_PATH_START: re.Pattern[str] = re.compile(
+    r"(?:^|[\s\"'`(])(?:/(?=[^\s\"'`])|~[/\\]|[A-Za-z]:[/\\]|\\\\)", re.IGNORECASE
 )
+
+
+_FILE_ENDING: re.Pattern[str] = re.compile(
+    r"\.(?:csv|tsv|txt|xlsx?|parquet|json|ndjson|ipc|arrow|avro)\b", re.IGNORECASE
+)
+
+
+def _names_path(message: str) -> bool:
+    """Whether a line of ``message`` has the start of a path and, anywhere after it, the ending of a data file.
+
+    Only a line's first path start is looked at: an ending after a later one also comes after the first. The two are
+    searched for apart, so the time grows with the length of the message and not with its square.
+    """
+    for line in message.split("\n"):
+        start = _PATH_START.search(line)
+        if start and _FILE_ENDING.search(line, start.end()):
+            return True
+    return False
 
 
 _KIND_VALUES = ("build", "chat", "ambiguous", "data", "catalog", "dashboard", "node", "undo")
@@ -1183,7 +1200,7 @@ async def classify_intent(
             "'What columns does this file have?', choose 'data' with profile false. "
             "For an overview of the whole file keep the profile rule. General how-to questions stay 'chat'."
         )
-    if _NAMES_PATH.search(message):
+    if _names_path(message):
         context += "\nThe message names a file by its path, so the FILE PATH RULE applies when it asks to read it."
     memory = _remembered(history, provider)
     if memory.left_out:
