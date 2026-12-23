@@ -2634,6 +2634,7 @@ class KernelManager:
                     "memory limit and was terminated. Consider increasing the kernel's memory "
                     "allocation or reducing your data size."
                 )
+                self._refresh_definition(kernel)
                 if flow_logger:
                     flow_logger.error(oom_msg)
                 return ExecuteResult(success=False, error=oom_msg)

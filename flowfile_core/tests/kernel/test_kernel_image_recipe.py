@@ -16,6 +16,7 @@ from unittest.mock import MagicMock
 from uuid import uuid4
 
 import docker.errors
+import httpx
 import pytest
 import yaml
 
@@ -26,7 +27,7 @@ from flowfile_core.kernel import manager as kernel_manager
 from flowfile_core.kernel import names
 from flowfile_core.kernel.images import _flavour_images
 from flowfile_core.kernel.manager import KernelManager, _spec_to_name
-from flowfile_core.kernel.models import ImageFlavour, KernelConfig, KernelState
+from flowfile_core.kernel.models import ExecuteRequest, ImageFlavour, KernelConfig, KernelState
 from flowfile_core.project import project_sync
 
 pytestmark = pytest.mark.asyncio
@@ -295,6 +296,35 @@ async def test_nothing_is_baked_again_for_packages_in_another_order_or_spelling(
 
     assert _bakes(fake_docker) == 1
     assert [p.name for p in kernel.resolved_packages] == ["cowsay", "humanize"], "the versions still hold"
+
+
+async def test_a_start_takes_the_definition_another_process_stored(manager, fake_docker):
+    """A pull handled by another core process changes the row and tells this one nothing."""
+    kernel_id = await _create(manager, ["humanize"])
+    with get_db_context() as db:
+        db.query(Kernel).filter_by(id=kernel_id).one().packages = '["cowsay"]'
+        db.commit()
+
+    kernel = await manager.start_kernel(kernel_id)
+
+    assert kernel.packages == ["cowsay"]
+    assert _imports(fake_docker, kernel_id) == {"cowsay"}
+
+
+async def test_a_kernel_that_ran_out_of_memory_no_longer_says_that_it_keeps_its_packages(manager, project, monkeypatch):
+    kernel_id = await _create(manager, ["humanize"])
+    await manager.start_kernel(kernel_id)
+    project(kernel_id, packages=["cowsay"], memory_gb=8.0)
+    kernel = manager.get_kernel_sync(kernel_id)
+    assert kernel.restart_needed and kernel.packages == ["humanize"]
+    ran_with = kernel.memory_gb
+
+    monkeypatch.setattr(manager, "_check_oom_killed", lambda _id: True)
+    monkeypatch.setattr(httpx.Client, "post", MagicMock(side_effect=httpx.ReadError("gone")))
+    said = manager.execute_sync(kernel_id, ExecuteRequest(node_id=1, code="1"))
+
+    assert f"exceeded its {ran_with} GB" in said.error, "the limit it ran with"
+    assert (kernel.state, kernel.restart_needed, kernel.packages) == (KernelState.ERROR, False, ["cowsay"])
 
 
 async def test_a_package_removed_is_gone_and_with_all_of_them_removed_the_kernel_runs_on_its_base(
