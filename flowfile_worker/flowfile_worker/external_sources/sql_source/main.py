@@ -1,5 +1,4 @@
 import socket
-from io import BytesIO
 
 import polars as pl
 
@@ -11,6 +10,7 @@ from flowfile_worker.external_sources.sql_source.models import (
 from flowfile_worker.flow_logger import get_worker_logger
 from shared.db_dialects import get_dialect_or_generic, read_sql
 from shared.db_writer import write_dataframe_to_database
+from shared.geometry import geometry_as_text, read_plan
 
 # Default ports per database type for the pre-flight connectivity check.
 _DEFAULT_DB_PORTS = {
@@ -65,7 +65,7 @@ def write_serialized_df_to_database(serialized_df: bytes, database_write_setting
         serialized_df (bytes): The serialized Polars DataFrame to write.
         database_write_settings (DatabaseWriteSettings): The settings for the database connection and table.
     """
-    df = pl.LazyFrame.deserialize(BytesIO(serialized_df)).collect()
+    df = geometry_as_text(read_plan(serialized_df)).collect()
     write_df_to_database(df, database_write_settings)
     return True
 

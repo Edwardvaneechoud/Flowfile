@@ -16,7 +16,7 @@
             @click="handleItemClick(index, col_schema.name, $event)"
             @contextmenu="openContextMenu(index, col_schema.name, $event)"
           >
-            {{ col_schema.name }} ({{ col_schema.data_type }})
+            {{ col_schema.name }} ({{ describeDataType(col_schema.data_type) }})
           </li>
         </ul>
       </div>
@@ -76,6 +76,7 @@ import { CodeLoader } from "vue-content-loader";
 import GenericNodeSettings from "../../../baseNode/genericNodeSettings.vue";
 import { ContextMenu } from "../../../../common";
 import type { ContextMenuOption } from "../../../../common";
+import { describeDataType } from "../../../../../utils/geometry";
 
 const nodeStore = useNodeStore();
 const nodeSort = ref<null | NodeSort>(null);

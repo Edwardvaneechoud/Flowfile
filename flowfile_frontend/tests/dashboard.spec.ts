@@ -1,5 +1,5 @@
 import { readFileSync } from "fs";
-import { expect, test } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
 import { API_URL, authHeaders, getAuthToken } from "./helpers/api";
 import { login } from "./helpers/canvas";
 import {
@@ -34,6 +34,10 @@ const photoJpegBase64 = () => {
 
 // Dashboards draw through flowfile_worker: without one every tile stays empty, so the tests
 // skip (they do not pass) when the chart's columns cannot be read.
+
+/** The canvas takes a tile or a drop once its grid is drawn, which comes after the Insert list beside it. */
+const canvasReady = (page: Page) =>
+  expect(page.locator(".canvas .vgl-layout")).toBeVisible({ timeout: 30000 });
 
 test.describe("Dashboards", () => {
   test.describe.configure({ mode: "serial" });
@@ -642,6 +646,7 @@ test.describe("Dashboards", () => {
       await login(page, token, `#/main/dashboards/${dashboardId}/edit`);
       const insert = page.getByTestId("insert-image");
       await expect(insert).toBeVisible({ timeout: 30000 });
+      await canvasReady(page);
 
       await insert.click();
       const tile = page.locator(".tile-image");
@@ -773,6 +778,7 @@ test.describe("Dashboards", () => {
     try {
       await login(page, token, `#/main/dashboards/${dashboardId}/edit`);
       await expect(page.getByTestId("insert-image")).toBeVisible({ timeout: 30000 });
+      await canvasReady(page);
 
       await dropFile("notes.txt", "text/plain", Buffer.from("not a picture"));
       await expect(message.filter({ hasText: "Only an image file" })).toBeVisible();

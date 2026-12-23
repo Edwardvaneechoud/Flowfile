@@ -188,7 +188,7 @@ def test_the_block_keeps_to_its_caps_and_says_how_many_more_with_smaller_ones_on
     for name in ("openai", "local"):
         monkeypatch.setattr(chat_routes, "resolve", lambda *_a, _n=name, **_k: _Recording(_n))
         block = _block(_messages(client, "Which tables are there?", catalog=True, page=sales_first))
-        blocks[name] = block.replace(world.catalog, "world")  # its random name may hold "c06" or "m08"
+        blocks[name] = block.replace(world.catalog, "cat")  # its random name can hold "m03" or "c12" by chance
 
     assert "c11 (Int64), … (3 more)" in blocks["openai"] and "c12" not in blocks["openai"]
     assert "m07; … (2 more)" in blocks["openai"] and "m08" not in blocks["openai"]
