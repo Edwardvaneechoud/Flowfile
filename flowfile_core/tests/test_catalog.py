@@ -2589,6 +2589,27 @@ class TestTriggerArmingAndRunVisibility:
             out = svc.update_schedule(created.id, enabled=True)
             assert out.last_trigger_table_updated_at >= bumped
 
+    @pytest.mark.parametrize("data_changed", [True, False])
+    def test_a_write_of_the_same_facts_bumps_updated_at_and_maintenance_does_not(self, data_changed):
+        """A table rewritten with as many rows and bytes as it had is still written, for the poll and every reader."""
+        from sqlalchemy import text
+
+        _flow_id, table_ids = self._setup(1, table_updated_at=self.OLD)
+        facts = {"schema": [{"name": "a", "dtype": "Int64"}], "row_count": 3, "column_count": 1, "size_bytes": 9}
+        with get_db_context() as db:
+            svc = CatalogService(SQLAlchemyCatalogRepository(db))
+            svc.overwrite_table_data(table_ids[0], storage_format="delta", **facts)
+            db.execute(
+                text("UPDATE catalog_tables SET updated_at = :ts WHERE id = :id"),
+                {"ts": "2020-01-01 00:00:00.000000", "id": table_ids[0]},
+            )
+            db.commit()
+            db.expire_all()
+
+            svc.overwrite_table_data(table_ids[0], storage_format="delta", data_changed=data_changed, **facts)
+
+            assert (db.get(CatalogTable, table_ids[0]).updated_at > self.OLD) is data_changed
+
     def test_metadata_edit_does_not_bump_updated_at(self):
         _flow_id, table_ids = self._setup(1, table_updated_at=self.OLD)
         with get_db_context() as db:
