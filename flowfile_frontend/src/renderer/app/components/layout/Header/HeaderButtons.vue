@@ -427,8 +427,13 @@ const loadFlowSettings = async (): Promise<void> => {
       if (!button.checkStatusPolling()) {
         void getRunStatus(flowId)
           .then((response) => {
-            if (nodeStore.flow_id === flowId && response.status === 200)
-              nodeStore.insertRunResult(response.data);
+            if (
+              nodeStore.flow_id === flowId &&
+              !editorStore.isRunning &&
+              flowStore.pendingRunStateCounter === refreshCounter &&
+              response.status === 200
+            )
+              nodeStore.insertRunResult({ ...response.data, flow_id: flowId });
           })
           .catch(() => {
             /* An idle flow may have been evicted; leave its results unchanged. */
@@ -516,7 +521,6 @@ function handleOpenFromDialog(payload: {
   catalogRef?: string;
 }) {
   emit("openFlow", payload);
-  nodeStore.resetRunResults();
   modalVisibleForOpen.value = false;
 }
 

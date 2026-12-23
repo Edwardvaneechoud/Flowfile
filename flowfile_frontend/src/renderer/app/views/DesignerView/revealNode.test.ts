@@ -39,6 +39,10 @@ describe("revealShift", () => {
     expect(revealShift(rect(500, 300, 80, 80), canvas, [palette, settings, dataDock])).toBeNull();
   });
 
+  it("reveals an offscreen node without changing the zoom", () => {
+    expect(revealShift(rect(-180, 200, 80, 80), canvas, [])).toEqual({ dx: 204, dy: 0 });
+  });
+
   it("slides a node under Settings left until it clears the panel", () => {
     expect(revealShift(rect(1200, 300, 80, 80), canvas, [palette, settings])).toEqual({
       dx: 1000 - 24 - 1280,

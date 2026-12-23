@@ -133,7 +133,7 @@ Debug intermittent failures or perf regressions across runs without scrolling th
 
 ### "Fix with AI" on a failed run
 
-When a node fails, the run report's **Fix with AI** button streams a diagnosis into the assistant's chat — what went wrong, the input schema, what the error implies, and a suggested fix — as text. To have the fix staged on the canvas, use the dock's [Explain and fix](assistant.md#explain-and-fix). The run's error text is sent only when data values may be sent and no column is kept back; otherwise the model gets the kind of error alone.
+When a node fails, its row in the **Results** tab of the panel at the bottom of the designer opens in place with what went wrong. Its **Fix with AI** button streams a diagnosis into the assistant's chat — what went wrong, the input schema, what the error implies, and a suggested fix — as text. To have the fix staged on the canvas, use the dock's [Explain and fix](assistant.md#explain-and-fix). The run's error text is sent only when data values may be sent and no column is kept back; otherwise the model gets the kind of error alone.
 
 ### Generate Documentation
 

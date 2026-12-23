@@ -115,6 +115,7 @@ export interface SelectionMessage {
   type: "selection";
   previewNodeId: number | null;
   previewToken: number;
+  previewHandle?: string;
 }
 
 /** What the designer sends the assistant window; the body is the assistant's to read. */
@@ -138,6 +139,7 @@ export const isPopoutMessage = (value: unknown): value is PopoutMessage => {
   return (
     value.type === "selection" &&
     (value.previewNodeId === null || typeof value.previewNodeId === "number") &&
+    (value.previewHandle === undefined || typeof value.previewHandle === "string") &&
     typeof value.previewToken === "number"
   );
 };

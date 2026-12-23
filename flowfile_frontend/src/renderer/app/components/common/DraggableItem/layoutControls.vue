@@ -2,9 +2,10 @@
   <div
     ref="wrapperRef"
     class="layout-widget-wrapper"
+    :class="{ dragging: isDragging }"
     :style="{
       left: position.x + 'px',
-      top: position.y + 'px',
+      top: displayTop + 'px',
     }"
   >
     <Transition name="panel-fade">
@@ -50,6 +51,9 @@
 <script setup lang="ts">
 import { ref, onMounted, onBeforeUnmount, computed, useTemplateRef } from "vue";
 import { useItemStore } from "./stateStore";
+
+import type { RenderRect } from "./layoutGeometry";
+const props = defineProps<{ dockRect: RenderRect | null }>();
 
 const emit = defineEmits<{
   (e: "reset-layout-graph"): void;
@@ -114,11 +118,25 @@ const handleViewportResize = () => {
   savePosition();
 };
 
+// Above an open dock; the control's own position returns when the dock closes.
+const displayTop = computed(() => {
+  const { x, y } = position.value;
+  const rect = props.dockRect;
+  if (
+    (isDragging.value && hasDragged.value) ||
+    !rect ||
+    x + 45 <= rect.left ||
+    x >= rect.left + rect.width ||
+    y + 45 <= rect.top
+  )
+    return y;
+  return Math.max(10, rect.top - 55);
+});
 const panelStyle = computed(() => {
   const style: { [key: string]: string } = {};
   const bounds = getCanvasBounds();
   const isRightHalf = position.value.x > bounds.width / 2;
-  const isBottomHalf = position.value.y > bounds.height / 2;
+  const isBottomHalf = displayTop.value > bounds.height / 2;
 
   if (isRightHalf) {
     style.right = "60px"; // Open to the left of the button
@@ -189,7 +207,7 @@ const handleMouseDown = (e: MouseEvent) => {
   };
   initialPosition.value = {
     x: position.value.x,
-    y: position.value.y,
+    y: displayTop.value,
   };
 
   document.addEventListener("mousemove", onDrag);
@@ -271,6 +289,16 @@ onBeforeUnmount(() => {
   position: absolute;
   /* See zIndex.ts: FLOATING_WIDGET (200) — above panels, below fullscreen. */
   z-index: 200;
+  /* Glide out of the dock's way instead of jumping. */
+  transition: top 0.2s ease;
+}
+.layout-widget-wrapper.dragging {
+  transition: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  .layout-widget-wrapper {
+    transition: none;
+  }
 }
 
 .trigger-btn {

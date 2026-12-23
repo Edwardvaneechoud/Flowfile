@@ -55,10 +55,10 @@ function windowPreview(flowId: number): WindowPreview | undefined {
 }
 
 /** The node the flow's Data window showed, taken back: what a Return reopens the dock on. */
-function takeWindowNode(flowId: number): number | undefined {
-  const nodeId = windowPreview(flowId)?.nodeId;
+function takeWindowNode(flowId: number) {
+  const preview = windowPreview(flowId);
   useDrawerStore().forgetPopoutPreview(flowId);
-  return nodeId;
+  return { nodeId: preview?.nodeId, handle: preview?.handle };
 }
 
 // `null` would mark a kind that has no window yet; the record keeps the table exhaustive.
@@ -79,11 +79,11 @@ const KINDS: Record<PopoutKind, PopoutKindDef | null> = {
     },
     afterPopOut: (flowId) => useDrawerStore().divertPreviewToWindow(flowId),
     bringBack: (flowId) =>
-      useDrawerStore().requestDock({ flowId, tab: "data", nodeId: takeWindowNode(flowId) }),
+      useDrawerStore().requestDock({ flowId, tab: "data", ...takeWindowNode(flowId) }),
     adoptReturn: (flowId) => {
-      const nodeId = takeWindowNode(flowId);
+      const preview = takeWindowNode(flowId);
       showFlow(flowId);
-      useDrawerStore().requestDock({ flowId, tab: "data", nodeId });
+      useDrawerStore().requestDock({ flowId, tab: "data", ...preview });
     },
     onClosed: (flowId) => useDrawerStore().forgetPopoutPreview(flowId),
     onRekey: (from, to) => useDrawerStore().movePopoutPreview(from, to),
@@ -144,6 +144,7 @@ export function selectionFor(flowId: number): SelectionMessage {
     type: "selection",
     previewNodeId: preview?.nodeId ?? null,
     previewToken: preview?.token ?? 0,
+    previewHandle: preview?.handle,
   };
 }
 

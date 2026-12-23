@@ -53,7 +53,7 @@ function axisShift(start: number, end: number, min: number, max: number, margin:
 
 /**
  * How far to pan the canvas, in screen pixels, so `node` sits clear of the docked panels.
- * Null when no panel covers the node, or when the uncovered area cannot hold it.
+ * Null for a fully visible node, or when the uncovered area cannot hold it.
  */
 export function revealShift(
   node: ScreenRect,
@@ -61,7 +61,12 @@ export function revealShift(
   panels: DockedPanel[],
   margin: number = REVEAL_MARGIN_PX,
 ): CanvasShift | null {
-  if (!panels.some((p) => hasArea(p.rect) && overlaps(node, p.rect))) return null;
+  const inside =
+    node.left >= canvas.left &&
+    node.right <= canvas.right &&
+    node.top >= canvas.top &&
+    node.bottom <= canvas.bottom;
+  if (inside && !panels.some((p) => hasArea(p.rect) && overlaps(node, p.rect))) return null;
   const free = freeArea(canvas, panels);
   const dx = axisShift(node.left, node.right, free.left, free.right, margin);
   const dy = axisShift(node.top, node.bottom, free.top, free.bottom, margin);
