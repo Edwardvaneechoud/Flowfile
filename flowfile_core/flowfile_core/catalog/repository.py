@@ -618,6 +618,11 @@ class SQLAlchemyCatalogRepository:
             {CatalogTable.source_registration_id: None, CatalogTable.updated_at: CatalogTable.updated_at},
             synchronize_session=False,
         )
+        # The virtual tables it made stay in the catalog, with no flow to read them from.
+        self._db.query(CatalogTable).filter(CatalogTable.producer_registration_id == registration_id).update(
+            {CatalogTable.producer_registration_id: None, CatalogTable.updated_at: CatalogTable.updated_at},
+            synchronize_session=False,
+        )
         # Schedules don't FK-cascade; a flow can't have schedules without the flow, so drop them
         # (and their trigger-table links) — otherwise they'd be orphaned on the flow's deletion.
         schedule_ids = [
