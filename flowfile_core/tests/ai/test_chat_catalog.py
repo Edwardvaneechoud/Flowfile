@@ -187,12 +187,13 @@ def test_the_block_keeps_to_its_caps_and_says_how_many_more_with_smaller_ones_on
     blocks = {}
     for name in ("openai", "local"):
         monkeypatch.setattr(chat_routes, "resolve", lambda *_a, _n=name, **_k: _Recording(_n))
-        blocks[name] = _block(_messages(client, "Which tables are there?", catalog=True, page=sales_first))
+        block = _block(_messages(client, "Which tables are there?", catalog=True, page=sales_first))
+        blocks[name] = block.replace(world.catalog, "world")  # its random name may hold "c06" or "m08"
 
-    assert "c11 (Int64), … (3 more)" in blocks["openai"] and "c12 (" not in blocks["openai"]
+    assert "c11 (Int64), … (3 more)" in blocks["openai"] and "c12" not in blocks["openai"]
     assert "m07; … (2 more)" in blocks["openai"] and "m08" not in blocks["openai"]
     assert len(_listed(blocks["openai"])) >= 7
-    assert "c05 (Int64), … (9 more)" in blocks["local"] and "c06 (" not in blocks["local"]
+    assert "c05 (Int64), … (9 more)" in blocks["local"] and "c06" not in blocks["local"]
     assert "m02; … (7 more)" in blocks["local"] and "m03" not in blocks["local"]
     assert len(_listed(blocks["local"])) == 6
 
@@ -484,7 +485,7 @@ def test_first_three_name_matched_tables_list_up_to_forty_columns_while_fourth_s
     assert "c19 (Int64)" in second and "more)" not in second
     assert "c19 (Int64)" in third and "more)" not in third
     # Fourth name-matched table and search-only table both stay at MAX_COLUMNS (12).
-    assert "c11 (Int64), … (8 more)" in fourth and "c12 (" not in fourth
+    assert "c11 (Int64), … (8 more)" in fourth and "c12" not in fourth
     assert "s11 (Int64), … (8 more)" in ledger and "s12" not in ledger
     # Listing order keeps all four name matches ahead of the search-only table.
     listed_names = [line[2:].split(": ", 1)[0] for line in _listed(cloud)]
@@ -497,7 +498,7 @@ def test_first_three_name_matched_tables_list_up_to_forty_columns_while_fourth_s
     ]
     # On-device keeps LOCAL_MAX_COLUMNS (6) even for name-matched tables.
     local_first = _columns_line(blocks["local"], f"{world.catalog}.sales.liquor_retail_wholesale")
-    assert "c05 (Int64), … (39 more)" in local_first and "c06 (" not in local_first
+    assert "c05 (Int64), … (39 more)" in local_first and "c06" not in local_first
 
 
 @pytest.fixture
