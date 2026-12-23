@@ -36,6 +36,7 @@ from flowfile_core.schemas.catalog_schema import SqlQueryResult
 from shared import storage_config
 from shared._version import get_version
 from shared.delta_utils import make_json_safe
+from shared.dtype_utils import dtype_text
 from shared.storage_config import storage
 
 if TYPE_CHECKING:
@@ -166,7 +167,7 @@ class SqlService:
         total_rows = frame.height if frame.height < limit else count_rows(backend, plan)
         return SqlQueryResult(
             columns=frame.columns,
-            dtypes=[str(dtype) for dtype in frame.dtypes],
+            dtypes=[dtype_text(dtype) for dtype in frame.dtypes],
             rows=[[make_json_safe(value) for value in row] for row in frame.rows()],
             total_rows=total_rows,
             truncated=total_rows > frame.height,

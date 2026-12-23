@@ -15,14 +15,54 @@ export const extensionParts = (dataType?: string): { name: string; storage: stri
   return match ? { name: match[1], storage: match[2] } : null;
 };
 
-/** Pill/badge text: an extension dtype shows the storage type it is castable as. */
+const GEOARROW_KINDS: Record<string, string> = {
+  point: "Point",
+  linestring: "LineString",
+  polygon: "Polygon",
+  multipoint: "MultiPoint",
+  multilinestring: "MultiLineString",
+  multipolygon: "MultiPolygon",
+  box: "Box",
+  wkt: "WKT",
+  wkb: "WKB",
+};
+
+const geometryKind = (dataType?: string | null): string | null => {
+  const name = extensionParts(dataType ?? undefined)?.name.toLowerCase();
+  return name?.startsWith("geoarrow.") ? (GEOARROW_KINDS[name.slice(9)] ?? "Geometry") : null;
+};
+
+// The metadata is the last argument, a Python string literal that holds JSON.
+const EXTENSION_METADATA = /,\s*'(\{.*\})'\)$/s;
+
+/** The coordinate system a geometry dtype names, short: "EPSG:4326", or the name in a PROJJSON without an id. */
+const geometryCrs = (dataType: string): string | null => {
+  const metadata = EXTENSION_METADATA.exec(dataType)?.[1];
+  if (!metadata) return null;
+  try {
+    const crs = JSON.parse(metadata.replace(/\\(['\\])/g, "$1")).crs;
+    if (typeof crs === "string") return crs.length <= 40 ? crs : null;
+    return crs?.id ? `${crs.id.authority}:${crs.id.code}` : (crs?.name ?? null);
+  } catch {
+    return null;
+  }
+};
+
+/** Pill/badge text, kept short: a geometry's kind ("Point"), another extension's storage type. */
 export const displayDataType = (dataType: string): string =>
-  extensionParts(dataType)?.storage ?? dataType;
+  geometryKind(dataType) ?? extensionParts(dataType)?.storage ?? dataType;
+
+/** A column's type where there is room for it: "Point, EPSG:4326" for a geometry, any other as core spells it. */
+export const describeDataType = (dataType?: string | null): string => {
+  if (!dataType) return "";
+  const crs = geometryKind(dataType) ? geometryCrs(dataType) : null;
+  return crs ? `${displayDataType(dataType)}, ${crs}` : displayDataType(dataType);
+};
 
 /** The one phrase every geometry surface shows: header pill, stats panel, select node, formula list. */
 export const geometryTitle = (dataType?: string): string => {
   const parts = extensionParts(dataType);
-  if (parts) return `Geometry (${parts.name}), stored as ${parts.storage}`;
+  if (parts) return `Geometry: ${describeDataType(dataType)} (stored as ${parts.storage})`;
   return dataType ? `Geometry (GeoArrow), stored as ${dataType}` : "Geometry (GeoArrow)";
 };
 
