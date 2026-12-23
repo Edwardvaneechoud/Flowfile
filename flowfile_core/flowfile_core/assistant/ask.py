@@ -170,6 +170,7 @@ from flowfile_core.assistant import contract, flow_output, knowledge, model, ren
 from flowfile_core.catalog.semantic import activity
 from flowfile_core.catalog.semantic import notes as semantic_notes
 from flowfile_core.notebook import allowlist
+from shared.dtype_utils import dtype_text
 
 logger = logging.getLogger(__name__)
 
@@ -2747,7 +2748,7 @@ def withheld_columns(table_ids: list[int]) -> Any:
 
 def _list_columns(s: _Source, frame: pl.DataFrame, withheld: Any, share: bool) -> None:
     """The source's column list, kept columns taken out; the listing, its facts and its sample all read from it."""
-    columns = (s.table.columns if s.table is not None else []) or [(n, str(t)) for n, t in frame.schema.items()]
+    columns = (s.table.columns if s.table is not None else []) or [(n, dtype_text(t)) for n, t in frame.schema.items()]
     kept = set(withheld.names(s.table.id, [n for n, _ in columns])) if s.table is not None else set()
     s.columns = [(n, t) for n, t in columns if n not in kept]
     s.kept = [n for n, _ in columns if n in kept]
@@ -3570,7 +3571,7 @@ def _json_table(rows: pl.DataFrame, truncated: bool) -> dict[str, Any]:
     frame = rows.select(columns)
     return {
         "columns": columns,
-        "types": [str(frame.schema[c]) for c in columns],
+        "types": [dtype_text(frame.schema[c]) for c in columns],
         "rows": [[json_cell(v) for v in row] for row in frame.iter_rows()],
         "truncated": truncated,
     }

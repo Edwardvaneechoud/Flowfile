@@ -28,6 +28,7 @@ logger = logging.getLogger(__name__)
 
 _CONSUME_BATCH_SIZE = 500
 _FLUSH_SIZE = 100_000
+_SCHEMA_ROWS = 100  # the rows Polars infers a frame's columns from
 
 _EMPTY_SCHEMA: dict[str, pl.DataType] = {
     "_kafka_key": pl.String,
@@ -184,7 +185,7 @@ def _consume_messages(
             count += 1
 
             if writer and len(rows) >= _FLUSH_SIZE:
-                writer.write_batch(_coerce_metadata_types(pl.DataFrame(rows)))
+                writer.write_batch(_coerce_metadata_types(_rows_frame(rows)))
                 rows.clear()
 
             if count >= settings.max_messages:
@@ -229,6 +230,20 @@ class _IpcWriter:
 # Internal: build result from rows
 
 
+def _rows_frame(rows: list[dict]) -> pl.DataFrame:
+    """The messages as a frame with the fields the first ``_SCHEMA_ROWS`` of them hold.
+
+    A field that first appears in a later message is left out and named in the log: Polars refuses such a row, which
+    would fail the read of the topic at the same message on every run.
+    """
+    known = {field for row in rows[:_SCHEMA_ROWS] for field in row}
+    late = sorted({field for row in rows[_SCHEMA_ROWS:] for field in row} - known)
+    if late:
+        logger.warning("Left out fields that first appear after %d messages: %s", _SCHEMA_ROWS, late)
+        rows = [{field: value for field, value in row.items() if field in known} for row in rows]
+    return pl.DataFrame(rows)
+
+
 def _coerce_metadata_types(df: pl.DataFrame) -> pl.DataFrame:
     """Cast Kafka metadata columns to their canonical types."""
     if "_kafka_key" in df.columns and df["_kafka_key"].dtype == pl.Null:
@@ -249,7 +264,7 @@ def _build_result(
     """
     if writer is not None:
         if rows:
-            writer.write_batch(_coerce_metadata_types(pl.DataFrame(rows)))
+            writer.write_batch(_coerce_metadata_types(_rows_frame(rows)))
 
         if writer.has_written:
             writer.close()
@@ -261,7 +276,7 @@ def _build_result(
 
     # In-memory path
     if rows:
-        return _coerce_metadata_types(pl.DataFrame(rows))
+        return _coerce_metadata_types(_rows_frame(rows))
     return pl.DataFrame(schema=_EMPTY_SCHEMA)
 
 

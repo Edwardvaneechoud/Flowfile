@@ -58,6 +58,7 @@ from flowfile_core.flowfile.parameter_resolver import node_parameters_resolved
 from flowfile_core.schemas.catalog_schema import CatalogTableMaterializeResult, CatalogTableOut
 from shared.delta_utils import validate_catalog_path
 from shared.path_utils import put_in_folder
+from shared.sql_validation import execute_over_tables
 from shared.storage_config import is_server_mode, require_flow_in_storage, storage
 
 if TYPE_CHECKING:
@@ -461,16 +462,16 @@ class VirtualTableService:
                 if not sharing.user_id_can_use(db, user_id, "catalog_table", ref_id):
                     raise NotAuthorizedError(user_id, "use a table referenced by this query")
 
-        sql_context = pl.SQLContext()
+        frames: dict[str, pl.LazyFrame] = {}
         for tbl_id in referenced_ids:
             t = next(tbl for tbl in all_tables if tbl.id == tbl_id)
             lazy_frame = self._resolve_table_for_sql_context(t, user_id=user_id, visited=_visited, depth=_depth + 1)
             if lazy_frame is None:
                 continue
             for alias in aliases_by_table[tbl_id]:
-                sql_context.register(alias, lazy_frame)
+                frames[alias] = lazy_frame
 
-        result = sql_context.execute(rewritten_query)
+        result = execute_over_tables(rewritten_query, frames)
         # Polars 2 validates a query when its schema resolves, not in execute(): fail here as before.
         result.collect_schema()
         return result
@@ -792,8 +793,10 @@ class VirtualTableService:
             raise ValueError(MIXED_STORAGE)
         rows = list({table.id: table for table in tables.values()}.values())
         targets = dict(zip((row.id for row in rows), row_targets(rows, user_id, purpose), strict=True))
-        context = pl.SQLContext()
-        for name, table in tables.items():
-            display = local[name][1] if name in local else name
-            context.register(name, scan_object_storage_table(table, targets[table.id], user_id, display))
-        return context.execute(collapsed), sorted(tables)
+        frames = {
+            name: scan_object_storage_table(
+                table, targets[table.id], user_id, local[name][1] if name in local else name
+            )
+            for name, table in tables.items()
+        }
+        return execute_over_tables(collapsed, frames), sorted(tables)
