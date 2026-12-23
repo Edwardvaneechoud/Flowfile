@@ -44,6 +44,7 @@ from flowfile_core.kernel.images import (  # noqa: F401
     _kernel_image_ml,
     parse_image_version,
 )
+from flowfile_core.kernel.matching import canonical_packages
 from flowfile_core.kernel.models import (
     ArtifactPersistenceInfo,
     CleanupRequest,
@@ -274,8 +275,10 @@ _DIGEST_RE = re.compile(r"@sha256:[A-Fa-f0-9]{12,}$")
 # Derived-image labels, so orphan GC touches only this install's images without parsing tags.
 _IMAGE_LABEL_CORE_INSTANCE = "flowfile_core_instance"
 _IMAGE_LABEL_KERNEL_ID = "flowfile_kernel_id"
-# The FROM tag a derived image was baked on, so a moved pin rebuilds it instead of reusing a stale bake.
+# The FROM tag a derived image was baked on, which a core from before the recipe goes by.
 _IMAGE_LABEL_BASE_IMAGE = "flowfile_base_image"
+# What a derived image was built from and a container runs on (``_recipe``); anything else is not reused.
+_LABEL_RECIPE = "flowfile_kernel_recipe"
 # Which *process* started a container, as opposed to which install built an image.
 _CONTAINER_LABEL_CORE_RUNTIME = "flowfile_core_runtime"
 # That process's pid, so a later core can tell whether the owner is still alive.
@@ -563,6 +566,14 @@ def bake_failure_summary(packages: list[str], log_lines: list[str], reason: str 
     return f"{head}\n{tail}" if tail else head
 
 
+def _runs_otherwise(kernel: KernelInfo, config: KernelConfig) -> bool:
+    """Whether a running *kernel* would run on something else, or with other limits, if *config* started it."""
+    limits = ("memory_gb", "cpu_cores", "gpu", "image_flavour", "custom_image")
+    return canonical_packages(kernel.packages) != canonical_packages(config.packages) or any(
+        getattr(kernel, field) != getattr(config, field) for field in limits
+    )
+
+
 class KernelManager:
     # Docker before 26.0 mounts no folder of a named volume by itself, so a kernel that would need one does not start.
     _subpaths_unsupported: bool = False
@@ -593,8 +604,8 @@ class KernelManager:
         # Single-flight starts: kernel_id -> Future shared by concurrent callers.
         self._start_flights: dict[str, Future] = {}
         self._start_flights_lock = threading.Lock()
-        # Per-derived-tag build locks so concurrent starts bake an image once.
-        self._build_locks: dict[str, threading.Lock] = {}
+        # Per-derived-tag locks so concurrent starts bake an image once and no edit comes between a bake and its start.
+        self._build_locks: dict[str, threading.RLock] = {}
         self._build_locks_lock = threading.Lock()
         # One cell per kernel, as cells share one namespace; taken before flight/leaf locks, never by interrupt.
         self._exec_locks: dict[str, threading.Lock] = {}
@@ -1095,10 +1106,11 @@ class KernelManager:
         (startup / admin path). The ``_kernels_lock`` is held for the full mutation so concurrent
         imports can't interleave partial states.
 
-        A running kernel keeps its live container — only a STOPPED kernel's cached config is
-        refreshed to match the imported definition (a running container still reflects the config it
-        was started with). Kernels with a start flight in progress are skipped entirely so the
-        reconcile can't prune or reconfigure a kernel out from under its flight leader. CREATING
+        A running kernel keeps its live container and the config it was started with, which is what
+        its cells run on; ``restart_needed`` says that the definition is another one now, and
+        ``_refresh_definition`` takes that when it stops or starts. Only the cached config of a kernel
+        that is not running is refreshed here. Kernels with a start flight in progress count as running,
+        so the reconcile can't prune or reconfigure a kernel out from under its flight leader. CREATING
         kernels are likewise never pruned: they are deliberately not in the DB until the image bake
         finishes, so absence from the DB says nothing about them."""
         try:
@@ -1159,16 +1171,52 @@ class KernelManager:
                         custom_image=config.custom_image,
                     )
                     self._kernel_owners[kernel_id] = user_id
-                elif existing.state == KernelState.STOPPED and not self._has_active_flight(kernel_id):
-                    existing.name = config.name
-                    existing.packages = config.packages
-                    existing.resolved_packages = resolved_packages
-                    existing.memory_gb = config.memory_gb
-                    existing.cpu_cores = config.cpu_cores
-                    existing.gpu = config.gpu
-                    existing.image_flavour = config.image_flavour
-                    existing.custom_image = config.custom_image
+                elif existing.state in (KernelState.STOPPED, KernelState.ERROR) and not self._has_active_flight(
+                    kernel_id
+                ):
+                    self._take_definition(existing, config, resolved_packages)
                     self._kernel_owners[kernel_id] = user_id
+                else:
+                    existing.restart_needed = _runs_otherwise(existing, config)
+
+    @staticmethod
+    def _take_definition(kernel: KernelInfo, config: KernelConfig, resolved_packages: list[ResolvedPackage]) -> None:
+        kernel.name = config.name
+        kernel.packages = config.packages
+        kernel.resolved_packages = resolved_packages
+        kernel.memory_gb = config.memory_gb
+        kernel.cpu_cores = config.cpu_cores
+        kernel.gpu = config.gpu
+        kernel.image_flavour = config.image_flavour
+        kernel.custom_image = config.custom_image
+        kernel.restart_needed = False
+
+    def _refresh_definition(self, kernel: KernelInfo) -> None:
+        """Take the stored definition of a kernel that is not running: an import, or another core process, may have
+        changed it while this one ran it. A kernel with no row keeps what it has, as does one the database cannot
+        answer for."""
+        try:
+            from flowfile_core.database.connection import get_db_context
+            from flowfile_core.kernel.persistence import get_kernel_definition
+
+            # Read under the lock, so a reconcile never puts back what was read before it.
+            with self._kernels_lock, get_db_context() as db:
+                stored = get_kernel_definition(db, kernel.id)
+                if stored is not None:
+                    self._take_definition(kernel, *stored)
+        except Exception:
+            logger.warning("Could not read the definition of kernel '%s'", kernel.id, exc_info=True)
+
+    def _persist_resolved_packages(self, kernel: KernelInfo) -> None:
+        """Save the versions a bake installed, unless the stored packages are other ones by now."""
+        try:
+            from flowfile_core.database.connection import get_db_context
+            from flowfile_core.kernel.persistence import save_resolved_packages
+
+            with get_db_context() as db:
+                save_resolved_packages(db, kernel)
+        except Exception as exc:
+            logger.warning("Could not save the package versions of kernel '%s': %s", kernel.id, exc)
 
     def _persist_kernel(self, kernel: KernelInfo, user_id: int) -> None:
         """Save a kernel record to the database."""
@@ -1351,6 +1399,9 @@ class KernelManager:
     def _reclaim_running_containers(self, prune_orphans: bool = True) -> None:
         """Adopt pre-existing flowfile-kernel containers on startup: running ones
         become IDLE, stopped leftovers are recorded so the next start replaces them.
+        One that runs on other packages or another base than the kernel names now is
+        never taken for it: it is removed, or left to the live core that started it
+        until the kernel is started here.
         A run whose kernel has no running container is over, so its token ends.
 
         A container is adopted by its name only when this install made it. Another
@@ -1383,10 +1434,15 @@ class KernelManager:
                 )
                 continue
             running = known is not None and container.status == "running"
-            if running and self._mounts_changed(kernel_id, known, container):
-                # Its run ends below with the runs that have no running container; the next start mounts anew.
+            other_recipe = running and self._recipe_changed(known, container)
+            if running and (
+                self._mounts_changed(kernel_id, known, container)
+                or (other_recipe and self._claims_ownership(container))
+            ):
+                # Its run ends below with the runs that have no running container; the next start makes it anew.
                 logger.info(
-                    "Removing the container of kernel '%s' (%s): it mounts something else than a kernel gets now",
+                    "Removing the container of kernel '%s' (%s): it mounts or runs on something else than the kernel "
+                    "gets now",
                     kernel_id,
                     container.short_id,
                 )
@@ -1397,7 +1453,7 @@ class KernelManager:
 
             if kernel_id in self._kernels:
                 kernel = self._kernels[kernel_id]
-                if container.status == "running":
+                if running and not other_recipe:
                     # Kernel was restored from DB — update with runtime info
                     port = self._host_port_of(container) if not self._kernel_volume else None
                     kernel.container_id = container.id
@@ -1416,11 +1472,11 @@ class KernelManager:
                         container.short_id,
                     )
                 else:
-                    # Record the leftover so the next start replaces it instead of 409ing.
+                    # Record the leftover so the next start replaces it: stopped, or another core's on another recipe.
                     kernel.container_id = container.id
                     kernel.state = KernelState.STOPPED
                     logger.info(
-                        "Found stopped kernel container '%s' (container %s); will be replaced on next start",
+                        "Found leftover kernel container '%s' (container %s); will be replaced on next start",
                         kernel_id,
                         container.short_id,
                     )
@@ -1577,15 +1633,35 @@ class KernelManager:
 
     # Derived image build (per-kernel, packages baked in)
 
-    def _tag_build_lock(self, tag: str) -> threading.Lock:
+    def _tag_build_lock(self, tag: str) -> threading.RLock:
         with self._build_locks_lock:
-            return self._build_locks.setdefault(tag, threading.Lock())
+            return self._build_locks.setdefault(tag, threading.RLock())
+
+    def _recipe(self, kernel: KernelInfo, base_image: str) -> str:
+        """A digest of what *kernel* runs on: its base image by content, so a tag that was moved counts, and its
+        packages, whatever their order or spelling. The base must be on the host."""
+        built_from = [str(self._docker.images.get(base_image).id), *canonical_packages(kernel.packages)]
+        return hashlib.sha256(json.dumps(built_from).encode()).hexdigest()
+
+    def _recipe_changed(self, kernel: KernelInfo, container) -> bool:
+        """Whether *container* runs on something else than *kernel* names now. One that does not say, from before
+        the label, counts as changed; when Docker cannot answer, nothing has."""
+        try:
+            base_image = _resolve_image(kernel.image_flavour, kernel.custom_image, self._docker)
+            return self._container_label(container, _LABEL_RECIPE) != self._recipe(kernel, base_image)
+        except docker.errors.ImageNotFound:
+            return True
+        except (docker.errors.DockerException, ValueError) as exc:
+            logger.warning("Could not tell what kernel '%s' runs on: %s", kernel.id, exc)
+            return False
 
     def _build_derived_image(self, kernel: KernelInfo) -> str:
         """Build a derived image with the kernel's extra packages baked in.
 
-        Reuses the existing image if it is already present locally. At most one
-        build runs per tag; concurrent callers wait and reuse the result.
+        Reuses the existing image if it says it was built from the same recipe. At
+        most one build runs per tag; concurrent callers wait and reuse the result.
+        A build that fails leaves the existing image as it is. A new image clears
+        ``kernel.resolved_packages``, which spoke of the one before.
         Returns the derived image tag.
         """
         _validate_packages(kernel.packages)
@@ -1596,20 +1672,18 @@ class KernelManager:
             return self._build_derived_image_locked(kernel, base_image, derived_tag)
 
     def _build_derived_image_locked(self, kernel: KernelInfo, base_image: str, derived_tag: str) -> str:
+        # Pull the FROM image ourselves: docker build would otherwise reach the registry with a confusing error.
+        self._ensure_image(base_image)
+        recipe = self._recipe(kernel, base_image)
         try:
             existing = self._docker.images.get(derived_tag)
         except docker.errors.ImageNotFound:
             existing = None
         if existing is not None:
-            # The base pin moved (an app or kernel release): bake again on the new base.
-            if self._container_label(existing, _IMAGE_LABEL_BASE_IMAGE) == base_image:
+            if self._container_label(existing, _LABEL_RECIPE) == recipe:
                 logger.info("Reusing existing derived image '%s'", derived_tag)
                 return derived_tag
-            logger.info("Derived image '%s' was built on another base than '%s'; rebuilding", derived_tag, base_image)
-            self._remove_derived_image(kernel.id)
-
-        # Pull the FROM image ourselves: docker build would otherwise reach the registry with a confusing error.
-        self._ensure_image(base_image)
+            logger.info("Derived image '%s' was built from another recipe; rebuilding", derived_tag)
 
         # JSON exec form: each package is its own argv item, with no shell and no quoting.
         pip_args = ["pip", "install", "--no-cache-dir", "--constraint", "/opt/constraints.txt"] + list(kernel.packages)
@@ -1620,6 +1694,8 @@ class KernelManager:
             f"LABEL {_IMAGE_LABEL_KERNEL_ID}={safe_kernel_id}\n"
             f"LABEL {_IMAGE_LABEL_BASE_IMAGE}={json.dumps(base_image)}\n"
             f"RUN {json.dumps(pip_args)}\n"
+            # Last, so Docker's cache still holds the install of an image from before this label.
+            f"LABEL {_LABEL_RECIPE}={recipe}\n"
         )
 
         logger.info(
@@ -1647,7 +1723,22 @@ class KernelManager:
                 logger.error("Baking packages into '%s' failed: %s\n%s", derived_tag, exc, "\n".join(log))
                 reason = exc.msg if isinstance(exc.msg, str) else ""
                 raise RuntimeError(bake_failure_summary(kernel.packages, log, reason)) from exc
+        kernel.resolved_packages = []
+        if existing is not None:
+            self._remove_replaced_image(existing)
         return derived_tag
+
+    def _remove_replaced_image(self, image) -> None:
+        """Best-effort removal of the image a rebuild took the tag from. Docker keeps one the new image was built
+        on, and removes it with the new one."""
+        try:
+            image.reload()
+            if not image.tags:
+                self._docker.images.remove(image.id, force=True)
+        except docker.errors.ImageNotFound:
+            pass
+        except docker.errors.APIError as exc:
+            logger.info("Leaving replaced image '%s': %s", image.id, exc)
 
     def _resolve_installed_versions(self, image_tag: str, package_specs: list[str]) -> list[ResolvedPackage]:
         """Run ``pip list`` inside the derived image and return the resolved
@@ -2087,40 +2178,17 @@ class KernelManager:
         self._cleanup_container(kernel_id)
         kernel.container_id = None
 
-        base_image = _resolve_image(kernel.image_flavour, kernel.custom_image, self._docker)
+        with self._tag_build_lock(_derived_image_tag(kernel_id)):
+            image, recipe = self._image_to_start(kernel, flow_logger)
+            kernel.image = image
 
-        # The pin moves with the app (notebook) or a kernel release: a start after an update pulls the new tag.
-        try:
-            self._ensure_image(base_image)
-        except RuntimeError as exc:
-            kernel.state = KernelState.ERROR
-            kernel.error_message = f"Docker image '{base_image}' is not available: {exc}"
-            if flow_logger:
-                flow_logger.error(kernel.error_message)
-            raise RuntimeError(kernel.error_message) from exc
+            # Guard the shared-registry read so concurrent launches don't collide on a port.
+            if kernel.port is None and not self._kernel_volume:
+                with self._kernels_lock:
+                    kernel.port = self._allocate_port()
 
-        # Reuses the derived image create_kernel baked, or bakes it if an interrupted run never did.
-        if kernel.packages:
-            try:
-                image = self._build_derived_image(kernel)
-            except (RuntimeError, ValueError) as exc:
-                kernel.state = KernelState.ERROR
-                kernel.error_message = str(exc)
-                if flow_logger:
-                    flow_logger.error(kernel.error_message)
-                raise RuntimeError(kernel.error_message) from exc
-        else:
-            image = base_image
-
-        kernel.image = image
-
-        # Guard the shared-registry read so concurrent launches don't collide on a port.
-        if kernel.port is None and not self._kernel_volume:
-            with self._kernels_lock:
-                kernel.port = self._allocate_port()
-
-        kernel.state = KernelState.STARTING
-        kernel.error_message = None
+            kernel.state = KernelState.STARTING
+            kernel.error_message = None
 
         # The failure path may only remove a container this flight obtained.
         created_id: str | None = None
@@ -2131,6 +2199,7 @@ class KernelManager:
                 raise _NoKernelToken(f"Could not mint a token for kernel '{kernel_id}'; see core's log")
             env = self._build_kernel_env(kernel_id, kernel, token)
             run_kwargs = self._build_run_kwargs(kernel_id, kernel, env)
+            run_kwargs["labels"][_LABEL_RECIPE] = recipe
             container, found_running = self._create_or_adopt_container(kernel_id, kernel, image, run_kwargs)
             created_id = container.id
             kernel.container_id = container.id
@@ -2170,6 +2239,42 @@ class KernelManager:
                     kernel.container_id = None
             raise
         return kernel
+
+    def _image_to_start(self, kernel: KernelInfo, flow_logger: FlowLogger | None = None) -> tuple[str, str]:
+        """The image *kernel* starts on, baked when there is none for its stored definition, and its recipe.
+
+        A definition that cannot be baked fails the start with the reason; an image of other packages is never used
+        in its place. Call it holding the kernel's ``_tag_build_lock``."""
+        self._refresh_definition(kernel)
+        base_image = _resolve_image(kernel.image_flavour, kernel.custom_image, self._docker)
+
+        # The pin moves with the app (notebook) or a kernel release: a start after an update pulls the new tag.
+        try:
+            self._ensure_image(base_image)
+        except RuntimeError as exc:
+            kernel.state = KernelState.ERROR
+            kernel.error_message = f"Docker image '{base_image}' is not available: {exc}"
+            if flow_logger:
+                flow_logger.error(kernel.error_message)
+            raise RuntimeError(kernel.error_message) from exc
+
+        # Reuses the derived image baked for this recipe, or bakes it: an import changes a kernel without baking.
+        if kernel.packages:
+            try:
+                image = self._build_derived_image(kernel)
+            except (RuntimeError, ValueError) as exc:
+                kernel.state = KernelState.ERROR
+                kernel.error_message = str(exc)
+                if flow_logger:
+                    flow_logger.error(kernel.error_message)
+                raise RuntimeError(kernel.error_message) from exc
+            if not kernel.resolved_packages:
+                kernel.resolved_packages = self._resolve_installed_versions(image, kernel.packages)
+                self._persist_resolved_packages(kernel)
+        else:
+            image = base_image
+            self._remove_derived_image(kernel.id)
+        return image, self._recipe(kernel, base_image)
 
     def _create_or_adopt_container(self, kernel_id: str, kernel: KernelInfo, image: str, run_kwargs: dict):
         """Create the kernel container, converging on name conflicts.
@@ -2248,6 +2353,7 @@ class KernelManager:
         self._end_kernel_token(kernel_id)
         kernel.state = KernelState.STOPPED
         kernel.container_id = None
+        self._refresh_definition(kernel)
         from flowfile_core.notebook import kernel_runner  # lazy: kernel_runner imports this package
 
         kernel_runner.forget_kernel(kernel_id, self._shared_volume)
@@ -2260,57 +2366,41 @@ class KernelManager:
         derived image and we don't want to surprise users with a hot restart.
         """
         kernel = self._get_kernel_or_raise(kernel_id)
-
-        if kernel.state == KernelState.CREATING:
-            raise RuntimeError(f"Kernel '{kernel_id}' is still being created")
-        if kernel.state in (
-            KernelState.IDLE,
-            KernelState.EXECUTING,
-            KernelState.STARTING,
-        ):
-            raise RuntimeError(
-                f"Cannot edit kernel '{kernel_id}' while it is {kernel.state.value}. " "Stop the kernel first."
-            )
-
+        self._refuse_edit_while_running(kernel)
         _validate_packages(packages)
+        return await asyncio.to_thread(self._update_packages, kernel, packages)
 
-        old_packages = list(kernel.packages)
-        old_resolved = list(kernel.resolved_packages)
-        if packages == old_packages:
-            return kernel
+    def _refuse_edit_while_running(self, kernel: KernelInfo) -> None:
+        if kernel.state == KernelState.CREATING:
+            raise RuntimeError(f"Kernel '{kernel.id}' is still being created")
+        state = KernelState.STARTING if self._has_active_flight(kernel.id) else kernel.state
+        if state in (KernelState.IDLE, KernelState.EXECUTING, KernelState.STARTING):
+            raise RuntimeError(f"Cannot edit kernel '{kernel.id}' while it is {state.value}. Stop the kernel first.")
 
-        kernel.packages = packages
-        kernel.resolved_packages = []
+    def _update_packages(self, kernel: KernelInfo, packages: list[str]) -> KernelInfo:
+        """Bake *packages* and only then make them the kernel's, so a bake that fails leaves the kernel, its row and
+        its image as they were."""
+        with self._tag_build_lock(_derived_image_tag(kernel.id)):
+            # Again under the lock: a start may have come first.
+            self._refuse_edit_while_running(kernel)
+            if packages == kernel.packages:
+                return kernel
+            resolved: list[ResolvedPackage] = []
+            if packages:
+                try:
+                    derived_tag = self._build_derived_image(kernel.model_copy(update={"packages": packages}))
+                except (RuntimeError, ValueError) as exc:
+                    raise ValueError(f"Failed to update kernel image: {exc}") from exc
+                resolved = self._resolve_installed_versions(derived_tag, packages)
+            else:
+                self._remove_derived_image(kernel.id)
+            kernel.packages = packages
+            kernel.resolved_packages = resolved
 
-        # Old derived image (if any) is now stale.
-        if old_packages:
-            self._remove_derived_image(kernel_id)
-
-        # On failure roll the package list back, so the persisted state matches the images on disk.
-        if packages:
-            try:
-                derived_tag = await asyncio.to_thread(self._build_derived_image, kernel)
-            except (RuntimeError, ValueError) as exc:
-                kernel.packages = old_packages
-                kernel.resolved_packages = old_resolved
-                # Rebuild the previous derived image so the kernel is startable.
-                if old_packages:
-                    try:
-                        await asyncio.to_thread(self._build_derived_image, kernel)
-                    except Exception as restore_exc:  # noqa: BLE001
-                        logger.warning(
-                            "Could not restore previous derived image for '%s': %s",
-                            kernel_id,
-                            restore_exc,
-                        )
-                raise ValueError(f"Failed to update kernel image: {exc}") from exc
-
-            kernel.resolved_packages = await asyncio.to_thread(self._resolve_installed_versions, derived_tag, packages)
-
-        user_id = self._kernel_owners.get(kernel_id)
-        if user_id is not None:
-            self._persist_kernel(kernel, user_id)
-        logger.info("Updated kernel '%s' packages → %s", kernel_id, packages)
+            user_id = self._kernel_owners.get(kernel.id)
+            if user_id is not None:
+                self._persist_kernel(kernel, user_id)
+        logger.info("Updated kernel '%s' packages → %s", kernel.id, packages)
         return kernel
 
     async def delete_kernel(self, kernel_id: str) -> None:
@@ -2319,7 +2409,6 @@ class KernelManager:
             raise ValueError(f"Kernel '{kernel_id}' is still being created — wait for creation to finish")
         # Unconditional: a STOPPED/ERROR kernel may still track a leftover container.
         await self.stop_kernel(kernel_id)
-        had_packages = bool(kernel.packages)
         # Explicitly, or the scratch flow outlives its kernel; a missing row is tolerated.
         self._discard_scratch_flow(kernel_id)
         with self._kernels_lock:
@@ -2327,8 +2416,8 @@ class KernelManager:
             self._kernel_owners.pop(kernel_id, None)
         self._remove_kernel_from_db(kernel_id)
         self._remove_kernel_folder(kernel_id)
-        if had_packages:
-            self._remove_derived_image(kernel_id)
+        # Whatever its packages are now: an import may have removed them since a bake.
+        self._remove_derived_image(kernel_id)
         logger.info("Deleted kernel '%s'", kernel_id)
 
     def _remove_kernel_folder(self, kernel_id: str) -> None:
@@ -2551,6 +2640,7 @@ class KernelManager:
             if not self._is_container_running(kernel_id):
                 # Keep container_id: the stopped container holds the name until the next start's cleanup.
                 kernel.state = KernelState.STOPPED
+                self._refresh_definition(kernel)
                 if run_id:
                     self._end_kernel_token(kernel_id, run_id)
                 if flow_logger:

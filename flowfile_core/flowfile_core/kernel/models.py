@@ -93,6 +93,8 @@ class KernelInfo(BaseModel):
     image: str | None = None  # Resolved image tag, populated when the kernel starts
     created_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
     error_message: str | None = None
+    # The stored definition changed while the kernel ran (a project import); it keeps what it runs on until it stops.
+    restart_needed: bool = False
     kernel_version: str | None = None
     # Persistence configuration
     persistence_enabled: bool = True

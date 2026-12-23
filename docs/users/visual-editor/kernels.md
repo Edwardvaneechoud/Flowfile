@@ -78,7 +78,7 @@ A kernel's flavour matters beyond notebooks: a [kernel-environment custom node](
 3. Click **Create Kernel** to save the configuration
 4. Click **Start** on the kernel card to launch the container
 
-Extra packages are resolved against the flavour's version constraints and baked into a per-kernel image when the kernel is created — not installed on every start. Editing a stopped kernel's package list rebuilds its image.
+Extra packages are resolved against the flavour's version constraints and baked into a per-kernel image when the kernel is created — not installed on every start. Editing a stopped kernel's package list rebuilds its image. A project version that changes a kernel (a pull, a restore, another project opened) rebuilds it at the kernel's next start; a kernel that is running keeps the packages it started with, and its card says so, until you stop it. If the packages cannot be installed, the kernel does not start and the card says why.
 
 A flavour whose image is not on this machine yet can still be picked: the form says so and the button reads **Download image and create kernel**. Creating the kernel then downloads the image first (several hundred MB) and installs the packages after. Starting a kernel whose image is missing, for example after an app update moved the Notebook image to a new version, downloads it the same way.
 
