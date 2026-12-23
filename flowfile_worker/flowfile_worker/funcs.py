@@ -32,6 +32,8 @@ from flowfile_worker.task_errors import (
     record_task_failure,
     record_task_failure_text,
 )
+from shared.dtype_utils import dtype_text
+from shared.geometry import geometry_as_text, read_plan
 from shared.storage_config import storage
 
 if TYPE_CHECKING:
@@ -82,7 +84,7 @@ def _load_plan(source: bytes | io.BytesIO) -> pl.LazyFrame:
     so the later collect does not resolve it again.
     """
     with environment_failures():
-        lf = pl.LazyFrame.deserialize(io.BytesIO(source) if isinstance(source, bytes) else source)
+        lf = read_plan(source if isinstance(source, bytes) else source.getvalue())
     try:
         lf.collect_schema()
     except Exception as e:
@@ -198,7 +200,7 @@ def train_model_task(
         f"features={feature_columns}, staging_path={staging_path}"
     )
     try:
-        lf = pl.LazyFrame.deserialize(io.BytesIO(polars_serializable_object))
+        lf = read_plan(polars_serializable_object)
         report = fit_to_path(lf, staging_path, model_type, target_column, feature_columns, params)
         flowfile_logger.info(f"train_model_task wrote {report['size_bytes']} bytes (sha256={report['sha256'][:12]}...)")
         queue.put(report)
@@ -234,7 +236,7 @@ def apply_model_task(
     try:
         model = load_model(model_path)
         trainer = get_trainer(model["model_type"])
-        lf = pl.LazyFrame.deserialize(io.BytesIO(polars_serializable_object))
+        lf = read_plan(polars_serializable_object)
         scored_lf = trainer.apply(lf, model, output_column)
         scored_df = scored_lf.collect()
         scored_df.write_ipc(file_path)
@@ -272,8 +274,8 @@ def fuzzy_join_task(
         flowfile_logger.info("Starting fuzzy join operation")
         # fuzzy_match_dfs skips naming the score columns when a side is empty
         set_name_in_fuzzy_mappings(fuzzy_maps)
-        left_df = pl.LazyFrame.deserialize(io.BytesIO(left_serializable_object))
-        right_df = pl.LazyFrame.deserialize(io.BytesIO(right_serializable_object))
+        left_df = read_plan(left_serializable_object)
+        right_df = read_plan(right_serializable_object)
         fuzzy_match_result = fuzzy_match_dfs(
             left_df=left_df, right_df=right_df, fuzzy_maps=fuzzy_maps, logger=flowfile_logger
         )
@@ -625,7 +627,9 @@ def calculate_schema_logic(
     if flowfile_logger is None:
         raise ValueError("flowfile_logger is required")
     schema = df.collect_schema()
-    schema_stats = [dict(column_name=k, pl_datatype=str(v), col_index=i) for i, (k, v) in enumerate(schema.items())]
+    schema_stats = [
+        dict(column_name=k, pl_datatype=dtype_text(v), col_index=i) for i, (k, v) in enumerate(schema.items())
+    ]
     flowfile_logger.info("Starting to calculate the number of records")
     n_records = df.select(pl.len()).collect()[0, 0]
     if n_records < 10_000:
@@ -768,7 +772,7 @@ def write_to_database(
 
     flowfile_logger = get_worker_logger(flowfile_flow_id, flowfile_node_id)
     flowfile_logger.info(f"Starting write operation to: {database_write_settings.table_name}")
-    df = pl.LazyFrame.deserialize(io.BytesIO(polars_serializable_object)).collect()
+    df = geometry_as_text(read_plan(polars_serializable_object)).collect()
     flowfile_logger.info(f"Starting to write {len(df)} records")
     try:
         write_df_to_database(df, database_write_settings)
@@ -811,7 +815,9 @@ def write_to_cloud_storage(
 
     flowfile_logger = get_worker_logger(flowfile_flow_id, flowfile_node_id)
     flowfile_logger.info(f"Starting write operation to: {cloud_write_settings.write_settings.resource_path}")
-    df = pl.LazyFrame.deserialize(io.BytesIO(polars_serializable_object))
+    df = read_plan(polars_serializable_object)
+    if cloud_write_settings.write_settings.file_format == "csv":
+        df = geometry_as_text(df)
     flowfile_logger.info(f"Starting to sync the data to cloud, execution plan: \n" f"{df.explain(format='plain')}")
     try:
         write_df_to_cloud(df, cloud_write_settings, flowfile_logger)
@@ -877,7 +883,9 @@ def write_output(
     flowfile_logger = get_worker_logger(flowfile_flow_id, flowfile_node_id)
     flowfile_logger.info(f"Starting write operation to: {path}")
     try:
-        df = pl.LazyFrame.deserialize(io.BytesIO(polars_serializable_object))
+        df = read_plan(polars_serializable_object)
+        if data_type in ("csv", "excel"):
+            df = geometry_as_text(df)
         if isinstance(df, pl.LazyFrame):
             flowfile_logger.info(f'Execution plan explanation:\n{df.explain(format="plain")}')
         flowfile_logger.info("Successfully deserialized dataframe")
@@ -951,7 +959,7 @@ def write_parquet(
     flowfile_logger = get_worker_logger(flowfile_flow_id, flowfile_node_id)
     flowfile_logger.info(f"Starting write_parquet operation to: {output_path}")
     try:
-        lf = pl.LazyFrame.deserialize(io.BytesIO(polars_serializable_object))
+        lf = read_plan(polars_serializable_object)
         df = lf.collect()
         os.makedirs(os.path.dirname(output_path), exist_ok=True)
         df.write_parquet(output_path)
@@ -1005,7 +1013,7 @@ def write_delta(
         catalog_table = f" (catalog table {table_id})" if table_id is not None else ""
         flowfile_logger.info(f"Starting write_delta operation to: {output_path}{catalog_table}")
         storage_options = _resolve_storage_options(storage_payload)
-        lf = pl.LazyFrame.deserialize(io.BytesIO(polars_serializable_object))
+        lf = read_plan(polars_serializable_object)
         _log_plan(flowfile_logger, lf, "collecting every row to write the Delta table")
         df = lf.collect()
         wrote = _write_delta(
@@ -1025,7 +1033,7 @@ def write_delta(
             return
 
         size_bytes = _get_delta_size_bytes(output_path, storage_options=storage_options)
-        schema = [{"name": col, "dtype": str(df[col].dtype)} for col in df.columns]
+        schema = [{"name": col, "dtype": dtype_text(df[col].dtype)} for col in df.columns]
         row_count = df.height
         if mode == "append":
             from deltalake import DeltaTable
@@ -1034,7 +1042,7 @@ def write_delta(
 
             result_df = pl.scan_delta(output_path, storage_options=storage_options)
             result_schema = result_df.collect_schema()
-            schema = [{"name": n, "dtype": str(d)} for n, d in result_schema.items()]
+            schema = [{"name": n, "dtype": dtype_text(d)} for n, d in result_schema.items()]
             row_count = delta_row_count(DeltaTable(output_path, storage_options=storage_options), storage_options)
 
         queue.put(
@@ -1096,7 +1104,7 @@ def merge_delta(
         catalog_table = f" (catalog table {table_id})" if table_id is not None else ""
         flowfile_logger.info(f"Starting merge_delta ({merge_mode}) to: {output_path}{catalog_table}")
         storage_options = _resolve_storage_options(storage_payload)
-        lf = pl.LazyFrame.deserialize(io.BytesIO(polars_serializable_object))
+        lf = read_plan(polars_serializable_object)
         _log_plan(flowfile_logger, lf, "collecting every row to write the Delta table")
         df = lf.collect()
         wrote = merge_into_delta(
@@ -1118,7 +1126,7 @@ def merge_delta(
 
         result_df = pl.scan_delta(output_path, storage_options=storage_options)
         result_schema = result_df.collect_schema()
-        schema = [{"name": n, "dtype": str(d)} for n, d in result_schema.items()]
+        schema = [{"name": n, "dtype": dtype_text(d)} for n, d in result_schema.items()]
         row_count = delta_row_count(DeltaTable(output_path, storage_options=storage_options), storage_options)
         size_bytes = _get_delta_size_bytes(output_path, storage_options=storage_options)
 
@@ -1185,7 +1193,7 @@ def scd2_delta(
         catalog_table = f" (catalog table {table_id})" if table_id is not None else ""
         flowfile_logger.info(f"Starting scd2_delta to: {output_path}{catalog_table}")
         storage_options = _resolve_storage_options(storage_payload)
-        lf = pl.LazyFrame.deserialize(io.BytesIO(polars_serializable_object))
+        lf = read_plan(polars_serializable_object)
         _log_plan(flowfile_logger, lf, "collecting every row to write the Delta table")
         df = lf.collect()
         result = scd2_into_delta(
@@ -1215,7 +1223,7 @@ def scd2_delta(
         # The post-write row count is the whole history, not the input height.
         result_df = pl.scan_delta(output_path, storage_options=storage_options)
         result_schema = result_df.collect_schema()
-        schema = [{"name": n, "dtype": str(d)} for n, d in result_schema.items()]
+        schema = [{"name": n, "dtype": dtype_text(d)} for n, d in result_schema.items()]
         size_bytes = _get_delta_size_bytes(output_path, storage_options=storage_options)
 
         queue.put(
@@ -1280,7 +1288,7 @@ def materialize_catalog_table_task(
         _write_delta(df, dest_path, mode="overwrite", storage_options=storage_options)
 
         size_bytes = _get_delta_size_bytes(dest_path, storage_options=storage_options)
-        schema = [{"name": col, "dtype": str(df[col].dtype)} for col in df.columns]
+        schema = [{"name": col, "dtype": dtype_text(df[col].dtype)} for col in df.columns]
 
         queue.put(
             {
@@ -1532,7 +1540,7 @@ def execute_sql_query(
 
     schema = result_lf.collect_schema()
     columns = list(schema.keys())
-    dtypes = [str(d) for d in schema.values()]
+    dtypes = [dtype_text(d) for d in schema.values()]
 
     total_df = result_lf.select(pl.len()).collect()
     total_rows = total_df.item()
@@ -1569,7 +1577,7 @@ def read_table_metadata(table_name: str, base_uri: str | None = None, storage_op
 
     lf = open_catalog_table(table_name, base_uri=base_uri, storage_options=storage_options)
     schema = lf.collect_schema()
-    schema_list = [{"name": n, "dtype": str(d)} for n, d in schema.items()]
+    schema_list = [{"name": n, "dtype": dtype_text(d)} for n, d in schema.items()]
     row_count = lf.select(pl.len()).collect().item()
     if base_uri is not None:
         from shared.delta_utils import get_remote_delta_size_bytes, validate_catalog_uri
@@ -1738,7 +1746,7 @@ def _resolve_virtual_table_child(plan_bytes: bytes, target_path: str, queue: Que
     dictionary-encoded Parquet strings expand many-fold when written out raw.
     """
     try:
-        lf = pl.LazyFrame.deserialize(io.BytesIO(plan_bytes))
+        lf = read_plan(plan_bytes)
         df = lf.collect()
         target = Path(target_path)
         # Unique tmp per child: concurrent same-key rebuilds must not share one.

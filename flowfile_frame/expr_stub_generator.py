@@ -201,7 +201,8 @@ def generate_expr_type_stub(
 
     common_polars_methods = set()
     for name, method in inspect.getmembers(pl.Expr):
-        if callable(method) and not isinstance(method, property):
+        # `geo` is GeoPolars' namespace, there only where the package is installed.
+        if callable(method) and not isinstance(method, property) and name != "geo":
             common_polars_methods.add(name)
 
     def process_class(cls_name, cls, is_subclass=False):

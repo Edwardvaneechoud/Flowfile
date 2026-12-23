@@ -12,6 +12,7 @@ from shared.polars_code_parser import (
     refuse_in_process_on_server,
     remove_comments_and_docstrings,
     unrunnable_def_error,
+    uses_geopolars,
 )
 
 __all__ = [
@@ -22,4 +23,5 @@ __all__ = [
     "refuse_in_process_on_server",
     "remove_comments_and_docstrings",
     "unrunnable_def_error",
+    "uses_geopolars",
 ]

@@ -6,7 +6,6 @@ runs in the spawned child, never in the FastAPI process.
 
 from __future__ import annotations
 
-import io
 import logging
 import time
 from typing import Any
@@ -18,6 +17,8 @@ from flowfile_worker import models
 from flowfile_worker import utils as _utils  # noqa: F401  registers the decryptor for credentials a plan carries
 from flowfile_worker.catalog_reader import open_catalog_table, open_virtual_result
 from shared.delta_utils import make_json_safe
+from shared.dtype_utils import dtype_text
+from shared.geometry import read_plan
 
 logger = logging.getLogger(__name__).getChild("viz")
 
@@ -59,7 +60,7 @@ def _build_viz_loader_in_child(source: models.VizWorkerSource) -> pl.LazyFrame:
         if not source.plan_bytes:
             raise ValueError("plan_bytes is required for plan source")
         # Held lazily, like the physical/sql kinds — never collected here.
-        return pl.LazyFrame.deserialize(io.BytesIO(source.plan_bytes))
+        return read_plan(source.plan_bytes)
     raise ValueError(f"Unknown viz source kind: {source.kind}")
 
 
@@ -119,7 +120,7 @@ def _column_stats(lf: pl.LazyFrame, column: str, limit: int) -> dict:
         max_v = make_json_safe(agg["__max"][0]) if agg.height else None
 
     return {
-        "dtype": str(dtype),
+        "dtype": dtype_text(dtype),
         "values": values,
         "truncated": truncated,
         "distinct_count": distinct_count,

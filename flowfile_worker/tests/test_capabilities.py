@@ -68,6 +68,7 @@ def test_capabilities_plugin_set_and_versions():
         "polars_grouper",
         "polars_simed",
         "polars_ds",
+        "geopolars",
         "deltalake",
         "pl_fuzzy_frame_match",
         "polars_expr_transformer",
@@ -79,7 +80,7 @@ def test_capabilities_plugin_set_and_versions():
 @pytest.mark.worker
 def test_capabilities_plugin_libs_are_prefix_relative_and_match_plan_bytes():
     caps = Capabilities.model_validate(client.get("/capabilities").json())
-    assert set(caps.plugin_libs) == {"polars_grouper", "polars_ds"}
+    assert set(caps.plugin_libs) == {"polars_grouper", "polars_ds", "geopolars"}
     for name, lib in caps.plugin_libs.items():
         package_dir = Path(importlib.util.find_spec(name).origin).parent
         assert lib == str(_resolve_plugin_path(package_dir))
