@@ -538,6 +538,56 @@ class TestFlowRegistration:
         assert client.get(f"/catalog/flows/{created['id']}").json()["file_exists"] is False
         assert [f["file_exists"] for f in client.get("/catalog/flows").json()] == [False]
 
+    def test_delete_flow_leaves_its_scheduled_runs_with_no_schedule(self):
+        """A run its schedule started stays as history and names no schedule that is gone, which a database that holds
+        the link (Postgres) refuses to delete under it."""
+        from datetime import datetime, timezone
+
+        flow = client.post(
+            "/catalog/flows",
+            json={"name": "nightly", "flow_path": "/tmp/nightly.yaml", "namespace_id": self._make_namespace()},
+        ).json()
+        made = {"registration_id": flow["id"], "schedule_type": "interval", "interval_seconds": 3600}
+        schedule = client.post("/catalog/schedules", json=made).json()
+        with get_db_context() as db:
+            started = {"user_id": 1, "started_at": datetime.now(timezone.utc), "number_of_nodes": 1}
+            run = FlowRun(registration_id=flow["id"], flow_name="nightly", schedule_id=schedule["id"],
+                          run_type="scheduled", **started)  # fmt: skip
+            db.add(run)
+            db.commit()
+            run_id = run.id
+
+        assert client.delete(f"/catalog/flows/{flow['id']}").status_code == 204
+
+        with get_db_context() as db:
+            assert db.get(FlowRun, run_id).schedule_id is None
+
+    def test_delete_flow_leaves_its_virtual_table_with_no_producer(self):
+        """The virtual table a flow made stays, unchanged, and names no flow that is gone: Postgres refuses to delete a
+        flow under that link, and SQLite gives the id to a later flow."""
+        namespace_id = self._make_namespace()
+        flow = client.post(
+            "/catalog/flows", json={"name": "maker", "flow_path": "/tmp/maker.yaml", "namespace_id": namespace_id}
+        ).json()
+        with get_db_context() as db:
+            table = CatalogTable(
+                name="made",
+                namespace_id=namespace_id,
+                owner_id=1,
+                table_type="virtual",
+                producer_registration_id=flow["id"],
+            )
+            db.add(table)
+            db.commit()
+            table_id, updated_at = table.id, table.updated_at
+
+        assert client.delete(f"/catalog/flows/{flow['id']}").status_code == 204
+
+        with get_db_context() as db:
+            table = db.get(CatalogTable, table_id)
+            assert table.producer_registration_id is None
+            assert table.updated_at == updated_at
+
     def test_delete_flow_detaches_runs_preserves_uuid(self):
         """Deleting a flow nulls FlowRun.registration_id but preserves flow_uuid.
 

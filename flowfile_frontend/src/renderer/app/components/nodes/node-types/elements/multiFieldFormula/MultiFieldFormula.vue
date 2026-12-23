@@ -31,7 +31,7 @@
               :value="col.name"
             >
               <span>{{ col.name }}</span>
-              <span class="column-type">{{ col.data_type }}</span>
+              <span class="column-type">{{ describeDataType(col.data_type) }}</span>
             </el-option>
           </el-select>
         </div>
@@ -142,6 +142,7 @@ import {
   previewOutputColumns,
   resolveTargetColumns,
 } from "./multiFieldFormula";
+import { describeDataType } from "../../../../../utils/geometry";
 
 const nodeStore = useNodeStore();
 const dataLoaded = ref(false);

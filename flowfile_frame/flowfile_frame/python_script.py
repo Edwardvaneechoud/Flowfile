@@ -34,6 +34,7 @@ from flowfile_core.flowfile.flow_node.flow_node import FlowNode
 from flowfile_core.schemas import input_schema
 from flowfile_frame.callable_utils import _get_function_source, _is_safely_representable
 from flowfile_frame.native import NativeNode, NativeNodeError, _kernel_id
+from shared.dtype_utils import dtype_text
 
 if TYPE_CHECKING:
     from polars._typing import PolarsDataType
@@ -89,7 +90,7 @@ def _declared_columns(
                 f"{argument} maps column names to Polars dtypes such as pl.Int64; output {name!r} has {bad}"
             )
         try:
-            declared[name] = [FlowfileColumn.from_input(column, str(dtype)) for column, dtype in columns.items()]
+            declared[name] = [FlowfileColumn.from_input(column, dtype_text(dtype)) for column, dtype in columns.items()]
         except (TypeError, ValueError) as exc:
             raise NativeNodeError(f"{argument}: output {name!r} has an incomplete dtype ({exc})") from exc
     return declared
@@ -102,7 +103,7 @@ def _output_schemas(
     if not schemas:
         return None
     return {
-        output: [{"name": column, "data_type": str(dtype)} for column, dtype in columns.items()]
+        output: [{"name": column, "data_type": dtype_text(dtype)} for column, dtype in columns.items()]
         for output, columns in schemas.items()
     }
 

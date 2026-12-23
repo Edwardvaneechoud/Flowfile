@@ -1,6 +1,6 @@
 [tool.poetry]
 name = "kernel-runtime"
-version = "0.7.3"
+version = "0.8.0"
 description = "FlowFile kernel runtime - executes Python code in isolated Docker containers"
 authors = ["Edward van Eechoud <evaneechoud@gmail.com>"]
 readme = "README.md"
@@ -11,7 +11,7 @@ python = ">=3.11,<3.14"
 fastapi = "~0.142.2"
 starlette = ">=1.3.1"  # security floor; fastapi no longer caps starlette
 uvicorn = "~0.32.0"
-polars = ">=2.1.0,<2.2"  # tracks the root pin
+polars = ">=2.2.0,<2.3"  # tracks the root pin
 pyarrow = "^25.0.0"
 numpy = "1.26.4"
 httpx = "^0.28.1"

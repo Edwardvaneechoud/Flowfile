@@ -117,7 +117,7 @@ def test_with_the_data_switch_off_the_errors_text_reaches_no_model(client, faile
     assert failed.error not in prompt and failed.error not in agent["prompt"]
     assert "'EU'" not in prompt
     assert "the error's text is left out" in prompt and "the error's text is left out" in agent["prompt"]
-    assert (task["sent"]["level"], task["detail"]) == ("structure", failed.error)
+    assert (task["sent"]["level"], task["detail"]) == ("structure", failed.error.strip())
 
 
 def test_a_kept_back_column_of_a_reader_the_budget_leaves_out_reaches_no_model(client, tmp_path, monkeypatch):

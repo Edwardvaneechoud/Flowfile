@@ -72,7 +72,7 @@
         <el-option
           v-for="col in keyCandidates"
           :key="col.name"
-          :label="`${col.name} (${col.dtype})`"
+          :label="`${col.name} (${describeDataType(col.dtype)})`"
           :value="col.name"
         />
       </el-select>
@@ -195,6 +195,7 @@ import {
   type EditRow,
   type EditSession,
 } from "./tableEditing";
+import { describeDataType } from "../../utils/geometry";
 
 ModuleRegistry.registerModules([ClientSideRowModelModule]);
 

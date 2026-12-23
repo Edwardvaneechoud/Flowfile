@@ -30,7 +30,7 @@
           <el-option
             v-for="col in availableColumns"
             :key="col.name"
-            :label="`${col.name} (${col.data_type})`"
+            :label="`${col.name} (${describeDataType(col.data_type)})`"
             :value="col.name"
           />
         </el-select>
@@ -249,6 +249,7 @@ import { NodeData } from "../../../baseNode/nodeInterfaces";
 import { useNodeStore } from "../../../../../stores/node-store";
 import { useNodeSettings } from "../../../../../composables/useNodeSettings";
 import GenericNodeSettings from "../../../baseNode/genericNodeSettings.vue";
+import { describeDataType } from "../../../../../utils/geometry";
 
 const nodeStore = useNodeStore();
 const nodeWindow = ref<NodeWindowFunctions | null>(null);
