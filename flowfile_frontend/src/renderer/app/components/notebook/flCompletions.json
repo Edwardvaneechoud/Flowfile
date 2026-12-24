@@ -129,7 +129,7 @@
     {
       "name": "FlowInformation",
       "kind": "class",
-      "signature": "(*, flow_id, flow_name='', flow_settings, data={}, node_starts, node_connections=[], groups=<factory>, comments=<factory>)",
+      "signature": "(*, flow_id, flow_name='', flow_settings, data={}, node_starts, node_connections=[], groups=<factory>, comments=<factory>, merge_conflicts=None)",
       "doc_first_line": "Represents the complete state of a flow, including settings, nodes, and connections."
     },
     {
@@ -1266,7 +1266,7 @@
       "name": "remote",
       "kind": "method",
       "signature": "(context=None, *, plan_type='dot', n_retries=0, engine='auto', scaling_mode='auto')",
-      "doc_first_line": "Run a query remotely on Polars Cloud."
+      "doc_first_line": "Run a query remotely on Polars Nanook."
     },
     {
       "name": "remove",
