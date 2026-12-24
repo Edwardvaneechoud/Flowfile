@@ -343,6 +343,8 @@ class ConnectorHandlersMixin(ConverterMixinBase):
         self._add_code(f"    {self._py_str(table_name)},")
         stored = (settings.catalog_full_table_name or "").rpartition(".")[0] if self.framework == "ff" else ""
         self._emit_catalog_namespace(stored or None, settings.catalog_namespace_id)
+        if settings.source != "local" and self.framework == "ff":
+            self._add_code(f"    source={self._py_str(settings.source)},")
         if settings.delta_version is not None:
             self._add_code(f"    delta_version={settings.delta_version},")
         if settings.scd2_view is not None:

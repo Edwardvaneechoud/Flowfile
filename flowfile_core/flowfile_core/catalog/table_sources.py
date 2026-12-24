@@ -32,6 +32,14 @@ _ROW_ID = re.compile(r"-?\d+")
 
 
 @dataclass(frozen=True)
+class TextAnswer:
+    """A remote catalog's answer that is no JSON (an export's YAML), handed on with its content type."""
+
+    text: str
+    media_type: str
+
+
+@dataclass(frozen=True)
 class RunStart:
     """What a run asks the remote catalog for once when it starts.
 
@@ -91,7 +99,12 @@ class RemoteCatalog(Protocol):
         """The catalogs ``user_id`` sees there with their schemas and tables; empty when it cannot be asked."""
 
     def request(self, user_id: int | None, method: str, path: str, params: dict | None, body) -> tuple[int, object]:
-        """Send a metadata request to this catalog's same route as ``user_id``: its status and answer. Never raises."""
+        """Send a metadata request to this catalog's same route as ``user_id``: its status and answer, a
+        ``TextAnswer`` when that is no JSON. Never raises."""
+
+    def connection(self, user_id: int | None) -> str | None:
+        """Who ``user_id`` is at this catalog (its address and the account signed in), ``None`` without a connection:
+        what is kept in memory for one sign-in is never answered to another."""
 
     def of_record(self) -> bool:
         """Whether this catalog is the one people's work on this install is kept in, in place of the install's own."""
@@ -176,6 +189,13 @@ def relayed(user_id: int | None, method: str, path: str, params: dict | None, bo
     if addressed is not None and not addressed.startswith("-"):
         return 422, {"detail": MIXED_ROWS}
     return _remote.request(user_id, method, path, params, body)
+
+
+def connection(user_id: int | None) -> str | None:
+    """Who ``user_id`` is at the remote catalog (``RemoteCatalog.connection``); ``None`` without one, and for a
+    remote catalog that has no such member."""
+    told = getattr(_remote, "connection", None) if user_id is not None else None
+    return told(user_id) if told is not None else None
 
 
 def has_remote() -> bool:
@@ -409,22 +429,28 @@ def _sql_names(listed: list[NamespaceTree]) -> dict[str, CatalogTableOut]:
 
 
 LISTED_SECONDS = 10
-_listed: dict[int, tuple[float, list[NamespaceTree]]] = {}
+_listed: dict[int, tuple[float, str | None, list[NamespaceTree]]] = {}
 
 
-def _kernel_tree(user_id: int) -> list[NamespaceTree]:
-    """The remote catalogs of ``user_id`` for a kernel's lookups, kept ``LISTED_SECONDS``: one notebook cell asks
-    for them several times in a row."""
+def listed_tree(user_id: int | None) -> list[NamespaceTree]:
+    """The remote catalogs of ``user_id``, kept ``LISTED_SECONDS`` for their connection to the remote as it is now:
+    one notebook cell, and one question to the assistant, ask for them several times in a row. A tree read under
+    another sign-in is never answered, and none is kept when the remote tells no connection. What a person may do is
+    never decided from it: the remote is asked for the table, its facts and its keys each time."""
+    if user_id is None or _remote is None:
+        return []
+    who = connection(user_id)
     held = _listed.get(user_id)
-    if held is None or time.monotonic() - held[0] >= LISTED_SECONDS:
-        listed = _remote.tree(user_id) if _remote is not None else []
-        held = _listed[user_id] = (time.monotonic(), listed)
-    return held[1]
+    if held is None or held[1] != who or time.monotonic() - held[0] >= LISTED_SECONDS:
+        held = (time.monotonic(), who, _remote.tree(user_id))
+        if who is not None:
+            _listed[user_id] = held
+    return held[2]
 
 
 def kernel_namespaces(user_id: int, parent_id: int | None) -> list[NamespaceTree]:
     """The remote catalogs for a kernel (``parent_id`` ``None``), or the schemas of the one with id ``parent_id``."""
-    listed = _kernel_tree(user_id)
+    listed = listed_tree(user_id)
     if parent_id is None:
         return listed
     return [schema for root in listed if root.id == parent_id for schema in root.children]
@@ -432,7 +458,7 @@ def kernel_namespaces(user_id: int, parent_id: int | None) -> list[NamespaceTree
 
 def kernel_tables(user_id: int, namespace_id: int) -> list[CatalogTableOut]:
     """The tables of remote namespace ``namespace_id`` for a kernel, each a view: a kernel holds no credential."""
-    holders = (holder for root in _kernel_tree(user_id) for holder in (root, *root.children))
+    holders = (holder for root in listed_tree(user_id) for holder in (root, *root.children))
     return [
         table.model_copy(update={"table_type": "virtual"})
         for holder in holders
@@ -449,7 +475,7 @@ def kernel_table(user_id: int, reference: str, namespace_id: int | None = None) 
     name = plain_reference(reference)
     if namespace_id is not None and "." not in name:
         return next((table for table in kernel_tables(user_id, namespace_id) if table.name == name), None)
-    found = _sql_names(_kernel_tree(user_id)).get(name)
+    found = _sql_names(listed_tree(user_id)).get(name)
     return found.model_copy(update={"table_type": "virtual"}) if found is not None else None
 
 
@@ -459,7 +485,7 @@ def kernel_schema(user_id: int, namespace_id: int) -> str | None:
     return next(
         (
             f"{root.name}.{schema.name}"
-            for root in _kernel_tree(user_id)
+            for root in listed_tree(user_id)
             for schema in root.children
             if schema.id == namespace_id
         ),
