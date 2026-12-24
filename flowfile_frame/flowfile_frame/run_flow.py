@@ -55,6 +55,7 @@ from flowfile_frame.parameters import (
     _param_name,
     refuse_parameter_as_column,
 )
+from shared.dtype_utils import dtype_text
 from shared.storage_config import storage
 
 if TYPE_CHECKING:
@@ -387,7 +388,7 @@ def _raw_data_from_schema(
     """Zero-row ``RawData`` typed by ``schema``; dtypes are written in full, nested ones included."""
     items = list(schema.items()) if isinstance(schema, Mapping) else list(schema)
     try:
-        columns = [input_schema.MinimalFieldInfo(name=column, data_type=str(dtype)) for column, dtype in items]
+        columns = [input_schema.MinimalFieldInfo(name=column, data_type=dtype_text(dtype)) for column, dtype in items]
     except (TypeError, ValueError) as exc:
         raise NativeNodeError(f"schema must map column names to dtypes: {exc}") from exc
     return input_schema.RawData(columns=columns, data=[[] for _ in columns])

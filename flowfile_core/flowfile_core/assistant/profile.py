@@ -39,6 +39,7 @@ from flowfile_core.ai.data_rule import may_send_values
 from flowfile_core.ai.json_payload import parse_json_payload
 from flowfile_core.ai.providers.base import Message
 from flowfile_core.assistant import ask, model, sandbox, tasks
+from shared.dtype_utils import dtype_text
 
 logger = logging.getLogger(__name__)
 
@@ -261,7 +262,7 @@ def _value(value: Any) -> Any:
 def _columns(schema: pl.Schema, row: dict[str, Any], kept: set[str]) -> list[dict[str, Any]]:
     out = []
     for i, (name, dtype) in enumerate(schema.items()):
-        column: dict[str, Any] = {"name": name, "type": str(dtype), "kept_back": name in kept}
+        column: dict[str, Any] = {"name": name, "type": dtype_text(dtype), "kept_back": name in kept}
         column["profiled"] = i < MAX_COLUMNS
         if i < MAX_COLUMNS:
             top = [t for t in row.get(f"c{i}_top") or [] if t["count"] > 1]

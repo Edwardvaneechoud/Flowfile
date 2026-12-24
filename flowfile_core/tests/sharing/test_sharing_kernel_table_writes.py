@@ -416,7 +416,7 @@ def test_a_staged_file_that_is_no_regular_file_of_the_kernels_folder_is_refused(
     tmp_path, schemas, delta_table, kernel_of, staged
 ):
     _, alice_path = delta_table("alice", "alice_t")
-    alice_file = next(alice_path.glob("*.parquet"))
+    alice_file = next(alice_path.rglob("*.parquet"))
     outside = tmp_path / "outside" / "secret.parquet"
     outside.parent.mkdir()
     CHANGE.write_parquet(outside)

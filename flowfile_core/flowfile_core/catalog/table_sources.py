@@ -300,6 +300,25 @@ def row_targets(
     return [found.get(id(table)) or resolve_for_table(table.file_path, table.namespace_id) for table in tables]
 
 
+def _refresh_row(catalog: RemoteCatalog, table_id: int, user_id: int | None, facts: Mapping) -> None:
+    status, answer = catalog.request(user_id, "POST", f"/catalog/tables/{table_id}/refresh", None, facts)
+    if status >= 400:
+        detail = answer.get("detail") if isinstance(answer, Mapping) else None
+        raise ValueError(f"The table's storage was changed, but its catalog did not take the new facts: {detail}")
+
+
+def record_write(catalog: RemoteCatalog, table_id: int, user_id: int | None, report: Mapping) -> None:
+    """Give ``catalog`` the facts of its table ``table_id`` (a remote row's id, negative) after a write, from the
+    write's own ``report``. They are the table's whole after it; one the report lacks goes as null, never as the row
+    had it.
+
+    A refusal is a ``ValueError``: the write is already done on storage.
+    """
+    facts = {"schema_columns": report.get("schema")}
+    facts.update({name: report.get(name) for name in ("row_count", "column_count", "size_bytes")})
+    _refresh_row(catalog, table_id, user_id, facts)
+
+
 def write_row(table: CatalogTable | CatalogTableOut, user_id: int | None, **facts) -> bool:
     """Write what an operation on ``table``'s storage found back to its remote row; ``False`` for a local row.
 
@@ -314,10 +333,7 @@ def write_row(table: CatalogTable | CatalogTableOut, user_id: int | None, **fact
         "size_bytes": table.size_bytes,
         **{name: value for name, value in facts.items() if value is not None},
     }
-    status, answer = remote(table.source).request(user_id, "POST", f"/catalog/tables/{table.id}/refresh", None, body)
-    if status >= 400:
-        detail = answer.get("detail") if isinstance(answer, Mapping) else None
-        raise ValueError(f"The table's storage was changed, but its catalog did not take the new facts: {detail}")
+    _refresh_row(remote(table.source), table.id, user_id, body)
     return True
 
 

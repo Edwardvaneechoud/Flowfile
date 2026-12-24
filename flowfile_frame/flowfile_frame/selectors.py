@@ -4,6 +4,7 @@ import polars as pl
 # if TYPE_CHECKING:
 #     Import Expr only for type hints
 from flowfile_frame.expr import Expr
+from shared.dtype_utils import dtype_text
 
 # --- Selector Base Classes (Compound, Complement) ---
 
@@ -204,7 +205,7 @@ class DtypeSelector(Selector):
     def _get_repr_str(self) -> str:
         dtype_strs = []
         for dt in self.dtypes:
-            dt_repr = repr(dt)
+            dt_repr = dtype_text(dt) if isinstance(dt, pl.BaseExtension) else repr(dt)
             if dt_repr.startswith("DataType"):
                 dt_repr = str(dt).capitalize()
             dtype_strs.append(f"pl.{dt_repr}")
