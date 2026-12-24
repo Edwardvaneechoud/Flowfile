@@ -13,7 +13,8 @@ is one in memory (``SQLStore("sqlite://")``) loaded with ``reset_projection`` fr
 ``GET …/semantic-model/facts`` of the catalog (of the schema, when the catalog's is not open to the person), and kept
 ``LEDGER_SECONDS`` per person, their connection to the remote (``table_sources.connection``) and the namespace it was
 loaded from, so a sign-in as another account or to another remote catalog never reads it; its SQL is core's catalog
-SQL path, which reads a remote table through its storage target with vended keys. The remote answered only what the
+SQL path over the remote's tables alone (``RemoteModelService._sql``), each read through its storage target with vended
+keys, so a table of this install with the same name is never read in its place. The remote answered only what the
 person may read, so nothing is narrowed again here, and core's compile code runs on it unchanged.
 
 The ledger in memory holds facts and no events: a compiled metric names no approver and no version.
@@ -180,6 +181,22 @@ def withheld(user_id: int | None, table_ids: Iterable[int]) -> Withheld:
     )
 
 
+def withheld_columns(user_id: int | None, qualified_name: str | None) -> frozenset[str] | None:
+    """The columns kept from AI of the remote table ``qualified_name`` (``catalog.schema.table``) as ``user_id`` reads
+    them; ``None`` when the whole table is, which holds too for one the remote does not list or answer for them."""
+    try:
+        tree = table_sources.listed_tree(user_id)
+    except Exception:  # noqa: BLE001
+        logger.warning("the remote catalog's tree could not be read; keeping %s from AI", qualified_name, exc_info=True)
+        return None
+    listed = ((f"{r.name}.{s_.name}.{t.name}", t.id) for r in tree for s_ in r.children for t in s_.tables)
+    table_id = next((i for name, i in listed if name == qualified_name), None)
+    if table_id is None:
+        return None
+    found = withheld(user_id, [table_id])
+    return None if found.whole_table(table_id) else frozenset(found.columns.get(table_id, ()))
+
+
 def descriptions(user_id: int | None, table_ids: Iterable[int]) -> dict[int, str]:
     """The accepted description of each of the remote catalog's ``table_ids`` (negative ids) that has one, read from
     the person's ledger in memory of its schema; none for a table whose facts cannot be read."""
@@ -313,6 +330,17 @@ class RemoteModelService(SemanticModelService):
             self._tree = table_sources.listed_tree(self.user_id)
         holders = (holder for root in self._tree for holder in (root, *root.children))
         return {t.id for holder in holders for t in holder.tables if t.id in wanted and t.table_type == "virtual"}
+
+    def _sql(self, sql: str, max_rows: int = 1) -> Any:
+        """The remote's tables alone: a table of this install would win a name both catalogs use."""
+        return self._catalog_service().execute_remote_sql_query(sql, max_rows=max_rows, user_id=self.user_id)
+
+    def _join_owner(self, f: TableInfo, t: TableInfo, scope: Scope) -> str:
+        """As core's, the schema named by the remote tree: its id is no row of this install."""
+        from_schema, to_schema = scope.schema_of[f.uid], scope.schema_of[t.uid]
+        if from_schema != to_schema:
+            return scope.catalog_path
+        return f"{scope.catalog_path}.{self._node(from_schema)[1].name}"
 
     def people(self, actors: Iterable[str | None]) -> dict[str, str]:
         """No names: an actor's id is a person of the remote catalog, never one of this install's users."""

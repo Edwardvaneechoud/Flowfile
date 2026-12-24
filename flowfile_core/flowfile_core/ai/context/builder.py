@@ -267,7 +267,7 @@ def render_prompt_context(
     from flowfile_core.ai import data_rule
 
     if kept_columns is None:
-        kept_columns = data_rule.flow_kept_columns(graph)
+        kept_columns = data_rule.flow_kept_columns(graph, user_id)
     if not send_values or kept_columns:
         samples_mode = "off"
     pinned_list = _coerce_to_list(pinned_node_ids)
@@ -1352,7 +1352,7 @@ def _apply_data_rule(
 ) -> SubgraphSnapshot:
     """The snapshot as :mod:`flowfile_core.ai.data_rule` lets it go: settings without data when values may not be
     sent or a column is kept back (a filter value on it is one of its values), and the kept-back columns out of every
-    node's schema and settings."""
+    node's schema and settings. No settings go while a kept table's columns are not known."""
     if send_values and not kept_columns:
         return snapshot
     from flowfile_core.ai import data_rule
@@ -1361,7 +1361,9 @@ def _apply_data_rule(
     nodes: list[NodeSnapshot] = []
     for node_snapshot in snapshot.nodes:
         settings = node_snapshot.settings
-        if not send_values or kept_columns:
+        if data_rule.columns_not_known(kept_columns):
+            settings = {}
+        elif not send_values or kept_columns:
             node = graph.get_node(node_snapshot.node_id)
             settings = data_rule.settings_without_values(node.setting_input) if node is not None else {}
         update: dict[str, Any] = {"settings": data_rule.without_names(settings, kept_columns)}

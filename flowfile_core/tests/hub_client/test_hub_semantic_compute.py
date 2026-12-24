@@ -561,6 +561,51 @@ def test_suggest_on_a_hub_schema_sends_its_proposals_to_the_hub_stated_by_rules(
     _nothing_stored_here(hub)
 
 
+def _joinable(hub: SemanticHub) -> tuple[int, int]:
+    """``customers`` and ``purchases`` in the hub's ``sales``, joinable on ``customer_id``; their ids on the hub."""
+    rows = {
+        "customers": {"customer_id": [1, 2, 3], "city": ["Utrecht", "Paris", "Paris"]},
+        "purchases": {"customer_id": [1, 1, 2, 3, 3], "total": [10, 20, 30, 40, 40]},
+    }
+    ids = []
+    for name, data in rows.items():
+        frame, uri = pl.DataFrame(data), f"s3://{_BUCKET}/{hub.root['name']}/{name}"
+        frame.write_delta(uri, storage_options=e2e.MINIO_OPTIONS)
+        columns = [{"name": c, "dtype": str(t)} for c, t in frame.schema.items()]
+        table = hub.seed_table(hub.sales, name, file_path=uri, is_remote_storage=True, schema_columns=columns)
+        ids.append(table["id"])
+    return ids[0], ids[1]
+
+
+def _sent_joins(hub: SemanticHub) -> list[tuple]:
+    sent = [p for body in hub.proposed for p in body["proposals"] if p["kind"] == "join"]
+    return [(p["from_table_id"], p["to_table_id"], p["from_columns"], p["to_columns"]) for p in sent]
+
+
+@pytest.mark.parametrize("asked_on", ["sales", "root"])
+def test_suggest_sends_the_join_of_two_tables_of_a_hub_schema(api, hub, asked_on):
+    customers, purchases = _joinable(hub)
+    namespace_id = -getattr(hub, asked_on)["id"]
+
+    answered = api.post(f"/catalog/namespaces/{namespace_id}/semantic-model/suggest")
+
+    assert answered.status_code == 200, answered.text
+    assert answered.json()["added"]["joins"] == 1
+    assert _sent_joins(hub) == [(purchases, customers, ["customer_id"], ["customer_id"])]
+
+
+def test_draft_keeps_the_ais_words_where_two_tables_of_a_hub_schema_join(api, hub, ai_on, monkeypatch):
+    customers, purchases = _joinable(hub)
+    provider = RecordingProvider(_draft_answer)
+    monkeypatch.setattr(semantic_routes, "resolve_semantic_provider", lambda *_a, **_k: provider)
+
+    answered = api.post("/ai/semantic/draft", json={"namespace_id": -hub.sales["id"]})
+
+    assert answered.status_code == 200, answered.text
+    assert _sent_joins(hub) == [(purchases, customers, ["customer_id"], ["customer_id"])]
+    assert any((body["stated_by"] or "").startswith("ai:") for body in hub.proposed)
+
+
 @pytest.mark.parametrize(("readable", "status"), [(False, 404), (True, 403)])
 def test_suggest_where_one_may_not_write_tells_no_more_than_reading_the_model_does(api, hub, readable, status):
     hub.sales["can_write"] = False
