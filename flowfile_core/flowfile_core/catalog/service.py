@@ -1756,6 +1756,12 @@ class CatalogService:
         accessible = self.access.accessible_ids("catalog_table") if self._restricted else None
         return self._sql.execute_sql_query(query, max_rows, user_id, accessible_table_ids=accessible)
 
+    def execute_remote_sql_query(
+        self, query: str, max_rows: int = DEFAULT_SQL_MAX_ROWS, user_id: int | None = None
+    ) -> SqlQueryResult:
+        """Execute a SQL query against the remote catalog's tables alone, whatever names this catalog's tables have."""
+        return self._sql.execute_sql_query(query, max_rows, user_id, accessible_table_ids=set())
+
     def save_sql_query_as_flow(
         self,
         query: str,
@@ -1774,12 +1780,18 @@ class CatalogService:
         )
 
     def sql_query_flow_data(
-        self, query: str, name: str, namespace_id: int | None = None, used_tables: list[str] | None = None
+        self,
+        query: str,
+        name: str,
+        namespace_id: int | None = None,
+        used_tables: list[str] | None = None,
+        readers: list[dict] | None = None,
     ) -> dict:
-        """The flow :meth:`save_sql_query_as_flow` saves, built and not saved, so no namespace need be writable."""
+        """The flow :meth:`save_sql_query_as_flow` saves, built and not saved, so no namespace need be writable.
+        ``readers``: the reader nodes' settings, in place of ``used_tables``, for tables this catalog does not keep."""
         accessible = self.access.accessible_ids("catalog_table") if self._restricted else None
         return self._sql.sql_query_flow_data(
-            query, name, namespace_id, used_tables=used_tables, accessible_table_ids=accessible
+            query, name, namespace_id, used_tables=used_tables, accessible_table_ids=accessible, readers=readers
         )
 
     # Visualizations

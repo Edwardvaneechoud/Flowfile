@@ -157,7 +157,7 @@
                   <span v-if="coverageByField[col.name]" class="field-opt-cover">
                     {{ coverageByField[col.name] }}
                   </span>
-                  <span class="field-opt-dtype">{{ col.dtype }}</span>
+                  <span class="field-opt-dtype">{{ describeDataType(col.dtype) }}</span>
                 </span>
               </span>
             </el-option>
@@ -310,6 +310,7 @@ import {
 import { useCatalogStore } from "../../stores/catalog-store";
 import { useDashboardsStore } from "../../stores/dashboards-store";
 import { tablesOfDashboardCatalog } from "./dashboardCatalog";
+import { describeDataType } from "../../utils/geometry";
 
 const props = defineProps<{
   /** Every filter of the dashboard; the dialog edits any of them. */

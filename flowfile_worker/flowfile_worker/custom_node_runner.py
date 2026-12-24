@@ -25,6 +25,8 @@ from flowfile_worker import utils as _plan_decryptor  # noqa: F401 (registers th
 from flowfile_worker.flow_logger import FlowfileLogHandler, get_worker_logger
 from flowfile_worker.secrets import decrypt_secret
 from flowfile_worker.task_errors import describe_exception, record_task_failure, record_task_failure_text
+from shared.dtype_utils import dtype_text
+from shared.geometry import read_plan
 
 PREVIEW_ROW_LIMIT_DEFAULT = 100
 
@@ -133,7 +135,7 @@ def _json_default(obj):
 def _preview_payload(df: pl.DataFrame, row_limit: int) -> dict:
     limited = df.head(row_limit)
     return {
-        "columns": [{"name": c, "data_type": str(t)} for c, t in zip(df.columns, df.dtypes, strict=False)],
+        "columns": [{"name": c, "data_type": dtype_text(t)} for c, t in zip(df.columns, df.dtypes, strict=False)],
         "rows": limited.rows(),
         "truncated": df.height > row_limit,
     }
@@ -194,7 +196,7 @@ def execute_custom_node_task(
             node.settings_schema.populate_values(settings_values)
         node.set_execution_context(user_id if user_id is not None else -1, resolver=WorkerSecretResolver(secrets))
 
-        lazy_inputs = [pl.LazyFrame.deserialize(io.BytesIO(raw)) for raw in inputs]
+        lazy_inputs = [read_plan(raw) for raw in inputs]
         flowfile_logger.info(f"Executing custom node '{node.node_name}' with {len(lazy_inputs)} input(s)")
 
         payload: dict = {}

@@ -242,6 +242,8 @@ async def relay_remote(request: Request, user_id: int, prefix: str) -> None:
     )
     if answered is not None:
         status, answer = answered
+        if isinstance(answer, table_sources.TextAnswer):
+            raise _RemoteAnswer(Response(answer.text, status, media_type=answer.media_type))
         raise _RemoteAnswer(Response(status_code=status) if answer is None else JSONResponse(answer, status))
 
 

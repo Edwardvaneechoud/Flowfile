@@ -170,7 +170,8 @@ def add_expr_methods(cls: type[ExprT]) -> type[ExprT]:
     """
     existing_methods = set(dir(cls))
 
-    skip_methods = {
+    # `geo` is a namespace GeoPolars registers when it is imported, not a method to wrap.
+    skip_methods = {"geo"} | {
         name for name in dir(pl.Expr) if name.startswith("_") or isinstance(getattr(pl.Expr, name, None), property)
     }
 

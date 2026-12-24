@@ -1888,6 +1888,25 @@ dev = ["flake8", "isort", "pytest", "pytest-asyncio", "pytest-cov", "pytest-subt
 gcsfuse = ["fusepy"]
 
 [[package]]
+name = "geopolars"
+version = "0.1.0"
+description = "Geospatial data types and operations for Polars"
+optional = false
+python-versions = ">=3.11"
+groups = ["main", "dev"]
+files = [
+    {file = "geopolars-0.1.0-cp311-abi3-macosx_10_12_x86_64.whl", hash = "sha256:442182a8c1ec6ffbe2f35ca5bfc523edf64fadb425f9aa551706263ed6b50879"},
+    {file = "geopolars-0.1.0-cp311-abi3-macosx_11_0_arm64.whl", hash = "sha256:7949ae6eb5b716842c536b9c3a4c36887d9603cfb791c1af6b8f2d20c371db94"},
+    {file = "geopolars-0.1.0-cp311-abi3-manylinux_2_28_aarch64.whl", hash = "sha256:f9d81794b9ce901160176141136717092ada30226d07f6c305b22a865fa3f31d"},
+    {file = "geopolars-0.1.0-cp311-abi3-manylinux_2_28_x86_64.whl", hash = "sha256:10ec7cf5825d8a9f676f5d857f51961b636069298a99a04cd31729e468dd7f41"},
+    {file = "geopolars-0.1.0-cp311-abi3-win_amd64.whl", hash = "sha256:a317436206d94cb8e8f0a208cc84ca34e3b025cc90640221aa239b06682edab3"},
+]
+markers = {main = "extra == \"geo\""}
+
+[package.dependencies]
+polars = ">=2.0.0rc2"
+
+[[package]]
 name = "ghp-import"
 version = "2.1.0"
 description = "Copy your docs directly to the gh-pages branch."
@@ -4057,18 +4076,18 @@ testing = ["coverage", "pytest", "pytest-benchmark"]
 
 [[package]]
 name = "polars"
-version = "2.1.0"
+version = "2.2.0"
 description = "Blazingly fast DataFrame library"
 optional = false
 python-versions = ">=3.11"
-groups = ["main"]
+groups = ["main", "dev"]
 files = [
-    {file = "polars-2.1.0-py3-none-any.whl", hash = "sha256:63c50ce3533f5a03d17c3a2a24f1d0e0c7eda98fbde4268a3cba900d34060e67"},
-    {file = "polars-2.1.0.tar.gz", hash = "sha256:9eee488d6e10773c028753dfc8dac647fd60a708108dcb818a733e85d33df253"},
+    {file = "polars-2.2.0-py3-none-any.whl", hash = "sha256:892770de126ceb0233e7dee9084c69bd49dd3c8939f90c4a53eb7b5dc735d60f"},
+    {file = "polars-2.2.0.tar.gz", hash = "sha256:fce26202b9b6c3b6f4139dccef29ed46303d9461d30d9dab9965cc552e44c8b1"},
 ]
 
 [package.dependencies]
-polars-runtime-32 = "2.1.0"
+polars-runtime-32 = "2.2.0"
 pyarrow = {version = ">=7.0.0", optional = true, markers = "extra == \"pyarrow\""}
 
 [package.extras]
@@ -4078,23 +4097,23 @@ async = ["gevent"]
 calamine = ["fastexcel (>=0.9)"]
 cloudpickle = ["cloudpickle"]
 connectorx = ["connectorx (>=0.3.2)"]
-database = ["polars[adbc,connectorx,sqlalchemy]"]
-deltalake = ["deltalake (>=1.0.0,!=1.5.*)"]
+database = ["connectorx (>=0.4.6)", "polars-database (>=0.1.2,<1.0.0)", "polars[adbc,connectorx,sqlalchemy]", "sqlalchemy (>=2.0)"]
+deltalake = ["deltalake (>=1.2.0,!=1.5.*)"]
 excel = ["polars[calamine,openpyxl,xlsx2csv,xlsxwriter]"]
 fsspec = ["fsspec"]
 gpu = ["cudf-polars-cu12"]
 graph = ["matplotlib"]
-iceberg = ["polars-iceberg (>=0.1.0,<1.0.0)", "pyiceberg (>=0.12.0)"]
+iceberg = ["polars-iceberg (>=0.1.1,<1.0.0)", "pyiceberg (>=0.12.0)"]
 numpy = ["numpy (>=1.16.0)"]
 openpyxl = ["openpyxl (>=3.0.0)"]
 pandas = ["pandas", "polars[pyarrow]"]
 plot = ["altair (>=5.4.0)"]
 polars-cloud = ["polars_cloud (>=0.13.0)"]
-polars-nanook = ["polars_nanook"]
+polars-nanook = ["polars_nanook (>=0.13.0)"]
 pyarrow = ["pyarrow (>=7.0.0)"]
 pydantic = ["pydantic"]
-rt64 = ["polars-runtime-64 (==2.1.0)"]
-rtcompat = ["polars-runtime-compat (==2.1.0)"]
+rt64 = ["polars-runtime-64 (==2.2.0)"]
+rtcompat = ["polars-runtime-compat (==2.2.0)"]
 sqlalchemy = ["polars[pandas]", "sqlalchemy"]
 style = ["great-tables (>=0.8.0)"]
 timezone = ["tzdata ; platform_system == \"Windows\""]
@@ -4213,40 +4232,40 @@ viz = ["fastapi (>=0.110.0)", "polars-gw-viz (>=0.1.2)", "pydantic (>=2.0.0)", "
 
 [[package]]
 name = "polars-runtime-32"
-version = "2.1.0"
+version = "2.2.0"
 description = "Blazingly fast DataFrame library"
 optional = false
 python-versions = ">=3.11"
-groups = ["main"]
+groups = ["main", "dev"]
 files = [
-    {file = "polars_runtime_32-2.1.0-cp311-abi3-macosx_10_12_x86_64.whl", hash = "sha256:de243b6e5a0b9f3abeaefe542136fcdc6dd8df5be3c988a40838d075314e246c"},
-    {file = "polars_runtime_32-2.1.0-cp311-abi3-macosx_11_0_arm64.whl", hash = "sha256:317314d65949f1d58c4939adf83aa0d2cfaf8da50fd4a725a2de27bde2c10018"},
-    {file = "polars_runtime_32-2.1.0-cp311-abi3-manylinux_2_17_aarch64.manylinux2014_aarch64.whl", hash = "sha256:777228cc8bf9cda36dee85ba74d13a25974ad4caffc5da93e10b1da9d810ce2d"},
-    {file = "polars_runtime_32-2.1.0-cp311-abi3-manylinux_2_17_x86_64.manylinux2014_x86_64.whl", hash = "sha256:0b838056cf365d7497971d9d9825c547766923338771c48c545b86ead2ebc572"},
-    {file = "polars_runtime_32-2.1.0-cp311-abi3-musllinux_1_2_aarch64.whl", hash = "sha256:04cfc3db1571b74ea4145944de7feceed4bfc9b26e5b2c265e27ad3b2d3866a9"},
-    {file = "polars_runtime_32-2.1.0-cp311-abi3-musllinux_1_2_x86_64.whl", hash = "sha256:af58b5f6e5cc44b578f2a93d752f87c135c3a53205b4360301bc3a9b89dfbfd1"},
-    {file = "polars_runtime_32-2.1.0-cp311-abi3-win_amd64.whl", hash = "sha256:f2fe32f48af2395cd6ec52a433a03970a69aab1dbb66a613729fd549ce92c904"},
-    {file = "polars_runtime_32-2.1.0-cp311-abi3-win_arm64.whl", hash = "sha256:0af30dd53a7725f703d0d21dd421a39e0165378bfaa41431008f286608376d71"},
-    {file = "polars_runtime_32-2.1.0.tar.gz", hash = "sha256:c575f5f3cdb8a5f9be65477b9b4202b062593687fe62a0082add87fbd4571067"},
+    {file = "polars_runtime_32-2.2.0-cp311-abi3-macosx_10_12_x86_64.whl", hash = "sha256:f5ab0b343284506a11b01b77b70324772f65547e48043f272bb93aba83911559"},
+    {file = "polars_runtime_32-2.2.0-cp311-abi3-macosx_11_0_arm64.whl", hash = "sha256:d4a718a61f58fe852c7770c7a706966d1830518dcb57aac9527eb7fa33924684"},
+    {file = "polars_runtime_32-2.2.0-cp311-abi3-manylinux_2_17_aarch64.manylinux2014_aarch64.whl", hash = "sha256:ea23b6151a3b87e575f5ede4cddbc2068d5a08ad371fbe3025ea9445389c8d74"},
+    {file = "polars_runtime_32-2.2.0-cp311-abi3-manylinux_2_17_x86_64.manylinux2014_x86_64.whl", hash = "sha256:4e5aea725db862ebbaf7f54511d0b2a89b40c8e8fcf6b4ba8cd61331579c9ba9"},
+    {file = "polars_runtime_32-2.2.0-cp311-abi3-musllinux_1_2_aarch64.whl", hash = "sha256:28755e0890786cfa762141a8a927ac332bd236f599950012b414a7e1c35692b9"},
+    {file = "polars_runtime_32-2.2.0-cp311-abi3-musllinux_1_2_x86_64.whl", hash = "sha256:42252974155821799b161cb9e5166f1764375343cff3d5fbe2212643d0debb8a"},
+    {file = "polars_runtime_32-2.2.0-cp311-abi3-win_amd64.whl", hash = "sha256:3f2d5e0a7d9e03aef11d382b36dc94246ab481b183ec3607a5d92c587f58dacf"},
+    {file = "polars_runtime_32-2.2.0-cp311-abi3-win_arm64.whl", hash = "sha256:4f8ec9b7d419ffbba06226aa127444a8a2e9c9c9aeb6a5fb6d1a00c4f19744fe"},
+    {file = "polars_runtime_32-2.2.0.tar.gz", hash = "sha256:cdc981fc9b4b046b5abf1fd79b5f09e41ecdcdf3017d394fedcc77c7567e2e41"},
 ]
 
 [[package]]
 name = "polars-runtime-64"
-version = "2.1.0"
+version = "2.2.0"
 description = "Blazingly fast DataFrame library"
 optional = false
 python-versions = ">=3.11"
 groups = ["runtime64"]
 files = [
-    {file = "polars_runtime_64-2.1.0-cp311-abi3-macosx_10_12_x86_64.whl", hash = "sha256:d8b3646b1e0836231d7faab96b53a721b5f181582c3b2a2a601fbadd4be4d7e3"},
-    {file = "polars_runtime_64-2.1.0-cp311-abi3-macosx_11_0_arm64.whl", hash = "sha256:e642491900b0db953d323812641462e201be47234a42393c806325875ea0fff8"},
-    {file = "polars_runtime_64-2.1.0-cp311-abi3-manylinux_2_17_aarch64.manylinux2014_aarch64.whl", hash = "sha256:288d0764e94a392300821467ec5072f9e1d8be9f4ad640283f8a2af55a8d3e62"},
-    {file = "polars_runtime_64-2.1.0-cp311-abi3-manylinux_2_17_x86_64.manylinux2014_x86_64.whl", hash = "sha256:c5cb4825e35cd64cff0ca330dd399308453c0d98ee4ea6278191d040c9a91090"},
-    {file = "polars_runtime_64-2.1.0-cp311-abi3-musllinux_1_2_aarch64.whl", hash = "sha256:be557679b3765056a776096f5ab96020850379c599fe666e934222cfed18ac68"},
-    {file = "polars_runtime_64-2.1.0-cp311-abi3-musllinux_1_2_x86_64.whl", hash = "sha256:4efcfbfed26d830a661721cadba978d3e7abe39f8097031de277a756bd406588"},
-    {file = "polars_runtime_64-2.1.0-cp311-abi3-win_amd64.whl", hash = "sha256:cb0866111725484aadc38a625e4361c2c15052be9bafc0fc049bfa86faf2fb04"},
-    {file = "polars_runtime_64-2.1.0-cp311-abi3-win_arm64.whl", hash = "sha256:d0c9a36f34622ba8283ef8fe424a15141de640babf7e4cb32a8fb40b98193cfd"},
-    {file = "polars_runtime_64-2.1.0.tar.gz", hash = "sha256:06b5cd513fd2c3943fa06271598c3df68c06e6b6dc7dbc52b75d724c8c70db63"},
+    {file = "polars_runtime_64-2.2.0-cp311-abi3-macosx_10_12_x86_64.whl", hash = "sha256:524786f2ef70a4739152c5b5431e48006cebb6614bb9d969e7e119e81c482404"},
+    {file = "polars_runtime_64-2.2.0-cp311-abi3-macosx_11_0_arm64.whl", hash = "sha256:cd3d2c87db7abc69f5cd68e0dc75ad7edfd1f7877cb19dc2211a203e05f305a2"},
+    {file = "polars_runtime_64-2.2.0-cp311-abi3-manylinux_2_17_aarch64.manylinux2014_aarch64.whl", hash = "sha256:1ed2c9d17bf16aa44c0bbec68ac3b1a4b311c2a705c34cd2860d65e5afe39150"},
+    {file = "polars_runtime_64-2.2.0-cp311-abi3-manylinux_2_17_x86_64.manylinux2014_x86_64.whl", hash = "sha256:f23d1ffc4158b75b68ef43685220523d6dc765de4f637cb45835c9d3e967f26e"},
+    {file = "polars_runtime_64-2.2.0-cp311-abi3-musllinux_1_2_aarch64.whl", hash = "sha256:eb0eccfa9a5e16dde8e060e790d640eea932855d59b3016f61ab4772b9664089"},
+    {file = "polars_runtime_64-2.2.0-cp311-abi3-musllinux_1_2_x86_64.whl", hash = "sha256:c4afa9e9605a109a19f1febab36937a16f6d054441554294d2e4e49fc649a7c4"},
+    {file = "polars_runtime_64-2.2.0-cp311-abi3-win_amd64.whl", hash = "sha256:f1fe53fb461ae7b69f3a61ac13785a76d6f142a465e09b82fd41cc4d5e1df4f3"},
+    {file = "polars_runtime_64-2.2.0-cp311-abi3-win_arm64.whl", hash = "sha256:cab8d870a27e59b8e8efe6c71d38b16a22e04da502eae13a86b96ab4b4739b72"},
+    {file = "polars_runtime_64-2.2.0.tar.gz", hash = "sha256:0022b30448850892dffe1814b49ee1469c3e57fb4770d77f8b9fd8bfbd4d5e4e"},
 ]
 
 [[package]]
@@ -7152,10 +7171,11 @@ cffi = ["cffi (>=1.17,<2.0) ; platform_python_implementation != \"PyPy\" and pyt
 
 [extras]
 alteryx = []
+geo = ["geopolars"]
 snowflake = ["snowflake-connector-python"]
 yxdb = []
 
 [metadata]
 lock-version = "2.1"
 python-versions = ">=3.11,<3.15"
-content-hash = "9f3d45633b2d9919375630fd20e39a2c883eafe5ca25e8b7d00e9e7461fca4d2"
+content-hash = "0cf1ca373182e4fc1220156b4673e723dd1b2ae5865d76656b5c0e0fee2d34c0"

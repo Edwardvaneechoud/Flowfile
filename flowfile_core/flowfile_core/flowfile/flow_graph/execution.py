@@ -4,7 +4,7 @@ import contextvars
 import datetime
 import threading
 import uuid
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import ExitStack
 from contextvars import ContextVar
@@ -1663,6 +1663,7 @@ class ExecutionMixin(GraphMixinBase):
         kernel_hold: KernelHold | None = None,
         commit_sources: bool = True,
         claimed: bool = False,
+        before_end: Callable[[], None] | None = None,
     ) -> RunInformation | None:
         """Executes the entire data flow graph from start to finish.
 
@@ -1702,6 +1703,10 @@ class ExecutionMixin(GraphMixinBase):
             claimed: The caller already holds the run slot (``try_claim_run``), as the run routes do
                 before they answer, so a client sees ``is_running`` once its request returns. The slot
                 is released here either way.
+            before_end: Called before the run ends, one refused before a node started too, while the run
+                still holds what a remote catalog granted it: a caller that reads a node's result reads it
+                here, since a remote reader's plan and every plan built on it are released when the run
+                ends (``_end_remote_run``).
 
         Returns:
             A RunInformation object summarizing the execution results.
@@ -1792,6 +1797,8 @@ class ExecutionMixin(GraphMixinBase):
                         )
                     self.flow_logger.info("Flow completed!")
 
+                if before_end is not None:
+                    before_end()
                 self.latest_run_info.end_time = datetime.datetime.now()
                 self.end_datetime = datetime.datetime.now()
                 self._end_remote_run(exchange_run)
