@@ -91,7 +91,7 @@ async def suggest_next_node_route(
     flow = _resolve_flow(body.flow_id, current_user.id)
     provider = resolve(db, current_user.id, provider=body.provider, model=body.model, surface=SURFACE)
     usage = record.Usage()
-    kept = await asyncio.to_thread(kept_columns, db, flow)
+    kept = await asyncio.to_thread(kept_columns, db, flow, current_user.id)
     response = await suggest_next_node(
         flow,
         body.upstream_node_id,

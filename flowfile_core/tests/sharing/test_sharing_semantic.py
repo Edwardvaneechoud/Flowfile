@@ -15,6 +15,7 @@ import pytest
 from flowfile_core.ai import semantic_routes
 from flowfile_core.catalog.access import AccessResolver
 from flowfile_core.catalog.semantic import host
+from flowfile_core.catalog.semantic.service import SemanticModelService
 from flowfile_core.catalog.service import CatalogService
 from flowfile_core.database import models as db_models
 from flowfile_core.database.connection import get_db_context
@@ -95,21 +96,71 @@ def test_proposals_queue_until_someone_who_manages_the_schema_accepts(users, cli
     assert [f["status"] for f in accepted.json()["changed"]] == ["accepted"]
 
 
+def _no_engine(self, sql):
+    from glosslayer.dialect import EngineUnavailable
+
+    raise EngineUnavailable("no compute in this test")
+
+
+def test_review_history_and_a_metric_name_people_by_their_names(users, client_for, world, monkeypatch):
+    """Who stated, decided and approved a fact is shown by name beside the ``human:<id>`` actor."""
+    monkeypatch.setattr(SemanticModelService, "_rows", _no_engine)
+    _set(db_models.CatalogNamespace, world.sales_id, is_public=True)
+    _set(db_models.CatalogTable, world.orders_id, owner_id=users["bob"].id)
+    _set(db_models.User, users["bob"].id, full_name="Bob Builder")
+    bob, alice = client_for("bob"), client_for("alice")
+    [fact] = _propose(bob, world, "region", "Where the order ships to.").json()
+    metric = {"kind": "metric", "table_id": world.orders_id, "name": "order_count", "expression": "COUNT(*)"}
+    proposed = alice.post(f"{_base(world.sales_id)}/proposals", json={"proposals": [metric]})
+    assert proposed.status_code == 200, proposed.text
+    try:
+        [item] = [i for i in alice.get(f"{_base(world.sales_id)}/review").json() if i["id"] == fact["id"]]
+        assert (item["source"], item["source_name"]) == (f"human:{users['bob'].id}", "Bob Builder")
+
+        assert _decide(alice, world.sales_id, "accept", fact["id"]).status_code == 200
+        history = alice.get(f"{_base(world.sales_id)}/history", params={"subject": world.field("orders", "region")})
+        people = [(e["actor"], e["actor_name"]) for e in history.json() if e["actor"].startswith("human:")]
+        assert [e["actor_name"] for e in history.json() if e["actor"].startswith("catalog:")] == [None] * (
+            len(history.json()) - len(people)
+        )
+        assert people == [
+            (f"human:{users['bob'].id}", "Bob Builder"),
+            (f"human:{users['alice'].id}", users["alice"].username),
+        ]
+
+        queue = alice.get(f"{_base(world.sales_id)}/review").json()
+        group = next(i["group"] for i in queue if i["subject_kind"] == "metric")
+        decided = alice.post(f"{_base(world.sales_id)}/review", json={"action": "accept", "group": group})
+        assert decided.status_code == 200, decided.text
+        [table] = [t for t in alice.get(_base(world.sales_id)).json()["tables"] if t["name"] == "orders"]
+        [counted] = [m for m in table["metrics"] if m["name"] == "order_count"]
+        alice_id, alice_name = users["alice"].id, users["alice"].username
+        assert (counted["approved_by"], counted["approved_by_name"]) == (f"human:{alice_id}", alice_name)
+    finally:
+        _set(db_models.User, users["bob"].id, full_name=users["bob"].username)
+
+
 def test_a_use_grant_reads_the_model_but_may_neither_propose_nor_decide(users, client_for, world, team, grant_factory):
     grant_factory("catalog_namespace", world.sales_id, team, permission="use", granted_by=users["alice"].id)
     alice, bob = client_for("alice"), client_for("bob")
     [fact] = _propose(alice, world, "region", "Where the order ships to.").json()
+    assert alice.put(_base(world.sales_id), json={"description": "Orders of the shop."}).status_code == 200
 
     model = bob.get(_base(world.sales_id))
     assert model.status_code == 200, model.text
-    assert model.json()["can_manage"] is False
+    assert model.json()["description"] == "Orders of the shop."
+    assert model.json()["facts"]["description"]["status"] == "proposed", "what waits is answered with its mark"
+    assert (model.json()["can_manage"], model.json()["can_write"]) == (False, False)
     assert fact["id"] in [f["id"] for f in _field(model.json(), "orders", "region")["pending"]]
     assert bob.get(f"{_base(world.sales_id)}/review").status_code == 200
 
     assert _propose(bob, world, "region", "Something else.").status_code == 403
+    counted_nowhere = bob.post(f"{_base(world.sales_id)}/data-rules/results", json={"tables": []})
+    assert counted_nowhere.status_code == 403, counted_nowhere.text
     for action in ("accept", "reject"):
         response = _decide(bob, world.sales_id, action, fact["id"])
         assert response.status_code == 403, (action, response.text)
+        assert response.json()["detail"] == "Only people who may manage this schema can accept or reject its facts."
     assert _field(alice.get(_base(world.sales_id)).json(), "orders", "region")["pending"][0]["status"] == "proposed"
 
 
@@ -118,18 +169,51 @@ def test_a_manage_grant_accepts(users, client_for, world, team, grant_factory):
     [fact] = _propose(client_for("alice"), world, "region", "Where the order ships to.").json()
     bob = client_for("bob")
     assert bob.get(_base(world.sales_id)).json()["can_manage"] is True
+    assert bob.get(_base(world.sales_id)).json()["can_write"] is True
     response = _decide(bob, world.sales_id, "accept", fact["id"])
     assert response.status_code == 200, response.text
     assert response.json()["changed"][0]["status"] == "accepted"
 
 
+@pytest.mark.parametrize(
+    ("stated_by", "source"), [("ai:test/model", "ai:test/model"), ("rules", "inferred:flowfile-rules")]
+)
+def test_facts_stated_by_rules_or_an_ai_wait_and_show_who_sent_them(users, client_for, world, stated_by, source):
+    """Alice manages the schema; what she sends in the words of rules or an AI waits for review all the same, and
+    Review and History show its source beside her."""
+    _set(db_models.User, users["alice"].id, full_name="Alice Admin")
+    alice = client_for("alice")
+    proposal = {"kind": "field", "table_id": world.orders_id, "column": "region", "attribute": "description"}
+    body = {"proposals": [{**proposal, "value": "Where it ships."}], "stated_by": stated_by}
+    try:
+        sent = alice.post(f"{_base(world.sales_id)}/proposals", json=body)
+        assert sent.status_code == 200, sent.text
+        [fact] = sent.json()
+        assert (fact["status"], fact["source"], fact["created_by"]) == (
+            "proposed",
+            source,
+            f"human:{users['alice'].id}",
+        )
+        assert alice.get(_base(world.sales_id)).json()["can_manage"] is True
+
+        [item] = [i for i in alice.get(f"{_base(world.sales_id)}/review").json() if i["id"] == fact["id"]]
+        assert (item["source"], item["source_name"], item["created_by_name"]) == (source, None, "Alice Admin")
+        history = alice.get(f"{_base(world.sales_id)}/history", params={"subject": world.field("orders", "region")})
+        [proposed] = [e for e in history.json() if e["assertion_id"] == fact["id"] and e["type"] == "proposed"]
+        assert (proposed["actor_name"], proposed["stated_by"]) == ("Alice Admin", source)
+    finally:
+        _set(db_models.User, users["alice"].id, full_name=users["alice"].username)
+
+
 SCHEMA_ROUTES = [
     ("get", "", None),
+    ("get", "/facts", None),
     ("put", "", {"description": "x"}),
     ("post", "/proposals", {"proposals": []}),
     ("post", "/joins/check", None),
     ("post", "/data-rules/run", None),
     ("get", "/data-rules/results", None),
+    ("post", "/data-rules/results", {"tables": []}),
     ("get", "/joins/dependents?key=relationship:x::y", None),
     ("get", "/review", None),
     ("post", "/review", {"action": "accept", "ids": ["x"]}),
@@ -188,10 +272,43 @@ def test_a_reader_of_one_schema_sees_no_fact_of_another(users, client_for, world
     assert "SALESONLY" not in text and "orders" not in text, "the crm model shows a fact of sales"
     assert bob.get(_base(world.sales_id)).status_code == 403
     assert bob.get(_base(world.catalog_id)).status_code == 403
+    facts = bob.get(f"{_base(world.crm_id)}/facts")
+    assert facts.status_code == 200 and "CRM segment words" in facts.text, facts.text
+    assert "SALESONLY" not in facts.text and "orders" not in facts.text, "the crm facts hold a fact of sales"
+    for ns_id in (world.sales_id, world.catalog_id):
+        assert bob.get(f"{_base(ns_id)}/facts").status_code == 403
     queue = bob.get(f"{_base(world.crm_id)}/review")
     assert queue.status_code == 200 and "SALESONLY" not in queue.text and "orders" not in queue.text
     history = bob.get(f"{_base(world.crm_id)}/history", params={"subject": world.field("orders", "region")})
     assert history.status_code == 404
+
+
+def test_a_readers_facts_carry_the_level_of_a_namespaced_type_their_column_uses(
+    users, client_for, world, team, grant_factory
+):
+    """A type's definition is read by everyone, and ``type:crm::…`` lies under no reader's ``catalog.schema`` path: the
+    facts a ledger in memory is loaded from must still say the column it types is kept from AI."""
+    from glosslayer import Gloss
+    from glosslayer.model import Assertion, Confidentiality
+    from glosslayer.store.sql import SQLStore
+    from glosslayer.visibility import above
+    from glosslayer_flowfile import policy_for
+
+    say("type:crm::email_address", "confidentiality", "restricted")
+    say(world.field("customers", "email"), "semantic_type", "crm::email_address")
+    grant_factory("catalog_namespace", world.crm_id, team, permission="use", granted_by=users["alice"].id)
+
+    for who in ("alice", "bob"):
+        answered = client_for(who).get(f"{_base(world.crm_id)}/facts")
+        assert answered.status_code == 200, answered.text
+        facts = answered.json()["assertions"]
+        assert ("type:crm::email_address", "confidentiality", "restricted") in [
+            (a["subject"], a["attribute"], a["value"]) for a in facts
+        ], who
+        loaded = Gloss(SQLStore("sqlite://"), policy=policy_for(sharing=True))
+        loaded.store.reset_projection(Assertion.from_dict(a) for a in facts if not a.get("redacted"))
+        kept = above(loaded.store, Confidentiality.INTERNAL).columns
+        assert kept == {world.dataset("customers")[len("dataset:") :]: frozenset({"email"})}, who
 
 
 def _paths(user, world: World) -> tuple[list[str], list[str]]:
@@ -449,6 +566,14 @@ def test_the_queue_history_export_join_routes_and_sync_hold_nothing_of_a_hidden_
     _assert_hidden_out(export.text)
     assert "lines_orders" not in export.text
 
+    for ns_id in (world.sales_id, world.catalog_id):
+        facts = bob.get(f"{_base(ns_id)}/facts")
+        assert facts.status_code == 200, facts.text
+        assert "BOBWORDS" in facts.text and "SCHEMAOWN" in facts.text, facts.text
+        _assert_hidden_out(facts.text)
+        assert "lines_orders" not in facts.text and "orders_customers" not in facts.text
+        assert public.key("orders") not in facts.text and f"{world.catalog}.crm" not in facts.text
+
     checked = bob.post(f"{_base(world.sales_id)}/joins/check")
     assert checked.status_code == 200 and checked.json() == [], checked.text
     dependents = bob.get(f"{_base(world.sales_id)}/joins/dependents", params={"key": public.lines_to_orders})
@@ -659,3 +784,48 @@ def test_data_rules_run_and_answer_only_for_tables_the_reader_may_open(users, cl
     assert [t["table_id"] for t in bob.get(results).json()] == [public.bob_orders]
     hidden = bob.post(run, json={"table_ids": [world.orders_id]})
     assert hidden.status_code == 422, hidden.text
+
+
+def test_a_run_made_elsewhere_is_kept_for_the_readers_tables_and_the_rules_accepted_now(
+    users, client_for, public, monkeypatch
+):
+    """Nothing is planned here; whether a rule passed is read from what was counted, and the person who sent the
+    results is on them."""
+    world, bob, admin = public.world, client_for("bob"), client_for("admin")
+    accepted, waiting = {"check": "between", "max": 7}, {"check": "not_null"}
+    column = f"field:{world.catalog}.sales.bob_orders/total"
+    say(column, "checks", [accepted], user_id=users["alice"].id)
+    say(world.field("orders", "amount"), "checks", [accepted], user_id=users["alice"].id)
+
+    def planned(*_args, **_kwargs):
+        raise AssertionError("a table was planned")
+
+    monkeypatch.setattr(CatalogService, "stored_table_plan", planned)
+    results = f"{_base(world.sales_id)}/data-rules/results"
+
+    def told(table_id: int, *found: dict) -> dict:
+        rows = [{"column": "total", "total_rows": 3, **f} for f in found]
+        return {"tables": [{"table_id": table_id, "results": rows}]}
+
+    hidden = bob.post(results, json=told(world.orders_id, {"rule": accepted, "failed_rows": 0}))
+    assert hidden.status_code == 422, hidden.text
+    nothing = bob.post(results, json=told(public.bob_orders, {"rule": waiting, "failed_rows": 0}))
+    assert nothing.status_code == 200 and nothing.json() == {"run_id": None, "tables": []}, nothing.text
+    assert admin.get(results).json() == []
+
+    kept = bob.post(
+        results,
+        json=told(
+            public.bob_orders,
+            {"rule": accepted, "failed_rows": 1, "passed": True, "error": None},
+            {"rule": waiting, "failed_rows": 0},
+        ),
+    )
+    assert kept.status_code == 200 and kept.json()["run_id"], kept.text
+    [table] = admin.get(results).json()
+    [result] = table["results"]
+    assert (table["table_id"], result["rule"], result["passed"], result["failed_rows"], result["total_rows"]) == (
+        public.bob_orders, accepted, False, 1, 3
+    )  # fmt: skip
+    [logged] = host.host().gloss.check_history(column)
+    assert (logged["runner"], logged["run_id"]) == (f"human:{users['bob'].id}", kept.json()["run_id"])

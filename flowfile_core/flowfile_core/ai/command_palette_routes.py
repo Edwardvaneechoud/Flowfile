@@ -91,7 +91,7 @@ async def submit_command_palette(
 
     usage = record.Usage()
     send_values = may_send_values(body.send_values, provider)
-    kept = await asyncio.to_thread(kept_columns, db, flow)
+    kept = await asyncio.to_thread(kept_columns, db, flow, current_user.id)
     response = await run_command_palette(
         flow,
         prompt=body.prompt,

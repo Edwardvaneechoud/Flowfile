@@ -178,12 +178,16 @@ def model_for(name: str, model: str | None, db: Session | None = None) -> str | 
 
 def refusal(name: str, model: str | None, db: Session | None = None) -> str | None:
     """Why ``model`` of provider ``name`` may not answer here, in one sentence, or ``None``."""
+    shown = {LOCAL: "the on-device model"}
     if not provider_allowed(name, db):
-        shown = "the on-device model" if name == LOCAL else name
-        return f"This server does not allow {shown}. Pick another provider in Settings, AI."
+        held = effective(db)
+        allowed = [shown.get(p, p) for p in (held.policy.providers if held else None) or ()]
+        return f"This server does not allow {shown.get(name, name)}." + (
+            f" It allows: {', '.join(allowed)}." if allowed else ""
+        )
     listed = allowed_models(name, db)
     if listed and model is not None and model not in listed:
-        return f"This server does not allow the model {model} of {name}. It allows: {', '.join(listed)}."
+        return f"This server does not allow the model {model} ({name}). It allows: {', '.join(listed)}."
     return None
 
 

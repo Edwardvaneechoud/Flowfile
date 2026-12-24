@@ -4,6 +4,7 @@
       v-if="model.tables.length > 0"
       :kinds="['description', 'role']"
       label="Suggest descriptions and roles"
+      :writable="mayWrite(model)"
       @review="emit('open-tab', 'review')"
     >
       <template #hint>
@@ -62,9 +63,11 @@
         <SemanticInlineText
           :value="table.description ?? ''"
           placeholder="Describe what one row of this table is"
+          :disabled="!mayWrite(model)"
           multiline
           @commit="saveTable(table, $event)"
         />
+        <SemanticStatusChip :fact="table.facts.description" />
         <div
           v-if="table.ai_instructions"
           class="ai-note table-note"
@@ -75,6 +78,7 @@
             class="ai-note-text"
             :value="table.ai_instructions"
             placeholder="Note for the AI"
+            :disabled="!mayWrite(model)"
             multiline
             @commit="saveNote(table, $event)"
           />
@@ -84,6 +88,7 @@
           class="table-facts"
           :notes="table.notes"
           :where="`table ${table.name}`"
+          :disabled="!mayWrite(model)"
           :data-testid="`table-facts-${table.table_id}`"
           @save="saveFacts(table, $event)"
         >
@@ -96,6 +101,7 @@
           v-if="seen.has(table.table_id)"
           :table="table"
           :rule-results="store.ruleResults[table.table_id]"
+          :editable="mayWrite(model)"
           @propose="send"
         />
         <div
@@ -125,8 +131,8 @@ import SemanticFacts from "./SemanticFacts.vue";
 import SemanticInlineText from "./SemanticInlineText.vue";
 import SemanticStatusChip from "./SemanticStatusChip.vue";
 import SemanticSuggestMore from "./SemanticSuggestMore.vue";
-import { lastRun, ranText, ruleKey, rulesOf, rulesSummary } from "./dataRules";
-import { notePending, noteUncheckedRules, tablePageLocation } from "./semanticFormat";
+import { lastRun, ranText, ruleKey, rulesOf, rulesSummary, runNote } from "./dataRules";
+import { mayWrite, notePending, noteUncheckedRules, tablePageLocation } from "./semanticFormat";
 
 const props = defineProps<{ model: SemanticModel }>();
 const emit = defineEmits<{ "open-tab": [tab: string] }>();
@@ -217,10 +223,8 @@ const summaryOf = (table: SemanticTable) => {
 
 async function runRules(table: SemanticTable) {
   try {
-    const run = await store.runDataRules([table.table_id]);
-    const answered = run.tables.find((t) => t.table_id === table.table_id);
-    if (!answered) ElMessage.info("No accepted rules to run. A proposed rule runs once accepted.");
-    else if (answered.skipped) ElMessage.info(answered.skipped);
+    const note = runNote(await store.runDataRules([table.table_id]), table.table_id);
+    if (note) ElMessage.info(note);
   } catch (e) {
     ElMessage.error(errorText(e, "Could not run the rules"));
   }
