@@ -176,7 +176,7 @@ def _handle_update_node_settings(
     shown = None
     if _first_mark(settings_payload) is not None:
         shown = data_rule.without_names(
-            data_rule.settings_without_values(current_settings), data_rule.flow_kept_columns(flow)
+            data_rule.settings_without_values(current_settings), data_rule.flow_kept_columns(flow, user_id)
         )
     try:
         settings_payload, marked = put_back_marks(settings_payload, old_settings_dict, shown)

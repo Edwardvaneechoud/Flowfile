@@ -228,6 +228,7 @@ export const useSemanticModelStore = defineStore("semanticModel", () => {
     loadRuleResults,
     runDataRules,
     load,
+    reloadAfterChange,
     updateModel,
     propose,
     removeSubject,

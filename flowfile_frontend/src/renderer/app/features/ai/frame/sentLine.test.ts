@@ -116,6 +116,9 @@ describe("sentPills", () => {
     // none chosen: no pill, and the line only says how many; a follow-up keeps the mark without the line
     const none = sent({ sources: menu, looked_first: null });
     expect([sentPills(none).pills, sentPills(none).looked]).toEqual([[], "Looked at 13 tables."]);
+    // a menu nothing was chosen from says what it went without: the model never saw that column
+    const kept = sent({ sources: [...menu, source({ offered: true, columns_kept_back: 1 })] });
+    expect(sentPills(kept).words).toBe("Names and types · 1 column kept back");
     // the catalog's registered flows are counted apart from its tables, and a chosen one is a pill
     const flow = (name: string, chosen = false) =>
       source({

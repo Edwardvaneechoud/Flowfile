@@ -110,6 +110,8 @@ export interface KernelInfo {
   image: string | null;
   created_at: string;
   error_message: string | null;
+  // The kernel's definition changed while it ran; it keeps what it runs on until it is stopped.
+  restart_needed?: boolean;
   kernel_version: string | null;
 }
 

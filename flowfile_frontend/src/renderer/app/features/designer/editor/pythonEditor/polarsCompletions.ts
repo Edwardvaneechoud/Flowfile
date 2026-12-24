@@ -4,6 +4,7 @@ export const polarsCompletionVals = [
   { label: "col", type: "function", info: "Column selector" },
   { label: "lit", type: "function", info: "Literal value" },
   { label: "expr", type: "function", info: "Expression builder" },
+  { label: "geo", type: "variable", info: "Geometry functions (GeoPolars)" },
 
   // Common Polars operations
   { label: "select", type: "method", info: "Select columns" },

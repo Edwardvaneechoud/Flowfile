@@ -32,7 +32,10 @@
             <span class="item-kind">{{ item.subject_kind }}</span>
             <span class="source-badge" :class="`kind-${item.source_kind}`" :title="item.source">
               <i :class="SOURCES[item.source_kind].icon"></i>
-              {{ SOURCES[item.source_kind].label }}
+              {{ item.source_name ?? SOURCES[item.source_kind].label }}
+            </span>
+            <span v-if="item.created_by !== item.source" class="confidence">
+              sent by {{ item.created_by_name ?? item.created_by }}
             </span>
             <span v-if="item.confidence !== null" class="confidence">
               {{ Math.round(item.confidence * 100) }}% confident
@@ -45,7 +48,7 @@
               <span class="fact-value">{{ displayValue(fact.attribute, fact.value) }}</span>
             </li>
           </ul>
-          <p v-if="item.rationale" class="rationale">{{ item.rationale }}</p>
+          <p v-if="item.rationale" class="rationale">{{ rationaleText(item.rationale) }}</p>
         </div>
         <div class="item-actions">
           <el-tooltip
@@ -83,7 +86,7 @@ import {
   type SemanticReviewItem,
 } from "../../../types/semantic.types";
 import SemanticStatusChip from "./SemanticStatusChip.vue";
-import { SOURCES, attributeLabel, displayValue } from "./semanticFormat";
+import { SOURCES, attributeLabel, displayValue, rationaleText } from "./semanticFormat";
 
 defineProps<{ model: SemanticModel }>();
 

@@ -219,7 +219,7 @@
             <div v-else-if="outsideColumns.length > 0" class="schema-list">
               <div v-for="col in outsideColumns" :key="col.name" class="schema-col">
                 <span class="col-name">{{ col.name }}</span>
-                <span class="col-type">{{ col.dtype }}</span>
+                <span class="col-type">{{ describeDataType(col.dtype) }}</span>
               </div>
             </div>
           </div>
@@ -242,7 +242,7 @@
                     {{ col.name }}
                     <span v-if="col.generated" class="col-generated-tag">changes</span>
                   </span>
-                  <span class="col-type">{{ col.dtype }}</span>
+                  <span class="col-type">{{ describeDataType(col.dtype) }}</span>
                 </div>
               </div>
             </div>
@@ -339,6 +339,7 @@ import {
   type CdcReaderSettings,
   type NodeCatalogReader,
 } from "../../../../../types/node.types";
+import { describeDataType } from "../../../../../utils/geometry";
 
 const nodeStore = useNodeStore();
 const nodeData = ref<NodeCatalogReader | null>(null);
