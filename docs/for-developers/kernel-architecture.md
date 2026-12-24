@@ -31,7 +31,7 @@ The `KernelManager` is a singleton that runs inside the Core service. It manages
 | Operation | What Happens |
 |-----------|-------------|
 | **Create** | Allocates a `KernelInfo` record, pulls the flavour or custom image when it is missing (`_ensure_image`), bakes extra `packages` into a derived image, persists config to the database |
-| **Start** | Pulls the pinned kernel image (`flowfile-kernel-{base,ml,lite,notebook}:<tag>`) when it is missing, rebuilds a derived image whose base moved, runs `docker.containers.run()`, polls `/health` until ready (120s timeout) |
+| **Start** | Pulls the pinned kernel image (`flowfile-kernel-{base,ml,lite,notebook}:<tag>`) when it is missing, bakes the derived image when there is none for the kernel's packages and base, runs `docker.containers.run()`, polls `/health` until ready (120s timeout) |
 | **Execute** | Serializes inputs to parquet, sends `ExecuteRequest` via HTTP, tracks kernel state |
 | **Stop** | Stops and removes the Docker container |
 | **Delete** | Stops if running, removes from in-memory registry and database |
@@ -135,7 +135,7 @@ To ship a change:
 1. Bump `version` in `kernel_runtime/pyproject.toml` (CI tags the published images from it).
 2. Bump the three `_KERNEL_IMAGE_{BASE,ML,LITE}_DEFAULT` tags in `images.py` to match. CI enforces this pairing: `tools/check_kernel_version_sync.py` hard-fails the publish run when the pins and the kernel version drift.
 3. Regenerate the image dependency manifest with `make kernel_manifest` (`make bump-version-kernel` does this for you) and commit it. `make check_kernel_manifest` fails CI otherwise, and a stale manifest makes core report the wrong packages as present.
-4. Merge — CI (`docker-publish.yml`) checks Docker Hub and builds/pushes `flowfile-kernel-{base,ml,lite}:<new>` only if that tag is absent, so published version tags stay immutable and a missed publish self-heals on the next kernel-path push. (A `workflow_dispatch` with `force_kernel` republishes an existing tag, but a machine that already pulled that tag keeps its stale copy, so bump instead.) The app then asks for the new tag: creating **and starting** a kernel pull it when missing (a start after an update therefore pulls the new release, and a derived image baked on the old base — labelled `flowfile_base_image` — is rebuilt), and the Kernel Manager offers it as **Update available**.
+4. Merge — CI (`docker-publish.yml`) checks Docker Hub and builds/pushes `flowfile-kernel-{base,ml,lite}:<new>` only if that tag is absent, so published version tags stay immutable and a missed publish self-heals on the next kernel-path push. (A `workflow_dispatch` with `force_kernel` republishes an existing tag, but a machine that already pulled that tag keeps its stale copy, so bump instead.) The app then asks for the new tag: creating **and starting** a kernel pull it when missing (a start after an update therefore pulls the new release, and a derived image whose `flowfile_kernel_recipe` label is not that of the new base is rebuilt), and the Kernel Manager offers it as **Update available**.
 
 For local development, build the image yourself (`docker build -t flowfile-kernel-base:local kernel_runtime/`); the `:local` tag is preferred by the resolver when the pinned registry tag isn't present, and is excluded from the version comparison (so it shows as a **local** build, not "up to date" or "update available").
 

@@ -10,7 +10,10 @@
    cannot read abstains (``source_unreadable``), one its clock stops abstains with ``timeout``, and one it cannot read
    because the compute backend cannot be reached (``SandboxResult.unreachable``) with ``worker_unreachable``. A
    virtual table is never read (``SandboxResult.virtual``): the ask abstains with ``virtual_table``, as it does when
-   the finder found no table for a question that names one (:func:`_virtual_named`).
+   the finder found no table for a question that names one (:func:`_virtual_named`). A table a remote catalog keeps
+   is read by its qualified name from that catalog (``ff.read_catalog_table(..., source=)``), each run of it asking
+   that catalog for its storage keys as a flow's run does; with no values to send it is not read here, since its
+   row lists its columns (:func:`_listed_by_its_row`) and a read of it costs the remote a vend.
 3. A column ``read_withheld`` names is taken out where a source's column list is made, so its name, its facts, a join
    on it and its sample values are all left out. Accepted semantic facts come from the tables' schema models: the
    tables' and columns' descriptions, roles in words, other names and instructions (a column's own, else its semantic
@@ -170,6 +173,7 @@ from flowfile_core.assistant import contract, flow_output, knowledge, model, ren
 from flowfile_core.catalog.semantic import activity
 from flowfile_core.catalog.semantic import notes as semantic_notes
 from flowfile_core.notebook import allowlist
+from shared.dtype_utils import dtype_text
 
 logger = logging.getLogger(__name__)
 
@@ -186,6 +190,8 @@ OTHER_NAMES = 10
 FACTS_SAID = 5
 MODEL_TEXT_CHARS = 500
 TURNS = 6
+KEPT_NAMED = 8
+"""How many columns kept from AI an ask that found no table names."""
 TURN_CHARS = 1000
 FILE_SUFFIXES = (".csv", ".xlsx", ".xls", ".parquet")
 
@@ -598,7 +604,7 @@ async def _answer(provider: Any, request: AskRequest, user: Any, o: Outcome) -> 
         request.tables, menu_kept = found
     sources = sources_of(request)
     o.tables = [s.shown for s in sources]
-    withheld = await asyncio.to_thread(withheld_columns, [t.id for t in request.tables])
+    withheld = await asyncio.to_thread(withheld_columns, [t.id for t in request.tables], user.id)
     if any(withheld.whole_table(s.table.id) for s in sources if s.table is not None):
         return o.abstain("kept_from_ai")
     if request.follows is None and not request.output:
@@ -610,6 +616,9 @@ async def _answer(provider: Any, request: AskRequest, user: Any, o: Outcome) -> 
         if await _from_metric(o, provider, request, sources, withheld, user):
             return o
     for s in sources:
+        if not share and _listed_by_its_row(s):
+            _list_columns(s, pl.DataFrame(), withheld, share)
+            continue
         probe = await asyncio.to_thread(sandbox.run, f"{IMPORT}\n{s.line}\n", user.id, rows=SAMPLE_ROWS if share else 0)
         if probe.rows is None:
             unread = _unread_reason(probe)
@@ -769,17 +778,19 @@ async def _find_tables(
         return None
     if not picked.tables:
         o.model_said = picked.why
-        _none_found(o, await asyncio.to_thread(_virtual_named, user, question, picked.why))
+        _none_found(o, await asyncio.to_thread(_virtual_named, user, question, picked.why), menu.kept)
         return None
     o.picked = [{"table_id": t.id, "name": t.qualified_name or t.name} for t in picked.tables]
     return picked.tables, list(menu.kept)
 
 
-def _none_found(o: Outcome, virtual: str | None) -> None:
+def _none_found(o: Outcome, virtual: str | None, kept: Sequence[str] = ()) -> None:
     """End an ask the finder found no table for: as ``virtual_table`` when the question (or the model's reason for
-    picking none) names one, which the menu never holds, else as ``no_table_found``."""
+    picking none) names one, which the menu never holds, else as ``no_table_found``, naming the columns ``kept`` from
+    AI in the tables looked at, since the model does not know of them and one may be what was asked for."""
     if virtual is None:
-        o.abstain("no_table_found")
+        names = ", ".join(kept[:KEPT_NAMED]) + (f" and {len(kept) - KEPT_NAMED} more" if len(kept) > KEPT_NAMED else "")
+        o.abstain("no_table_found", f"Kept from AI, so no question about them is answered: {names}." if kept else None)
         return
     # the reason is the app's own, so the model's why for picking nothing is not shown beside it
     o.model_said = None
@@ -1169,6 +1180,7 @@ async def _from_metric(
             semantic_ask_service.on_service,
             user,
             lambda service: service.metric_flow_data(namespace_id, query, result.metric.name),
+            namespace_id,
         )
         rows = _metric_rows(result)
     except Exception:  # noqa: BLE001
@@ -1230,7 +1242,7 @@ def _metric_menu(
             semantic_ask_service.Menu, namespace_id=namespace_id, question=request.question, physical_only=True
         )
         try:
-            menu = semantic_ask_service.on_service(user, work)
+            menu = semantic_ask_service.on_service(user, work, namespace_id)
         except Exception:  # noqa: BLE001
             logger.warning("assistant ask: the metrics of namespace %s were not read", namespace_id, exc_info=True)
             continue
@@ -2699,7 +2711,8 @@ def _file_name(path: str) -> str:
 
 
 def sources_of(request: AskRequest) -> list[_Source]:
-    """One variable and one source line per file and per table, in that order, as the model reads them."""
+    """One variable and one source line per file and per table, in that order, as the model reads them. A table a
+    remote catalog keeps is read by its qualified name from that catalog (``source``)."""
     if request.output:
         return [_Source(var="step", line=request.output.line, shown=request.output.source)]
     taken: set[str] = set()
@@ -2718,6 +2731,8 @@ def sources_of(request: AskRequest) -> list[_Source]:
             if namespace
             else f"{var} = ff.read_catalog_table({table.name!r})"
         )
+        if table.source != "local":
+            line = f"{line[:-1]}, source={table.source!r})"
         out.append(_Source(var=var, line=line, shown={"table_id": table.id, "name": table.qualified_name}, table=table))
     return out
 
@@ -2734,20 +2749,26 @@ def _var_name(raw: str, taken: set[str]) -> str:
     return name
 
 
-def withheld_columns(table_ids: list[int]) -> Any:
-    """What ``read_withheld`` keeps from AI in the tables asked about."""
+def withheld_columns(table_ids: list[int], user_id: int | None = None) -> Any:
+    """What ``read_withheld`` keeps from AI in the tables asked about, a remote catalog's as ``user_id`` reads it."""
     from flowfile_core.catalog.semantic.confidentiality import Withheld
     from flowfile_core.database.connection import get_db_context
 
     if not table_ids:
         return Withheld()
     with get_db_context() as db:
-        return withheld_for(db, table_ids)
+        return withheld_for(db, table_ids, user_id)
+
+
+def _listed_by_its_row(s: _Source) -> bool:
+    """Whether a source's columns are known without reading it: a table a remote catalog keeps, whose row there
+    lists them. Reading it would ask that catalog for keys, so it is read only for the values it may send."""
+    return s.table is not None and s.table.source != "local" and bool(s.table.columns)
 
 
 def _list_columns(s: _Source, frame: pl.DataFrame, withheld: Any, share: bool) -> None:
     """The source's column list, kept columns taken out; the listing, its facts and its sample all read from it."""
-    columns = (s.table.columns if s.table is not None else []) or [(n, str(t)) for n, t in frame.schema.items()]
+    columns = (s.table.columns if s.table is not None else []) or [(n, dtype_text(t)) for n, t in frame.schema.items()]
     kept = set(withheld.names(s.table.id, [n for n, _ in columns])) if s.table is not None else set()
     s.columns = [(n, t) for n, t in columns if n not in kept]
     s.kept = [n for n, _ in columns if n in kept]
@@ -2765,13 +2786,13 @@ def _semantic_facts(user: Any, sources: list[_Source]) -> _About:
     words, other names and instructions (a column's own, else its semantic type's); the approved metrics of those
     tables; the joins between them; the schemas' and their catalogs' instructions. A fact whose text names a kept-back
     column is left out and counted as kept back, and so is a metric that reads one; a metric that reads a table not
-    asked about is left out. A model that cannot be read leaves its facts out."""
+    asked about is left out. A remote catalog's schema is read from its facts (``remote.service_for``). A model that
+    cannot be read leaves its facts out."""
     about = _About()
     tables = [s for s in sources if s.table is not None and s.table.namespace_id is not None]
     if not tables:
         return about
-    from flowfile_core.catalog.access import AccessResolver
-    from flowfile_core.catalog.semantic.service import SemanticModelService
+    from flowfile_core.catalog.semantic import remote
     from flowfile_core.database.connection import get_db_context
 
     kept = [name for s in sources for name in s.kept]
@@ -2779,8 +2800,8 @@ def _semantic_facts(user: Any, sources: list[_Source]) -> _About:
     joins: dict[str, str] = {}
     read: set[str] = set()
     with get_db_context() as db:
-        service = SemanticModelService(db, user, AccessResolver(db, user))
         for namespace_id in sorted({s.table.namespace_id for s in tables}):
+            service = remote.service_for(db, user, namespace_id)
             try:
                 snap, scope = service.snapshot(namespace_id, accepted_only=True)
             except Exception:  # noqa: BLE001
@@ -2790,7 +2811,9 @@ def _semantic_facts(user: Any, sources: list[_Source]) -> _About:
             for s in tables:
                 if s.table.namespace_id == namespace_id:
                     table = snap.table(s.table.qualified_name or s.table.name)
-                    s.facts = _table_facts(s, table, _type_facts(service, table), kept, about)
+                    with service.reading():
+                        types = _type_facts(service, table)
+                    s.facts = _table_facts(s, table, types, kept, about)
                     about.metrics += _metric_lines(s, table, tables, kept, about)
             for j in snap.joins:
                 left, right = by_id.get(j.from_uid), by_id.get(j.to_uid)
@@ -2806,7 +2829,9 @@ def _semantic_facts(user: Any, sources: list[_Source]) -> _About:
                 about.approved.append((left.var, right.var, frozenset(pairs)))
             own = snap.value("ai_instructions") if scope.path not in read else None
             read.add(scope.path)
-            for told in (own, _catalog_instructions(service, scope, read)):
+            with service.reading():
+                catalog_told = _catalog_instructions(service, scope, read)
+            for told in (own, catalog_told):
                 text = one_line(told, INSTRUCTION_CHARS) if isinstance(told, str) else ""
                 if text and about.shown(text, kept):
                     about.instructions.append(text)
@@ -3570,7 +3595,7 @@ def _json_table(rows: pl.DataFrame, truncated: bool) -> dict[str, Any]:
     frame = rows.select(columns)
     return {
         "columns": columns,
-        "types": [str(frame.schema[c]) for c in columns],
+        "types": [dtype_text(frame.schema[c]) for c in columns],
         "rows": [[json_cell(v) for v in row] for row in frame.iter_rows()],
         "truncated": truncated,
     }
@@ -3619,7 +3644,9 @@ def rerun_metric(kept: tasks.TaskFlow, user: Any) -> None:
         detail = result.error
     if result is not None and result.error is None:
         payload, sql = semantic_ask_service.on_service(
-            user, lambda service: service.metric_flow_data(asked["namespace_id"], query, result.metric.name)
+            user,
+            lambda service: service.metric_flow_data(asked["namespace_id"], query, result.metric.name),
+            asked["namespace_id"],
         )
         flow = (sql, payload)
         rows = _metric_rows(result)

@@ -118,7 +118,7 @@ class Context:
             for key in ends
             if key not in own and (info := by_key.get(key)) is not None
         ]
-        return cls(snap, scope.all_tables, read_withheld(service.db, scope.all_tables), others)
+        return cls(snap, scope.all_tables, read_withheld(service.db, scope.all_tables, service.user_id), others)
 
     @property
     def tables(self) -> list[Any]:

@@ -151,14 +151,16 @@ def _base_profile(table: Any) -> TableProfile:
     return TableProfile(table_id=table.id, table_name=table.name, columns=columns)
 
 
-def private_columns(table: Any) -> tuple[tuple[str, ...], Literal["columns", "table", "unreadable"] | None]:
+def private_columns(
+    table: Any, user_id: int | None = None
+) -> tuple[tuple[str, ...], Literal["columns", "table", "unreadable"] | None]:
     """The table's columns kept from AI, and why: some ``columns``, the whole ``table``, or an ``unreadable`` ledger."""
     from flowfile_core.catalog.semantic.confidentiality import Withheld, read_withheld
     from flowfile_core.database.connection import get_db_context
 
     try:
         with get_db_context() as db:
-            withheld = read_withheld(db, [table.id])
+            withheld = read_withheld(db, [table.id], user_id)
     except Exception:  # noqa: BLE001
         logger.warning("confidentiality of table %s could not be read", table.id, exc_info=True)
         withheld = Withheld(unreadable=frozenset([table.id]))
@@ -384,7 +386,7 @@ async def profile_table(
     deadline = loop.time() + budget
 
     def keyed() -> tuple:
-        names, reason = private_columns(table)
+        names, reason = private_columns(table, user_id)
         _mark_private(holder, names, reason)
         if reason in ("table", "unreadable"):
             holder.values_withheld = True
