@@ -328,6 +328,70 @@ def test_the_extension_refuses_a_person_wherever_core_takes_their_token_and_is_n
 
 
 @pytest.fixture
+def catalog_client(monkeypatch):
+    """The catalog as the local user reads it, on a server whose own scheduler is not running."""
+    from fastapi.testclient import TestClient
+
+    from flowfile_core.auth.jwt import create_access_token
+    from flowfile_core.routes import catalog as catalog_routes
+    from flowfile_core.schemas.catalog_schema import SchedulerStatusOut
+
+    monkeypatch.setattr(toy, "calls", [])
+    monkeypatch.setattr(toy, "answers", {})
+    monkeypatch.setattr(catalog_routes, "_scheduler_status", lambda db: SchedulerStatusOut(active=False))
+    return TestClient(core_main.app, headers={"Authorization": f"Bearer {create_access_token({'sub': 'local_user'})}"})
+
+
+def _asked_for_a_note() -> set:
+    return {call for call in toy.calls if call[0] == "schedules_note"}
+
+
+def _schedules_notes(client) -> set:
+    """The note of this server's own scheduler on each route that tells its state: one when they agree."""
+    overview = client.get("/catalog/overview").json()
+    told = [client.get("/catalog/scheduler/status").json(), overview["scheduler"], overview["schedulers"][0]]
+    return {status["note"] for status in [*told, client.get("/catalog/schedulers").json()[0]]}
+
+
+def test_the_extension_says_where_schedules_run_wherever_the_scheduler_s_state_is_read(monkeypatch, catalog_client):
+    toy.use(monkeypatch, toy)
+    toy.answers["schedules_note"] = " Schedules made here run on team-1 after a publish. "
+
+    assert _schedules_notes(catalog_client) == {"Schedules made here run on team-1 after a publish."}
+    assert _asked_for_a_note() == {("schedules_note", 1)}, "it is asked with the reader's id"
+
+
+@pytest.mark.parametrize("answer", [None, "", "  ", 7, {"note": "x"}, RuntimeError("no answer"), HTTPException(503)])
+def test_an_extension_that_fails_or_says_no_sentence_leaves_the_scheduler_s_state_as_it_is(
+    monkeypatch, catalog_client, answer
+):
+    toy.use(monkeypatch, toy)
+    toy.answers["schedules_note"] = answer
+
+    assert _schedules_notes(catalog_client) == {None}
+    assert _asked_for_a_note() == {("schedules_note", 1)}
+
+
+@pytest.mark.parametrize("extension", [None, SimpleNamespace(identity=lambda: None)])
+def test_without_the_hook_nothing_is_said_about_where_schedules_run(monkeypatch, catalog_client, extension):
+    toy.use(monkeypatch, extension)
+
+    assert _schedules_notes(catalog_client) == {None}
+
+
+def test_a_running_scheduler_is_not_talked_over_by_the_extension(monkeypatch, catalog_client):
+    from flowfile_core.routes import catalog as catalog_routes
+    from flowfile_core.schemas.catalog_schema import SchedulerStatusOut
+
+    monkeypatch.setattr(catalog_routes, "_scheduler_status", lambda db: SchedulerStatusOut(active=True))
+    toy.use(monkeypatch, toy)
+    toy.answers["schedules_note"] = "Schedules made here run on team-1 after a publish."
+
+    assert _schedules_notes(catalog_client) == {None}
+    assert _asked_for_a_note() == set()
+
+
+@pytest.fixture
 def stubbed_server(monkeypatch):
     """``run`` up to the point it serves: the server records the sockets it is handed, and the process is not marked
     as serving."""

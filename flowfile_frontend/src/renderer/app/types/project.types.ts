@@ -90,6 +90,13 @@ export interface ProjectBranchState {
   branches: ProjectBranch[];
   remote: string | null;
   has_token: boolean;
+  has_notes?: boolean; // the server's extension may say something about the project (GET /project/note)
+}
+
+/** One line about the open project in the words of the server's extension, with at most one link. */
+export interface ProjectNote {
+  note: string;
+  link: { label: string; url: string } | null;
 }
 
 /** A GitHub sign-in waiting for its code to be entered at `verification_uri`. */
