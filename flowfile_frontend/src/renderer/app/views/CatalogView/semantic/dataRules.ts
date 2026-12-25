@@ -1,4 +1,4 @@
-import type { DataRule, DataRuleResult } from "../../../types/semantic.types";
+import type { DataRule, DataRuleResult, DataRulesRun } from "../../../types/semantic.types";
 import { isBooleanDtype, isNumericDtype, isTemporalDtype } from "../../../utils/dtype";
 
 /** One input of a rule's form; every input is text and `buildRule` reads it. */
@@ -155,6 +155,16 @@ export const lastRun = (results: Record<string, DataRuleResult> | undefined): st
 /** "run 27/11/2026, 14:02:10" for a moment the server gave; nothing without one. */
 export const ranText = (at: string | null | undefined): string =>
   at ? `run ${new Date(at).toLocaleString()}` : "";
+
+/** What to say after a run of `tableId`'s rules beside its results; null when these say it all. */
+export function runNote(run: DataRulesRun, tableId: number): string | null {
+  const answered = run.tables.find((t) => t.table_id === tableId);
+  if (!answered) return "No accepted rules to run. A proposed rule runs once accepted.";
+  if (answered.skipped) return answered.skipped;
+  if (run.run_id === null && answered.results.length > 0)
+    return "Only you see these results: the catalog did not keep them.";
+  return null;
+}
 
 /** A table's rules against its results: "3 of 4 rules pass", or that they did not run yet. */
 export function rulesSummary(

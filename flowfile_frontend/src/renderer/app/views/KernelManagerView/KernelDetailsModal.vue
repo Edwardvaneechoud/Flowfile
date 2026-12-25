@@ -107,12 +107,12 @@
                   <span class="prebaked-pkg__version">{{ pkg.version }}</span>
                 </span>
               </div>
-              <!-- Fallback for legacy kernels (created before resolved_packages
-                   was captured) — show the user's original specs. -->
+              <!-- No bake captured versions yet (a kernel from a project, or one
+                   whose packages it changed) — show the user's original specs. -->
               <div v-else class="extra-pkg-list">
                 <span v-for="p in kernel.packages" :key="p" class="extra-pkg">{{ p }}</span>
                 <p class="empty-line">
-                  Resolved versions not recorded for this kernel — edit and save to refresh.
+                  The installed versions are recorded when the kernel next starts.
                 </p>
               </div>
             </template>

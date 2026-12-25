@@ -133,6 +133,9 @@ export function matchesFilter(
     !search ||
     entry.message.toLowerCase().includes(search) ||
     nameOf(entry).toLowerCase().includes(search) ||
+    badgeOf(entry).toLowerCase().includes(search) ||
+    // A plain number is looked for in the messages alone: every row has a time.
+    (search.includes(":") && entry.time.includes(search)) ||
     detailMatches(entry, search)
   );
 }

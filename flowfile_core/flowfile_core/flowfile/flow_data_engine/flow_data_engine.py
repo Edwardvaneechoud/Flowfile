@@ -92,6 +92,7 @@ from shared.path_utils import (
     is_url,
     refuse_cloud_path,
 )
+from shared.sql_validation import execute_over_tables
 
 T = TypeVar("T", pl.DataFrame, pl.LazyFrame)
 
@@ -3267,11 +3268,8 @@ def execute_sql_query(*flowfile_tables: FlowDataEngine, sql_code: str) -> FlowDa
     from flowfile_core.flowfile.sources.external_sources.sql_source.sql_source import validate_sql_query
 
     validate_sql_query(sql_code)
-    ctx = pl.SQLContext()
-    for i, flowfile_table in enumerate(flowfile_tables):
-        ctx.register(f"input_{i + 1}", flowfile_table.data_frame)
-    result_lf = ctx.execute(sql_code)
-    return FlowDataEngine(result_lf)
+    tables = {f"input_{i + 1}": table.data_frame for i, table in enumerate(flowfile_tables)}
+    return FlowDataEngine(execute_over_tables(sql_code, tables))
 
 
 def execute_polars_code(*flowfile_tables: FlowDataEngine, code: str) -> FlowDataEngine:

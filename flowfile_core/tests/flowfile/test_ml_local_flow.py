@@ -12,6 +12,7 @@ import socket
 import polars as pl
 import pytest
 
+from flowfile_core.configs.flow_log_format import read_log_line
 from flowfile_core.flowfile.execution import registry
 from flowfile_core.flowfile.execution.backends.worker import WorkerBackend
 from flowfile_core.flowfile.execution.payloads import MlApplyPayload, op_payload
@@ -114,6 +115,8 @@ def test_a_local_flow_trains_and_scores_in_core(no_worker, local_graph):
     assert run_info.success is True, [result.error for result in run_info.node_step_result]
     scored = graph.get_node(20).get_resulting_data().collect()
     assert scored["pred"].to_list() == pytest.approx([5.0, 13.0])
+    lines = [read_log_line(line.rstrip("\n")) for line in graph.flow_logger.read_from_line()]
+    assert [line.node_id for line in lines if line.message.startswith(("Fitted a ", "Scored using "))] == [10, 20]
     model = graph.get_node(10).results.model_ref
     assert model is not None and registry.backend(registry.LOCAL_BACKEND_ID).exists(model)
 

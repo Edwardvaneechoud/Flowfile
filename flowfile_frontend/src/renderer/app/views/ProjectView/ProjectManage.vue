@@ -174,7 +174,7 @@
           </div>
         </section>
 
-        <ProjectBranches v-if="gitAvailable" />
+        <ProjectBranches v-if="gitAvailable" :key="store.activeProject?.id" />
 
         <!-- Stop using this project -->
         <section class="card danger-card mb-3">

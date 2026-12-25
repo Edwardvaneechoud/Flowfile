@@ -38,6 +38,7 @@ HANDSHAKE_METADATA_PACKAGES = (
     "deltalake",
     "pl_fuzzy_frame_match",
     "polars_expr_transformer",
+    "geopolars",
 )
 
 # Drivers from pip extras, as (module, distribution, extra): bundled with their extensions and data when installed.
@@ -281,6 +282,7 @@ _polars_plugins = [
     'polars_simed',
     'polars_distance',
     'flowfile_yxdb',
+    'geopolars',
 ]
 plugin_hiddenimports = []
 plugin_datas = []

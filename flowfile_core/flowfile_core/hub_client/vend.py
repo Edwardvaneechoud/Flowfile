@@ -305,6 +305,9 @@ class _RunCatalog:
 
     request = staticmethod(catalog.relay)
 
+    def connection(self, user_id: int | None) -> str | None:
+        return session.identity(user_id) if user_id is not None else None
+
     def of_record(self) -> bool:
         """On a joined server the hub's catalog is the catalog of record; a desktop keeps its own beside it."""
         return server_extension.joined() is not None

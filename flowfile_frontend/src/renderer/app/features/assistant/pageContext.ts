@@ -34,6 +34,16 @@ export const KIND_WORDS: Partial<Record<RefKind, string>> = {
   dashboard: "dashboard",
 };
 
+// A table or schema a remote catalog keeps has a negative id here; core reads only those two kinds there.
+export const REMOTE_ID_PATTERN = /^-[1-9]\d{0,8}$/;
+const REMOTE_KINDS: ReadonlySet<RefKind> = new Set<RefKind>(["table", "namespace"]);
+
+/** A reference's id as a number: any kind's own id, and a remote catalog's for a table or a schema. */
+export const refId = (kind: RefKind, id: string): number | null =>
+  /^[1-9]\d{0,8}$/.test(id) || (REMOTE_KINDS.has(kind) && REMOTE_ID_PATTERN.test(id))
+    ? Number(id)
+    : null;
+
 // The catalog's query keys that name one item, in chip order (a run has no search kind).
 const CATALOG_KEYS: ReadonlyArray<[CatalogSelectionKey, RefKind]> = [
   ["tableId", "table"],
@@ -44,8 +54,11 @@ const CATALOG_KEYS: ReadonlyArray<[CatalogSelectionKey, RefKind]> = [
   ["artifactId", "artifact"],
 ];
 
-const idOf = (value: unknown): string | null =>
-  typeof value === "string" && ID_PATTERN.test(value) ? value : null;
+const idOf = (value: unknown, kind?: RefKind): string | null => {
+  if (typeof value !== "string") return null;
+  const remote = kind !== undefined && REMOTE_KINDS.has(kind) && REMOTE_ID_PATTERN.test(value);
+  return ID_PATTERN.test(value) || remote ? value : null;
+};
 
 const refItem = (kind: RefKind, id: string): PageContextItem => ({
   kind: "ref",
@@ -100,7 +113,7 @@ const designer = (page: PageState): PageContextItem[] => {
 const catalog = (page: PageState): PageContextItem[] => {
   const items: PageContextItem[] = [];
   for (const [key, kind] of CATALOG_KEYS) {
-    const id = idOf(page.query[key]);
+    const id = idOf(page.query[key], kind);
     if (id === null) continue;
     const item = refItem(kind, id);
     if (!items.some((i) => i.key === item.key)) items.push(item);

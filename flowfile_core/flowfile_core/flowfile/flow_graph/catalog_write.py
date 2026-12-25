@@ -808,8 +808,10 @@ def _handle_remote_table_write(
     The schema is named by its qualified ``catalog.schema``. Its catalog is the record: its table of that name in the
     schema is the destination, a new one gets a directory under the target's root, and the compute writes it by
     identity with the target's connection for the worker. A new table is registered in its catalog from the write's
-    own report; an existing one's record there is left as it is. Nothing is recorded in the local catalog, and whether
-    the person may write is that catalog's answer when it gives the run its target.
+    own report, and an existing one's record there gets that report's facts (``_renew_remote_table``); when its catalog
+    does not take them the run goes on with a warning in its log. A write the compute skipped changes no record, as for
+    a local table. Nothing is recorded in the local catalog, and whether the person may write is that catalog's answer
+    when it gives the run its target.
     """
     settings = node_catalog_writer.catalog_write_settings
     if not settings.namespace_full_name:
@@ -823,8 +825,14 @@ def _handle_remote_table_write(
     report = writer_node.run_op(current_context(graph).backend, operation, op_payload(write), job_id=write.job_id)
     meta = _catalog_delta_written(report.metadata).meta
     _keep_rows_written(graph, writer_node, settings.write_mode, meta)
-    if existing is None and meta is not None:
+    if meta is None:
+        return df
+    if existing is None:
         _register_remote_table(catalog, run_id, user_id, settings, report.metadata.get("table_path") or dest_path, meta)
+        return df
+    refusal = _renew_remote_table(catalog, user_id, existing, meta)
+    if refusal is not None:
+        graph.flow_logger.get_node_logger(writer_node.node_id).warning(refusal)
     return df
 
 
@@ -881,6 +889,20 @@ def _register_remote_table(
             "size_bytes": meta.get("size_bytes"),
         },
     )
+
+
+def _renew_remote_table(catalog, user_id: int, existing: dict, meta: TableWriteMetadata) -> str | None:
+    """Give *catalog* the facts of a write to its table *existing*, from the write's own report *meta*.
+
+    The sentence for the log when it did not take them, never an error: the data is already committed, so the write
+    stands and the record there stays as it was until the next write.
+    """
+    try:
+        table_sources.record_write(catalog, -existing["id"], user_id, meta)
+    except Exception as e:
+        logger.warning("Could not renew the remote record of table %s", existing["name"], exc_info=True)
+        return f"Table '{existing['name']}' still shows in its catalog as it was before this write. {e}"
+    return None
 
 
 class PhysicalDestination(NamedTuple):
@@ -1154,8 +1176,9 @@ def write_staged_remote_table(
 
     What a kernel hands core for a schema of the remote catalog. Like a flow's run, the write asks that catalog once for
     its target, under a run of its own sealed to this server when it is one of that catalog's servers, writes on the
-    current context's backend, registers a new table there and ends the run. Whether *user_id* may write is that
-    catalog's answer; nothing is recorded in the local catalog.
+    current context's backend, registers a new table there or gives an existing one's record the write's facts
+    (``_renew_remote_table``), and ends the run. Whether *user_id* may write is that catalog's answer; nothing is
+    recorded in the local catalog.
 
     Raises:
         table_sources.Refused: The remote catalog refuses *user_id*.
@@ -1191,6 +1214,8 @@ def write_staged_remote_table(
             table_path = report.metadata.get("table_path") or dest_path
             _register_remote_table(catalog, run_id, user_id, settings, table_path, meta)
             existing = catalog.table_named(user_id, f"{schema}.{table_name}")
+        elif meta is not None:
+            _renew_remote_table(catalog, user_id, existing, meta)
     finally:
         table_sources.run_ends(run_id)
     return catalog.table(user_id, -existing["id"]).model_copy(update={"table_type": "virtual"})

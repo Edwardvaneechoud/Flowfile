@@ -5,9 +5,11 @@ import re
 import pytest
 
 from flowfile_core.configs.flow_log_format import FlowLogLine, read_log_line
+from flowfile_core.flowfile import catalog_cdc
 from flowfile_core.flowfile.flow_graph import FlowGraph, add_connection
 from flowfile_core.schemas import input_schema, transform_schema
 from flowfile_core.schemas.schemas import FlowParameter
+from shared.kafka import consumer
 
 from tests.flowfile.conftest import add_test_manual_input, create_test_graph
 
@@ -64,7 +66,9 @@ def test_a_good_run_says_what_each_node_did_and_how_the_run_ended(graph):
     assert not any("SubmitHints" in line.message or "_func" in line.message for line in lines)
 
     assert graph.run_graph().success
-    assert _of(_log(graph), 2) == ["Up to date: its result from an earlier run is used"]
+    again = _log(graph)
+    assert _of(again, 2) == ["Up to date: its result from an earlier run is used"]
+    assert _of(again, None)[-1].endswith(": 2 nodes succeeded")
 
 
 def test_a_failed_run_ends_as_failed_and_every_node_it_left_out_says_why(graph):
@@ -164,3 +168,21 @@ def test_a_node_behind_a_closed_gate_is_skipped_in_a_run_that_finished(graph):
     assert lines[-1].event == "run_finished"
     assert lines[-1].message.endswith(": 2 nodes succeeded, 1 skipped"), lines[-1].message
     assert _of(lines, 3) == ["Skipped: a gate before it sends no data its way"]
+
+
+@pytest.mark.parametrize("how", ["done", "not_finished", "failed"])
+def test_what_a_source_commits_after_the_run_is_said_on_its_node(graph, monkeypatch, how):
+    def commit(*_args, **_kwargs):
+        if how == "failed":
+            raise RuntimeError("no answer")
+
+    monkeypatch.setattr(consumer, "commit_offsets", commit)
+    monkeypatch.setattr(catalog_cdc, "commit_cursor", commit)
+    logger = graph.flow_logger
+
+    consumer.make_kafka_commit_callback(None, {0: 5}, 4, logger)(how != "not_finished")
+    catalog_cdc.make_cdc_commit_callback(1, "a", 7, 6, logger)(how != "not_finished")
+
+    said = [(line.node_id, line.message) for line in _log(graph)][-2:]
+    assert [node_id for node_id, _ in said] == [4, 6]
+    assert "Kafka offsets" in said[0][1] and "change cursor" in said[1][1].lower()

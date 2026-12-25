@@ -88,7 +88,9 @@ export function useLogStream(shown: () => boolean = () => false) {
         onData: (data) => {
           receivedLine = true;
           try {
-            appendLine(entries.value, JSON.parse(data) as StreamedLine);
+            // A core from before structured lines sends each as its text.
+            const line = JSON.parse(data) as StreamedLine | string;
+            appendLine(entries.value, typeof line === "string" ? { message: line } : line);
             triggerRef(entries);
           } catch (error) {
             console.error("Error parsing log data:", error);

@@ -46,6 +46,7 @@ from flowfile_core.schemas.catalog_schema import (
     FlowSummary,
     NamespaceOut,
 )
+from shared.dtype_utils import dtype_text
 from shared.iceberg_utils import IcebergCatalogRef, IcebergTableRef, client_credentials_sign_in
 
 if TYPE_CHECKING:
@@ -475,7 +476,7 @@ class ExternalCatalogService:
             name=name,
             reference=f"{namespace.name}.{schema.name}.{name}",
             table=f"{schema.name}.{name}",
-            columns=[ColumnSchema(name=column, dtype=str(dtype)) for column, dtype in described.columns.items()],
+            columns=[ColumnSchema(name=column, dtype=dtype_text(dtype)) for column, dtype in described.columns.items()],
             format_version=described.format_version,
             location=described.location,
             partitioned_by=list(described.partitioned_by),
@@ -681,7 +682,7 @@ def kernel_table(db: Session, reference: str, namespace_id: int | None, user_id:
         qualified_name=outside.reference,
         owner_id=row.owner_id,
         is_remote_storage=True,
-        schema_columns=[ColumnSchema(name=name, dtype=str(dtype)) for name, dtype in columns.items()],
+        schema_columns=[ColumnSchema(name=name, dtype=dtype_text(dtype)) for name, dtype in columns.items()],
         column_count=len(columns),
         table_type="virtual",
         created_at=row.created_at,

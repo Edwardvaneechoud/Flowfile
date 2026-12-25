@@ -61,7 +61,9 @@ class FieldOut(_ViewOut):
 
 class MetricOut(_ViewOut):
     """A table's metric: the accepted definition when there is one, else the newest proposed one. ``pending_group`` is
-    the review group of an open edit beside it; ``can_remove`` what glosslayer's policy answers this caller."""
+    the review group of an open edit beside it; ``can_remove`` what glosslayer's policy answers this caller;
+    ``approved_by_name`` the approver's name when they are a person of this catalog (``SemanticModelService.people``).
+    """
 
     key: str
     name: str
@@ -78,6 +80,7 @@ class MetricOut(_ViewOut):
     status: FactStatus
     version: int | None = None
     approved_by: str | None = Field(None, validation_alias=AliasChoices("approved_by", "accepted_by"))
+    approved_by_name: str | None = None
     approved_at: datetime | None = Field(None, validation_alias=AliasChoices("approved_at", "accepted_at"))
     group: str | None = None
     pending_group: str | None = None
@@ -141,10 +144,14 @@ class SemanticModelOut(SemanticModelUpdate):
     namespace_id: int
     level: int
     key: str
+    facts: dict[str, FactOut] = Field(default_factory=dict)
+    """The shown fact behind the model's own name, description and instructions, so one that waits is marked."""
     tables: list[SemanticTableOut] = Field(default_factory=list)
     joins: list[JoinOut] = Field(default_factory=list)
     progress: SemanticModelSummary = Field(default_factory=SemanticModelSummary)
     can_manage: bool = False
+    can_write: bool = False
+    """Whether the caller may propose facts here; the editor offers its write controls only then."""
     review_mode: Literal["solo", "team"] = "solo"
 
 
@@ -205,7 +212,13 @@ ProposalIn = Annotated[
 
 
 class ProposalsIn(BaseModel):
+    """``stated_by`` says who stated the facts when the person sending them did not: ``rules`` or
+    ``ai:<provider>/<model>``. It only lowers trust: such facts wait for review whoever sends them, and keep it as
+    their source. ``comment`` goes into each fact's rationale."""
+
     proposals: list[ProposalIn]
+    stated_by: str | None = Field(default=None, pattern=r"^(rules|ai:\S+)$", max_length=200)
+    comment: str | None = Field(default=None, max_length=1000)
 
 
 class ReviewAction(BaseModel):
@@ -233,7 +246,9 @@ class ReviewResultOut(BaseModel):
 
 class ReviewItemOut(FactOut):
     """One entry of the review queue. A join or a metric is one entry for its whole group: ``group_facts`` holds
-    all of its open facts, this entry's own fields are the first of them."""
+    all of its open facts, this entry's own fields are the first of them. ``source_name`` is the name of the person who
+    stated it, when the source is one this catalog knows; ``created_by_name`` likewise the person who sent it, which
+    differs from the source when they sent the words of rules or an AI (``ProposalsIn.stated_by``)."""
 
     subject: str
     subject_kind: Literal["model", "dataset", "field", "relationship", "metric", "type"]
@@ -241,6 +256,8 @@ class ReviewItemOut(FactOut):
     table: str | None = None
     table_id: int | None = Field(None, validation_alias=AliasChoices("table_id", "table_uid"))
     column: str | None = None
+    source_name: str | None = None
+    created_by_name: str | None = None
     group_facts: list[FactOut] = Field(default_factory=list)
 
 
@@ -296,13 +313,38 @@ class DataRulesRunIn(BaseModel):
 
 
 class DataRulesRunOut(BaseModel):
-    """A run of data rules; ``run_id`` is ``None`` when no rule ran."""
+    """A run of data rules; ``run_id`` is ``None`` when no rule ran, and when the remote catalog that keeps the model
+    did not keep the results."""
 
     run_id: str | None = None
     tables: list[DataRuleTableOut] = Field(default_factory=list)
 
 
+class DataRuleResultIn(BaseModel):
+    """What a run made elsewhere found for one rule of a column; the rest of ``DataRuleResultOut`` is the ledger's."""
+
+    column: str
+    rule: dict[str, Any]
+    failed_rows: int = Field(ge=0)
+    total_rows: int = Field(ge=0)
+    error: str | None = None
+
+
+class DataRuleTableIn(BaseModel):
+    table_id: int
+    results: list[DataRuleResultIn]
+
+
+class DataRuleResultsIn(BaseModel):
+    """A run's results from the install that computed them, for the catalog that keeps the model to keep."""
+
+    tables: list[DataRuleTableIn]
+
+
 class SemanticEventOut(BaseModel):
+    """One event of a subject's history; ``actor_name`` is the actor's name when they are a person of this catalog,
+    ``stated_by`` the source of a proposal the actor sent but did not state (rules, an AI)."""
+
     seq: int | None = None
     id: str
     ts: datetime
@@ -310,9 +352,21 @@ class SemanticEventOut(BaseModel):
     assertion_id: str
     attribute: str | None = None
     actor: str
+    actor_name: str | None = None
     via: str | None = None
+    stated_by: str | None = None
     comment: str | None = None
     value: Any = None
+
+
+class SemanticFactsOut(BaseModel):
+    """``GET …/semantic-model/facts``: the namespace's live facts as the ledger holds them for the caller, each as
+    glosslayer's ``Assertion.to_dict`` (a value withheld from them ``redacted``), a schema's with its catalog's joins.
+    Enough to load a ledger in memory (``catalog/semantic/remote.py``); ``key`` is the namespace's path."""
+
+    namespace_id: int
+    key: str
+    assertions: list[dict[str, Any]] = Field(default_factory=list)
 
 
 class SemanticSyncOut(BaseModel):

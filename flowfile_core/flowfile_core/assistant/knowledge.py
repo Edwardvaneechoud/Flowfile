@@ -62,6 +62,7 @@ MAX_TOKENS = 300
 TEXT_CHARS = 1000
 EXAMPLES = 3
 NO_TABLE = "This answer read no catalog table to keep a fact on."
+IN_ITS_MODEL = "This answer read tables of a remote catalog. Propose it in the schema's semantic model."
 NOT_WRITABLE = "You may not change the semantic model of these schemas."
 NOT_A_PLACE = "That is not a place this answer read."
 NO_TEXT = "Write the fact before saving it."
@@ -220,8 +221,13 @@ def _pairs(left: int, left_columns: Sequence[str], right: int, right_columns: Se
 
 
 def read(service: SemanticModelService, code: str | None, sources: Sequence[dict[str, Any]]) -> Knowledge:
-    """What the answer with this kept ``code`` and these ``sources`` offers the person behind ``service``."""
-    tables = _tables(service, [int(t["table_id"]) for t in sources if t.get("table_id")])
+    """What the answer with this kept ``code`` and these ``sources`` offers the person behind ``service``. An answer
+    that read a table a remote catalog keeps offers nothing but where to go (``IN_ITS_MODEL``): a fact, join or
+    metric of such a table is proposed in its schema's own semantic model."""
+    table_ids = [int(t["table_id"]) for t in sources if t.get("table_id")]
+    if any(table_id < 0 for table_id in table_ids):
+        return Knowledge(False, IN_ITS_MODEL)
+    tables = _tables(service, table_ids)
     if not tables:
         return Knowledge(False, NO_TABLE)
     if not any(t.writable for t in tables.values()):

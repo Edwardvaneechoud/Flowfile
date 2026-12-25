@@ -188,6 +188,14 @@ describe("reading an entry", () => {
     },
   );
 
+  it("reads a card's question over a remote catalog's table, with the name kept for it", () => {
+    const body = { ...askBody, table_ids: [-3, 7], table_names: { "-3": "lake.trade.invoices" } };
+    expect(parseAssistantEntry({ kind: "askFromCard", body })).toEqual({
+      kind: "askFromCard",
+      body,
+    });
+  });
+
   it.each([
     ["an unknown kind", { kind: "format" }],
     ["a kind inherited from Object", { kind: "toString" }],
@@ -213,6 +221,14 @@ describe("reading an entry", () => {
       { kind: "askFromCard", body: { ...askBody, turns: [{ role: "system", content: "x" }] } },
     ],
     ["an ask table id of 0", { kind: "askFromCard", body: { ...askBody, table_ids: [0] } }],
+    [
+      "an ask table id that is no whole number",
+      { kind: "askFromCard", body: { ...askBody, table_ids: [1.5] } },
+    ],
+    [
+      "an ask whose table name is no text",
+      { kind: "askFromCard", body: { ...askBody, table_names: { "-3": 4 } } },
+    ],
     ["a list", []],
     ["null", null],
   ])("refuses %s", (_label, value) => {

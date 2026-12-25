@@ -210,6 +210,79 @@ describe("LogViewer", () => {
     expect(tops).toEqual([900, 900]);
   });
 
+  it("a drag of the scrollbar leaves the end though a line arrived after it was pressed", async () => {
+    write(...LOG);
+    const el = await mountViewer();
+    const box = el.querySelector(".log-lines") as HTMLElement;
+    let height = 2000;
+    let top = 1850;
+    Object.defineProperty(box, "scrollHeight", { get: () => height });
+    Object.defineProperty(box, "clientHeight", { get: () => 150 });
+    Object.defineProperty(box, "scrollTop", {
+      get: () => top,
+      set: (v: number) => (top = Math.min(v, height - 150)),
+    });
+    box.dispatchEvent(new Event("pointerdown"));
+    height = 2100;
+    write(node(1, "Still reading"));
+    await settle();
+    expect(top).toBe(1950);
+    box.dispatchEvent(new Event("scroll")); // the viewer's own
+
+    top = 1200;
+    box.dispatchEvent(new Event("scroll"));
+    height = 2200;
+    write(node(1, "And reading"));
+    await settle();
+    expect(top).toBe(1200);
+
+    // Back at the end and released, the viewer follows again and its own scrolling is not taken for the reader's.
+    top = 2050;
+    box.dispatchEvent(new Event("scroll"));
+    window.dispatchEvent(new Event("pointerup"));
+    height = 2300;
+    write(node(1, "More"));
+    await settle();
+    expect(top).toBe(2150);
+    top = 100;
+    box.dispatchEvent(new Event("scroll"));
+    height = 2400;
+    write(node(1, "The last"));
+    await settle();
+    expect(top).toBe(2250);
+  });
+
+  it("a scrollbar pulled back down follows again though a line arrived just then", async () => {
+    write(...LOG);
+    const el = await mountViewer();
+    const box = el.querySelector(".log-lines") as HTMLElement;
+    let height = 2000;
+    let top = 1850;
+    Object.defineProperty(box, "scrollHeight", { get: () => height });
+    Object.defineProperty(box, "clientHeight", { get: () => 150 });
+    Object.defineProperty(box, "scrollTop", { get: () => top, set: (v: number) => (top = v) });
+    const drag = (to: number) => {
+      top = to;
+      box.dispatchEvent(new Event("scroll"));
+    };
+    const grow = async (by: number) => {
+      write(node(1, "Still reading"));
+      await settle();
+      height += by;
+    };
+    box.dispatchEvent(new Event("pointerdown"));
+    drag(1200);
+    await grow(23);
+    expect(top).toBe(1200);
+    drag(1500);
+    await grow(23);
+    expect(top, "not yet at the end").toBe(1500);
+
+    drag(1873); // the end before that last line
+    await grow(23);
+    expect(top).toBe(2046);
+  });
+
   it("a filter that shortens the list neither starts following nor loses the reader's place", async () => {
     write(...LOG);
     const el = await mountViewer();

@@ -37,6 +37,14 @@ The module defines the hooks it needs and no others (``HOOKS``):
   neither ``None`` nor a list is left out. A ``refusal`` only guides the dialogs: no save route refuses a schema
   for it, so what must keep a flow out is enforced elsewhere. Core does not catch what it raises; it answers
   ``GET /catalog/save-places``, a sync route, so it may wait on a controller.
+- ``project_note(user_id, project)``: one line about the project a person has open, or ``None``. ``project`` is
+  ``{"name", "branch", "remote"}``: ``branch`` is ``None`` on no branch, ``remote`` ``None`` without one, else its
+  address with no user name, password or token in it. The answer is a dict of ``note`` (at most 500 characters) and,
+  if it has one, ``link``, a dict of ``label`` (at most 100) and ``url`` (http or https). The project panel shows it as
+  text beside the branch, and asks again whenever it reads the branches, so after a push, a pull and a saved version.
+  What it raises, and an answer without that shape, count as ``None``. ``remote`` can be a folder on this machine. It
+  answers ``GET /project/note``, a sync route, so it may wait on a controller, but core never stops it and each ask
+  holds a thread until it returns: a hook that calls out sets a limit of its own, under the 8 seconds the panel waits.
 
 - ``ai_policy()``: the AI policy this server is held to, a dict in the shape of
   ``flowfile_core.ai.policy.AiPolicy`` (any of ``providers``, ``models``, ``personal_keys``, ``send_values``,
@@ -47,6 +55,11 @@ The module defines the hooks it needs and no others (``HOOKS``):
   any of ``api_base``, ``default_model`` and ``models``, or ``None`` for the one its administrator saved, if any.
   Core uses it for a person who has no key of their own (or whose own key the policy leaves unused), stores none of
   it and answers the key on no route.
+- ``schedules_note(user_id)``: one sentence that says where a schedule made on this server runs, or ``None``. The editor
+  shows it where it would say "Scheduler not running", and in the create dialog for a schedule at set times only: one
+  that waits for a table is started by core itself when the table is written here. Asked only while this server's own
+  scheduler is not running, each time the catalog reads the scheduler's state, which its page does again and again, so
+  it answers from memory. What it raises, and an answer that is no sentence, count as ``None``.
 
 and may set ``caller_issuer`` and ``sealer``, the words a refusal names it by, and ``ai_policy_set_by``, the words
 that say who sets the AI policy.
@@ -90,8 +103,10 @@ HOOKS = frozenset(
         "open_sealed",
         "task_time_limit",
         "save_places",
+        "project_note",
         "ai_policy",
         "ai_provider",
+        "schedules_note",
     }
 )
 
