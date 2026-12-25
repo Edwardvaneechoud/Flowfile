@@ -448,7 +448,7 @@ async def _chat_for(db: Session, session: sessions.AgentSession, flow, turns: Se
     """The earlier chat turns the model that answers may read (:func:`turns_that_may_go`), no reply naming a column
     kept from AI in the flow or in a catalog table the run was given or offered."""
     tables = {*session.catalog_table_ids, *(table["id"] for table in session.catalog_offered)}
-    kept = await asyncio.to_thread(kept_columns, db, flow, tables)
+    kept = await asyncio.to_thread(kept_columns, db, flow, session.user_id, tables)
     chat = turns_that_may_go(turns, session.send_values, kept)
     session.chat_values = session.chat_values or any(holds_values(turn) for turn in chat)
     return chat

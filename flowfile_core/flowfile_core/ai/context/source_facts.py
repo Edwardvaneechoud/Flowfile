@@ -26,6 +26,8 @@ from typing import Any
 
 import polars as pl
 
+from shared.dtype_utils import dtype_text
+
 logger = logging.getLogger(__name__)
 
 ROWS_READ = 200_000
@@ -234,7 +236,7 @@ def _measure(plan: pl.LazyFrame, backend: Any, separator: str | None = None) -> 
     columns = tuple(
         ColumnFacts(
             name=name,
-            dtype=str(dtype.base_type()) if not dtype.is_nested() else str(dtype),
+            dtype=dtype_text(dtype.base_type() if not dtype.is_nested() else dtype),
             missing=row.get(f"missing_{i}") or 0,
             different=row.get(f"different_{i}") or 0,
             values=_masked(row.get(f"values_{i}") or [], dtype),

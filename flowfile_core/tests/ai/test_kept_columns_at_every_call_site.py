@@ -126,3 +126,26 @@ def test_a_restricted_column_is_named_in_no_prompt_of_the_agent_or_the_builders(
         drop_world(world)
     assert any("region" in text for text in seen)
     assert not [text for text in seen if "card_number" in text]
+
+
+def test_an_earlier_reply_naming_a_kept_column_of_a_table_the_run_was_given_goes_to_no_model() -> None:
+    import asyncio
+    from types import SimpleNamespace
+
+    from flowfile_core.database.connection import get_db_context
+
+    world = build_world(owner_id=1)
+    try:
+        say(world.field("orders", "card_number"), "confidentiality", "restricted")
+        session = SimpleNamespace(
+            user_id=1, catalog_table_ids=[world.orders_id], catalog_offered=[], send_values=True, chat_values=False
+        )
+        turns = [
+            SimpleNamespace(role="assistant", content="card_number is text.", values=False),
+            SimpleNamespace(role="assistant", content="region is text.", values=False),
+        ]
+        with get_db_context() as db:
+            chat = asyncio.run(agent_routes._chat_for(db, session, SimpleNamespace(nodes=[]), turns))
+    finally:
+        drop_world(world)
+    assert [turn.content for turn in chat] == ["region is text."]

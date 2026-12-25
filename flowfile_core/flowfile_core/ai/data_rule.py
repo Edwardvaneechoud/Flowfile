@@ -154,10 +154,14 @@ def turns_that_may_go(turns: Iterable[Any], values: bool, kept: Iterable[str] = 
     """The earlier turns of a conversation (each with ``role`` and ``content``) a model may read: all of them when
     ``values`` (:func:`may_send_values` for that model), else the person's own and the assistant turns that are exactly
     one of :data:`APP_LINES` or that the browser marks as written with no data (``values`` false on the turn). An
-    assistant turn that names a column of ``kept`` (kept from AI) goes to no model."""
+    assistant turn that names a column of ``kept`` (kept from AI) goes to no model, and none but the app's lines while
+    a kept table's columns are not known (:func:`columns_not_known`)."""
     kept = list(kept)
+    unknown = columns_not_known(kept)
 
     def may_go(turn: Any) -> bool:
+        if unknown:
+            return turn.content in APP_LINES
         return (values or not holds_values(turn)) and not names_any(turn.content, kept)
 
     return [t for t in turns if t.role == "user" or may_go(t)]
@@ -595,9 +599,7 @@ def columns_not_known(kept: Iterable[str]) -> bool:
     return any(name.startswith(_EVERY_COLUMN_OF) for name in kept)
 
 
-def kept_columns(
-    db: Any, graph: Any, user_id: int | None = None, table_ids: Iterable[int] = ()
-) -> frozenset[str]:
+def kept_columns(db: Any, graph: Any, user_id: int | None = None, table_ids: Iterable[int] = ()) -> frozenset[str]:
     """The names of the columns ``graph``'s Catalog Reader nodes read that are kept from AI, with every name the flow
     derives from one of them, and those of the catalog tables ``table_ids``, which no node reads yet; a whole table
     kept back names all of its columns. A virtual table also checks its
@@ -616,7 +618,7 @@ def kept_columns(
         return with_derived(graph, remote_kept)
     virtual_sources = virtual_source_ids(db, direct_ids)
     all_ids = sorted(set(direct_ids) | {sid for s in virtual_sources.values() for sid in s})
-    withheld = withheld_for(db, all_ids)
+    withheld = withheld_for(db, all_ids, user_id)
     local_kept, complete = all_local_kept_names(db) if virtual_sources else (frozenset(), True)
     if not withheld and not local_kept and complete:
         return with_derived(graph, remote_kept)
@@ -624,7 +626,8 @@ def kept_columns(
     for node, ids in readers.items():
         for table_id in ids:
             if withheld.whole_table(table_id):
-                names.update(_reader_columns(db, node, table_id))
+                # A remote catalog's table named by id has no row here to list its columns.
+                names.update(_reader_columns(db, node, table_id) or {f"{_EVERY_COLUMN_OF}table {table_id}"})
             else:
                 names.update(withheld.columns.get(table_id, ()))
             if table_id in virtual_sources:
@@ -663,11 +666,11 @@ class _Reader:
     node_schema: None = None
 
 
-def kept_columns_of_reader(settings: dict[str, Any]) -> frozenset[str]:
+def kept_columns_of_reader(settings: dict[str, Any], user_id: int | None = None) -> frozenset[str]:
     """The names of the columns kept from AI in what a Catalog Reader node with ``settings`` reads, a node a change
-    adds or edits and the canvas does not have yet."""
+    adds or edits and the canvas does not have yet; a remote catalog's table as ``user_id`` reads its facts."""
     reader = _Reader(NodeCatalogReader.model_validate(settings))
-    return flow_kept_columns(SimpleNamespace(nodes=[reader]))
+    return flow_kept_columns(SimpleNamespace(nodes=[reader]), user_id)
 
 
 def with_derived(graph: Any, names: Iterable[str]) -> frozenset[str]:

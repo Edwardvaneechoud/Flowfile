@@ -404,17 +404,18 @@ class _RejectedLiveApply(Exception):
         self.result = result
 
 
-def _kept_by_reader(flow: FlowGraph, result: Any) -> frozenset[str]:
+def _kept_by_reader(flow: FlowGraph, result: Any, user_id: int | None) -> frozenset[str]:
     """The column names kept from AI that a Read from Catalog step this call added or changed brings into the run."""
     if result.status == "rejected":
         return frozenset()
     payload = result.staged_node_payload or {}
     if payload.get("node_type") == "catalog_reader":
-        return data_rule.kept_columns_of_reader(payload.get("new_settings") or payload.get("settings") or {})
+        settings = payload.get("new_settings") or payload.get("settings") or {}
+        return data_rule.kept_columns_of_reader(settings, user_id)
     node = flow.get_node(result.node_id) if not payload and result.node_id is not None else None
     if node is None or node.node_type != "catalog_reader":
         return frozenset()
-    return data_rule.flow_kept_columns(flow)
+    return data_rule.flow_kept_columns(flow, user_id)
 
 
 def _dispatch_tool_call(**kwargs: Any) -> tuple[Any, Any]:
@@ -1520,7 +1521,7 @@ async def _run_planner_loop(
                 )
                 continue
 
-            of_reader = await asyncio.to_thread(_kept_by_reader, flow, result)
+            of_reader = await asyncio.to_thread(_kept_by_reader, flow, result, session.user_id)
             if of_reader:
                 session.kept_columns = sorted({*session.kept_columns, *of_reader})
 
