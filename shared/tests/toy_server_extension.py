@@ -74,6 +74,13 @@ def open_sealed(sealed, required):
     return {"kind": "secret", "name": "toy", "value": "opened by the toy"}
 
 
+def project_note(user_id, project):
+    note = _called("project_note", user_id, dict(project))
+    if isinstance(note, Exception):
+        raise note
+    return note
+
+
 def save_places(user, schemas):
     return _called("save_places", getattr(user, "id", None), [dict(row) for row in schemas])
 
