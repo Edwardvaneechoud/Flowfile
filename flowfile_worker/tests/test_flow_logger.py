@@ -81,6 +81,7 @@ def test_a_record_is_posted_with_its_node_beside_the_message_and_one_of_cores_le
         return SimpleNamespace(status_code=200, text="")
 
     monkeypatch.setattr(requests, "post", post)
+    monkeypatch.setattr(internal_token, "_token", None)
     monkeypatch.setenv("FLOWFILE_INTERNAL_TOKEN", "token")
     logger = get_worker_logger(flowfile_flow_id=501, flowfile_node_id=8)
 

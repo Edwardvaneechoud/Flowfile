@@ -110,6 +110,14 @@ describe("useLogStream", () => {
     expect(api.errorMessage.value).toBeNull();
   });
 
+  it("shows the lines of an older core, which sends each as its text", async () => {
+    const api = mount();
+    api.ensureRead();
+    await settle();
+    h.streams[0].onData(JSON.stringify("2026-12-21 14:03:05,120 - INFO - Starting"));
+    expect(messages(api)).toEqual(["2026-12-21 14:03:05,120 - INFO - Starting"]);
+  });
+
   it("whoever watches the records hears of each line, a further line of the last record included", async () => {
     const api = mount();
     api.ensureRead();

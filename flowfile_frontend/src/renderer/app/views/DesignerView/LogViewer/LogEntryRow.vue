@@ -1,7 +1,7 @@
 <script setup lang="ts">
 // One record of the log: when, which node, what; a long plan or listing stays folded until asked for.
 import { computed, ref } from "vue";
-import { severityOf, type LogEntry } from "./logLines";
+import { badgeOf, severityOf, type LogEntry } from "./logLines";
 
 const FOLD_FROM = 4;
 
@@ -27,10 +27,7 @@ const severity = computed(() => severityOf(props.entry));
 const foldable = computed(() => severity.value !== "error" && props.detailCount >= FOLD_FROM);
 const folded = computed(() => foldable.value && !opened.value && !props.detailFound);
 const detailText = computed(() => props.entry.detail.slice(0, props.detailCount).join("\n"));
-const badge = computed(() => {
-  if (severity.value) return severity.value === "error" ? "Error" : "Warning";
-  return props.entry.level === "DEBUG" ? "Debug" : "";
-});
+const badge = computed(() => badgeOf(props.entry));
 const RUN_END = {
   run_started: "",
   run_finished: "flow-done",

@@ -2125,12 +2125,13 @@ class ExecutionMixin(GraphMixinBase):
         """Log how the run ended: its outcome, how long it took and what became of its nodes."""
         results = self.latest_run_info.node_step_result
         success, cancelled = self._run_outcome(self.latest_run_info)
-        ran = sum(bool(nr.success) and not nr.skipped for nr in results)
+        # A node whose earlier result still holds succeeded without running.
+        succeeded = sum(bool(nr.success) and not nr.skipped for nr in results)
         failed = sum(nr.success is False for nr in results)
         skipped = sum(nr.skipped for nr in results)
         stopped = sum(nr.cancelled for nr in results)
-        not_run = number_of_nodes - ran - failed - skipped - stopped
-        parts = [count(ran, "node") + " ran"]
+        not_run = number_of_nodes - succeeded - failed - skipped - stopped
+        parts = [count(succeeded, "node") + " succeeded"]
         others = ((failed, "failed"), (stopped, "stopped"), (skipped, "skipped"), (not_run, "not run"))
         parts += [f"{number:,} {what}" for number, what in others if number]
         event = "run_finished" if success else "run_cancelled" if cancelled else "run_failed"

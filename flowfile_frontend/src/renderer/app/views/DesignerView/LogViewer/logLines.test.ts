@@ -79,6 +79,13 @@ describe("the filter", () => {
       2, 3,
     ]);
   });
+
+  it("searches the level and the time a row shows", () => {
+    expect(found({ search: "error" })).toEqual([2]);
+    expect(found({ search: "warning" })).toEqual([3]);
+    expect(found({ search: "14:03" })).toEqual([2]);
+    expect(found({ search: "14" })).toEqual([]);
+  });
 });
 
 describe("sourceOptions", () => {

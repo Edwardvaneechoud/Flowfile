@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, ref, watch } from "vue";
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import { useDrawerStore } from "../../../stores/drawer-store";
 import { useEditorStore } from "../../../stores/editor-store";
 import { useFlowStore } from "../../../stores/flow-store";
@@ -40,6 +40,11 @@ const container = ref<HTMLElement | null>(null);
 const following = ref(true);
 // Only the reader's own scrolling starts or ends following: a filter, or lines arriving in bursts, scroll it too.
 let readerMoved = false;
+// A pointer pressed on the log may be dragging its scrollbar: a line arriving meanwhile does not end that.
+let held = false;
+let lastTop = 0;
+// The end of the list before its newest lines: a scrollbar pulled right down stops there when they came just then.
+let endBefore = Infinity;
 // Where the reader was when the first filter went on, to go back to once all are off.
 let place: number | null = null;
 let rerun = false;
@@ -206,7 +211,7 @@ function canLocate(nodeId: number | null) {
 
 async function bottom() {
   jumpPending = false;
-  readerMoved = false;
+  readerMoved = held;
   following.value = true;
   if (rowsBelow.value) {
     drawLastRows();
@@ -219,12 +224,26 @@ function onReaderInput() {
   jumpPending = false;
   readerMoved = true;
 }
+function onPress() {
+  held = true;
+  onReaderInput();
+}
+// A move with no button down ends a press whose release the browser did not report.
+const RELEASES = ["pointerup", "touchend", "pointermove"] as const;
+function onRelease(event: Event) {
+  if (event.type !== "pointermove" || !(event as PointerEvent).buttons) held = false;
+}
+onMounted(() => RELEASES.forEach((type) => window.addEventListener(type, onRelease)));
+onUnmounted(() => RELEASES.forEach((type) => window.removeEventListener(type, onRelease)));
 function onScroll() {
   const el = container.value;
   // Emptying the log for a re-read scrolls it too; that is not the reader following the end.
+  const pulledDown = held && !!el && el.scrollTop > lastTop;
+  lastTop = el?.scrollTop ?? 0;
   if (jumpPending) return;
   if (!el || !props.active || !readerMoved) return;
-  following.value = !rowsBelow.value && el.scrollHeight - el.scrollTop - el.clientHeight <= 4;
+  const atEnd = el.scrollHeight - el.scrollTop - el.clientHeight <= 4;
+  following.value = !rowsBelow.value && (atEnd || (pulledDown && el.scrollTop >= endBefore - 4));
 }
 /** The record at the top of the view. */
 function topRecord() {
@@ -253,6 +272,7 @@ async function scrollToRecord(index: number, offset = 0) {
 function showEarlier() {
   const top = topRecord();
   const added = Math.min(ROWS, firstRow.value);
+  endBefore = Infinity;
   firstRow.value -= added;
   rowCount.value += added;
   following.value = false;
@@ -305,6 +325,8 @@ watch(
   [visible, sources, severities, search],
   ([rows, ...filters], [, ...before]) => {
     const refiltered = filters.some((value, i) => value !== before[i]);
+    const el = container.value;
+    endBefore = el && !refiltered ? el.scrollHeight - el.clientHeight : Infinity;
     if (following.value || refiltered || firstRow.value > rows.length) drawLastRows();
   },
   { immediate: true },
@@ -468,7 +490,7 @@ defineExpose({ startStreamingLogs, stopStreamingLogs, clearLogs });
       role="region"
       @scroll="onScroll"
       @wheel.passive="onReaderInput"
-      @pointerdown="onReaderInput"
+      @pointerdown="onPress"
       @keydown="onReaderInput"
     >
       <div v-if="!entries.length && !errorMessage" class="log-empty">

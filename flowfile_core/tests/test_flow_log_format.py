@@ -85,7 +85,7 @@ def test_a_line_of_an_older_worker_still_names_its_node():
 def test_only_a_flows_own_records_open_and_close_a_run():
     start = "2026-12-22 08:22:39,814 - INFO - "
     assert read_log_line(f"{start}Run started: 3 nodes").event == "run_started"
-    assert read_log_line(f"{start}Run cancelled after 2 s: 1 node ran").event == "run_cancelled"
+    assert read_log_line(f"{start}Run cancelled after 2 s: 1 node succeeded").event == "run_cancelled"
     assert read_log_line(f"{start}Node ID: 5 - Run started").event is None
     assert read_log_line(f"{start}Node ID: -1 - x").node_id is None
 

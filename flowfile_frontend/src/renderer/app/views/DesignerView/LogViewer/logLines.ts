@@ -71,6 +71,13 @@ export const severityOf = (entry: LogEntry): LogSeverity | null => {
   return entry.level === "WARNING" ? "warning" : null;
 };
 
+/** What a row shows its level as; empty for an ordinary one. */
+export const badgeOf = (entry: LogEntry): string => {
+  const severity = severityOf(entry);
+  if (severity) return severity === "error" ? "Error" : "Warning";
+  return entry.level === "DEBUG" ? "Debug" : "";
+};
+
 export const sourceOf = (entry: LogEntry): LogSource => entry.nodeId ?? "flow";
 
 /** Who wrote in the log, the flow first and then nodes in the order they first did; a picked one always stays. */
@@ -120,6 +127,9 @@ export function matchesFilter(
     !search ||
     entry.message.toLowerCase().includes(search) ||
     nameOf(entry).toLowerCase().includes(search) ||
+    badgeOf(entry).toLowerCase().includes(search) ||
+    // A plain number is looked for in the messages alone: every row has a time.
+    (search.includes(":") && entry.time.includes(search)) ||
     detailMatches(entry, search)
   );
 }

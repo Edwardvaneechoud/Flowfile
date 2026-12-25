@@ -5,9 +5,11 @@ import re
 import pytest
 
 from flowfile_core.configs.flow_log_format import FlowLogLine, read_log_line
+from flowfile_core.flowfile import catalog_cdc
 from flowfile_core.flowfile.flow_graph import FlowGraph, add_connection
 from flowfile_core.schemas import input_schema, transform_schema
 from flowfile_core.schemas.schemas import FlowParameter
+from shared.kafka import consumer
 
 from tests.flowfile.conftest import add_test_manual_input, create_test_graph
 
@@ -57,14 +59,16 @@ def test_a_good_run_says_what_each_node_did_and_how_the_run_ended(graph):
     lines = _log(graph)
     assert [line.event for line in lines if line.event] == ["run_started", "run_finished"]
     assert _of(lines, None)[0] == "Run started: 2 nodes"
-    assert re.fullmatch(r"Run finished in [\d.]+ m?s: 2 nodes ran", _of(lines, None)[-1])
+    assert re.fullmatch(r"Run finished in [\d.]+ m?s: 2 nodes succeeded", _of(lines, None)[-1])
     started, *_, finished = _of(lines, 2)
     assert started == 'Running formula on backend "local" (it has no finished result with these settings and inputs)'
     assert finished.startswith("Finished in ")
     assert not any("SubmitHints" in line.message or "_func" in line.message for line in lines)
 
     assert graph.run_graph().success
-    assert _of(_log(graph), 2) == ["Up to date: its result from an earlier run is used"]
+    again = _log(graph)
+    assert _of(again, 2) == ["Up to date: its result from an earlier run is used"]
+    assert _of(again, None)[-1].endswith(": 2 nodes succeeded")
 
 
 def test_a_failed_run_ends_as_failed_and_every_node_it_left_out_says_why(graph):
@@ -77,7 +81,7 @@ def test_a_failed_run_ends_as_failed_and_every_node_it_left_out_says_why(graph):
 
     lines = _log(graph)
     assert lines[-1].event == "run_failed" and lines[-1].level == "ERROR"
-    assert re.search(r": 1 node ran, 1 failed, 2 not run$", lines[-1].message), lines[-1].message
+    assert re.search(r": 1 node succeeded, 1 failed, 2 not run$", lines[-1].message), lines[-1].message
     [error] = [line for line in lines if line.node_id == 2 and line.level == "ERROR"]
     assert error.message.startswith("Failed: ") and "no_such_column" in error.message
     assert not any(message.startswith("Finished") for message in _of(lines, 2))
@@ -114,7 +118,7 @@ def test_a_cancelled_run_ends_as_cancelled_and_counts_the_node_it_stopped(graph,
 
     lines = _log(graph)
     assert (lines[-1].event, lines[-1].level) == ("run_cancelled", "INFO")
-    assert lines[-1].message.endswith(": 1 node ran, 1 stopped, 1 not run"), lines[-1].message
+    assert lines[-1].message.endswith(": 1 node succeeded, 1 stopped, 1 not run"), lines[-1].message
     assert _of(lines, 2)[-1] == "Cancelled"
 
 
@@ -133,7 +137,7 @@ def test_a_run_of_some_nodes_says_how_many_of_how_many(graph):
     assert graph.run_graph(node_ids=[1]).success
     flow_lines = _of(_log(graph), None)
     assert flow_lines[0] == "Run started: 1 of 2 nodes"
-    assert flow_lines[-1].endswith(": 1 node ran")
+    assert flow_lines[-1].endswith(": 1 node succeeded")
 
 
 def test_a_fetch_says_how_long_its_node_took(graph):
@@ -162,5 +166,23 @@ def test_a_node_behind_a_closed_gate_is_skipped_in_a_run_that_finished(graph):
 
     lines = _log(graph)
     assert lines[-1].event == "run_finished"
-    assert lines[-1].message.endswith(": 2 nodes ran, 1 skipped"), lines[-1].message
+    assert lines[-1].message.endswith(": 2 nodes succeeded, 1 skipped"), lines[-1].message
     assert _of(lines, 3) == ["Skipped: a gate before it sends no data its way"]
+
+
+@pytest.mark.parametrize("how", ["done", "not_finished", "failed"])
+def test_what_a_source_commits_after_the_run_is_said_on_its_node(graph, monkeypatch, how):
+    def commit(*_args, **_kwargs):
+        if how == "failed":
+            raise RuntimeError("no answer")
+
+    monkeypatch.setattr(consumer, "commit_offsets", commit)
+    monkeypatch.setattr(catalog_cdc, "commit_cursor", commit)
+    logger = graph.flow_logger
+
+    consumer.make_kafka_commit_callback(None, {0: 5}, 4, logger)(how != "not_finished")
+    catalog_cdc.make_cdc_commit_callback(1, "a", 7, 6, logger)(how != "not_finished")
+
+    said = [(line.node_id, line.message) for line in _log(graph)][-2:]
+    assert [node_id for node_id, _ in said] == [4, 6]
+    assert "Kafka offsets" in said[0][1] and "change cursor" in said[1][1].lower()
