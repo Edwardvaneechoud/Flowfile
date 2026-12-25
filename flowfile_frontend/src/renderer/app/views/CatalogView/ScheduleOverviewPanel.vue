@@ -31,9 +31,15 @@
           Last heartbeat: {{ formatDate(status.heartbeat_at) }}
         </span>
       </div>
-      <!-- Start/stop only for this machine's embedded scheduler, outside Docker mode, unless schedules run elsewhere -->
+      <!-- Start/stop only for this machine's embedded scheduler, outside Docker mode. Where schedules run elsewhere
+           there is no Start, except to undo a Stop. -->
       <template
-        v-if="status === ownShown && !isStandalone && !isDockerMode && !catalogStore.schedulesNote"
+        v-if="
+          status === ownShown &&
+          !isStandalone &&
+          !isDockerMode &&
+          (!catalogStore.schedulesNote || status.stopped_by_hand)
+        "
       >
         <el-button
           v-if="status.active"

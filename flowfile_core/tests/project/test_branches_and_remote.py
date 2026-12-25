@@ -748,6 +748,13 @@ def test_network_remotes_are_still_accepted_without_local_folders(url):
     assert git_ops._check_remote_url(url, local_allowed=False) == url
 
 
+@pytest.mark.parametrize("url", ["https://ben:SEC/RET=@host.invalid/x.git", "https://ben:SEC@host.invalid/x.git"])
+def test_an_address_with_a_password_in_it_is_refused_and_the_token_asked_for(url):
+    with pytest.raises(git_ops.GitRemoteError, match="as the remote's token instead") as refused:
+        git_ops._check_remote_url(url, local_allowed=True)
+    assert "SEC" not in str(refused.value)
+
+
 @pytest.mark.parametrize("url", ["c:relative.git", "relative/x.git", "ftp://host.invalid/x.git"])
 def test_other_addresses_are_still_refused(url):
     with pytest.raises(git_ops.GitRemoteError):

@@ -2166,11 +2166,15 @@ def _scheduler_status(db: Session) -> SchedulerStatusOut:
     )
 
 
+_stopped_by_hand = False
+
+
 def _own_scheduler(db: Session, user_id: int) -> SchedulerStatusOut:
     """This install's scheduler; while it is not running, with where schedules made here run instead."""
     status = _scheduler_status(db)
     if not status.active:
         status.note = _schedules_note(user_id)
+        status.stopped_by_hand = _stopped_by_hand
     return status
 
 
@@ -2258,9 +2262,11 @@ async def scheduler_start(current_user=Depends(_require_scheduler_admin)):
     if scheduler is not None:
         return {"message": "Scheduler already running"}
 
+    global _stopped_by_hand
     scheduler = FlowScheduler()
     await scheduler.start()
     set_scheduler(scheduler)
+    _stopped_by_hand = False
     return {"message": "Scheduler started"}
 
 
@@ -2271,6 +2277,8 @@ async def scheduler_stop(current_user=Depends(_require_scheduler_admin)):
     if scheduler is None:
         return {"message": "Scheduler not running"}
 
+    global _stopped_by_hand
     await scheduler.stop()
     set_scheduler(None)
+    _stopped_by_hand = True
     return {"message": "Scheduler stopped"}

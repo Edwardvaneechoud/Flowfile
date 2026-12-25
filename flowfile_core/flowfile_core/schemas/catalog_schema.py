@@ -1710,12 +1710,14 @@ class CatalogStats(BaseModel):
 class SchedulerStatusOut(BaseModel):
     """A scheduler's status; ``place`` says whose it is once a remote catalog's is listed beside this install's.
 
-    ``note`` says where schedules run when this one is not running, in the words of the server's extension.
+    ``note`` says where schedules run when this one is not running, in the words of the server's extension;
+    ``stopped_by_hand`` that it was stopped from the editor since its core started, so it can be started again there.
     """
 
     place: str | None = None
     active: bool
     note: str | None = None
+    stopped_by_hand: bool = False
     holder_id: str | None = None
     started_at: datetime | None = None
     heartbeat_at: datetime | None = None
