@@ -267,9 +267,10 @@ const load = async () => {
 };
 
 onMounted(load);
-// A saved version may be another one to push, and the note may be about it.
+// Each may leave another version to push or another branch checked out, and the note may be about it.
+const MOVES_BRANCH = ["saveVersion", "restoreVersion", "reloadFromDisk"];
 store.$onAction(({ name, after }) => {
-  if (name === "saveVersion") after(() => void load());
+  if (MOVES_BRANCH.includes(name)) after(() => void load());
 });
 
 /** A settle or conclusion that failed may still have moved the merge: show what core holds now. */

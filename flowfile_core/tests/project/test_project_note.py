@@ -71,6 +71,17 @@ def test_a_note_needs_no_link(client, project):
         ("ssh://git@git.example.invalid:22/team/x.git", "ssh://git.example.invalid:22/team/x.git"),
         ("git@git.example.invalid:team/x.git", "git.example.invalid:team/x.git"),
         ("/srv/git/ben@home/x.git", "/srv/git/ben@home/x.git"),
+        ("HTTPS://hunter2@[2001:db8::1]:8443/x.git", "https://[2001:db8::1]:8443/x.git"),
+        ("https://ben:hunter2/hunter2=@git.example.invalid/x.git", None),
+        ("https://ben:123/hunter2@git.example.invalid/x.git", None),
+        ("https://hunter2/hunter2=@git.example.invalid/x.git", None),
+        ("https://hunter2#hunter2@git.example.invalid/x.git", None),
+        ("https://hunter2?hunter2@git.example.invalid/x.git", None),
+        ("hunter2/hunter2@git.example.invalid:x.git", None),
+        ("git@git.example.invalid:x.git?token=ben@hunter2", None),
+        ("git@git.example.invalid:x.git?token=hunter2", "git.example.invalid:x.git"),
+        ("file:hunter2@git.example.invalid:x.git", "git.example.invalid:x.git"),
+        ("gcrypt::https://ben:hunter2@git.example.invalid/x.git", None),
     ],
 )
 def test_the_remote_is_told_without_a_name_a_password_or_a_token(client, project, kept, told):

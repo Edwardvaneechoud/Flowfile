@@ -786,6 +786,8 @@ export interface SchedulerStatus {
   active: boolean;
   // Where schedules made here run while this one does not, in the words of the server's extension.
   note?: string | null;
+  // Stop was pressed on it since its server started, so Start is offered beside the note too.
+  stopped_by_hand?: boolean;
   holder_id?: string;
   started_at?: string;
   heartbeat_at?: string;

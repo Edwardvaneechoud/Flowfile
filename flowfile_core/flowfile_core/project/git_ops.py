@@ -11,7 +11,7 @@ import tempfile
 import threading
 from contextlib import contextmanager
 from pathlib import Path, PurePosixPath, PureWindowsPath
-from urllib.parse import urlsplit
+from urllib.parse import SplitResult, urlsplit
 
 from filelock import FileLock
 
@@ -659,11 +659,20 @@ def attach_head(root: Path, branch: str) -> None:
 
 
 def _is_local_folder(url: str) -> bool:
-    """A ``file:`` URL or an absolute folder path in either OS's form (``/srv/x.git``, ``C:\\repos\\x.git``,
+    """A ``file://`` URL or an absolute folder path in either OS's form (``/srv/x.git``, ``C:\\repos\\x.git``,
     ``D:/x.git``, ``\\\\host\\share``), judged before ``urlsplit``, which reads a drive letter as a scheme."""
-    if url[:5].lower() == "file:":
+    if url[:7].lower() == "file://":
         return True
     return PurePosixPath(url).is_absolute() or PureWindowsPath(url).is_absolute()
+
+
+def _port_reads(parsed: SplitResult) -> bool:
+    """Whether what stands after the host's ``:`` is a port; a password that holds a ``/`` leaves its start there."""
+    try:
+        parsed.port  # noqa: B018
+    except ValueError:
+        return False
+    return True
 
 
 def _check_remote_url(url: str, local_allowed: bool) -> str:
@@ -682,6 +691,8 @@ def _check_remote_url(url: str, local_allowed: bool) -> str:
             raise GitRemoteError("Leave the token out of the address: give it as the remote's token instead.")
         if not parsed.hostname:
             raise GitRemoteError("The remote address names no host.")
+        if not _port_reads(parsed):
+            raise GitRemoteError("The remote address cannot be read. Give a token as the remote's token instead.")
         return url
     if re.match(r"^[A-Za-z0-9._-]+@[A-Za-z0-9.-]+:[^:]", url):
         return url
@@ -697,12 +708,25 @@ def remote_url(root: Path) -> str | None:
         return None
 
 
-def without_credentials(url: str) -> str:
+def without_credentials(url: str) -> str | None:
     """A remote's address with no user name, password or token in it: what stands before the host's ``@``, the query
-    and the fragment are left out. A folder on this machine is answered as it is."""
+    and the fragment are left out. A folder on this machine is answered as it is, and ``None`` when a part of a
+    credential could be left: an ``@`` after the host (a password with a ``/`` in it), no port where one should stand,
+    or a remote helper's address (``helper::address``)."""
     if _is_local_folder(url):
         return url
-    return re.split(r"[?#]", re.sub(r"^([A-Za-z][A-Za-z0-9+.-]*://)?[^/]*@", r"\1", url), maxsplit=1)[0]
+    if re.match(r"[A-Za-z0-9+.-]+::", url):
+        return None
+    if "://" not in url:
+        host, rest = re.fullmatch(r"([^/?#]*)(.*)", url, re.DOTALL).groups()
+        return None if "@" in rest else host.rpartition("@")[2] + re.split(r"[?#]", rest, maxsplit=1)[0]
+    try:
+        parsed = urlsplit(url)
+    except ValueError:
+        return None
+    if "@" in parsed.path + parsed.query + parsed.fragment or not parsed.hostname or not _port_reads(parsed):
+        return None
+    return f"{parsed.scheme}://{parsed.netloc.rpartition('@')[2]}{parsed.path}"
 
 
 def set_remote(root: Path, url: str, *, local_allowed: bool) -> str:
