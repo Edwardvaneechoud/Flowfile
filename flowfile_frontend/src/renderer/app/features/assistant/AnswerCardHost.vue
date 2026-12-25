@@ -54,7 +54,7 @@ const host = assistantHost();
 // The schema open on the page, which a card with no table of its own lists first in its picker.
 const pageSchemaId = computed<number | null>(() => {
   for (const item of aiStore.pageContext) {
-    if (item.kind === "ref" && item.refKind === "namespace" && /^\d+$/.test(item.id)) {
+    if (item.kind === "ref" && item.refKind === "namespace" && /^-?\d+$/.test(item.id)) {
       return Number(item.id);
     }
   }
@@ -176,12 +176,12 @@ const askWith = (table: AskTable): void => {
   const question = reading ? readingAsk(props.task, reading).question : props.task.question;
   const { provider, model, send_values } = settings.requestFor("assistant_ask");
   if (!question || !provider || props.answering) return;
-  const { files, table_ids } = sourcesOf(props.task);
+  const { table_ids, ...own } = sourcesOf(props.task);
   const id = props.task.id;
   askedAgain[id] = { id: table.id, name: itemName("table", table.label) };
   const body = {
     question,
-    files,
+    ...own,
     table_ids: [...table_ids, table.id],
     send_values,
     provider,

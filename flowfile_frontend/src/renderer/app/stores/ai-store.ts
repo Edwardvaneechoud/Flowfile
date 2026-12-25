@@ -26,7 +26,7 @@ import type {
 } from "../services/aiStreamClient";
 import { aiErrorText, aiFailure } from "../features/ai/frame/aiError";
 import { isSent, itemName } from "../features/ai/frame/sentLine";
-import type { PageContextItem } from "../features/assistant/pageContext";
+import { refId, type PageContextItem } from "../features/assistant/pageContext";
 import { assistantHost } from "../features/assistant/host";
 import { sourcesOf } from "../features/assistant/answerCard";
 import { parseMentions } from "../features/ai/mentionVocabulary";
@@ -84,7 +84,6 @@ import {
   REPLY_TABLES_WITHIN,
   agentEndingLine,
   PAGE_REF_KINDS,
-  PAGE_REF_ID,
   MAX_PAGE_REFS,
   taskEnded,
   SOURCES_COULD_NOT_ANSWER,
@@ -226,11 +225,11 @@ export const useAiStore = defineStore("ai", () => {
   });
   // The catalog tables in the chips, as an ask names them.
   const contextTables = computed<AskTable[]>(() =>
-    pageContext.value.flatMap((item) =>
-      item.kind === "ref" && item.refKind === "table" && /^\d+$/.test(item.id)
-        ? [{ key: item.key, id: Number(item.id), label: item.label }]
-        : [],
-    ),
+    pageContext.value.flatMap((item) => {
+      if (item.kind !== "ref" || item.refKind !== "table") return [];
+      const id = refId("table", item.id);
+      return id === null ? [] : [{ key: item.key, id, label: item.label }];
+    }),
   );
   const contextTableIds = computed<number[]>(() => contextTables.value.map((t) => t.id));
   // What an ask from the chat reads: the files, the chips' tables and those picked by hand.
@@ -282,11 +281,11 @@ export const useAiStore = defineStore("ai", () => {
   const page = computed<PageBody>(() => ({
     name: host.context.routeName,
     refs: pageContext.value
-      .flatMap((item) =>
-        item.kind === "ref" && PAGE_REF_KINDS.has(item.refKind) && PAGE_REF_ID.test(item.id)
-          ? [{ kind: item.refKind as PageRefKind, id: Number(item.id) }]
-          : [],
-      )
+      .flatMap((item) => {
+        if (item.kind !== "ref" || !PAGE_REF_KINDS.has(item.refKind)) return [];
+        const id = refId(item.refKind, item.id);
+        return id === null ? [] : [{ kind: item.refKind as PageRefKind, id }];
+      })
       .slice(0, MAX_PAGE_REFS),
   }));
   // What a written reply reads: the page, then the catalog tables added to the row by hand, at most eight.
@@ -294,7 +293,7 @@ export const useAiStore = defineStore("ai", () => {
     const refs = [...page.value.refs];
     for (const table of asks.pickedTables) {
       const taken = refs.some((r) => r.kind === "table" && r.id === table.id);
-      if (!taken && Number.isInteger(table.id) && table.id > 0) {
+      if (!taken && Number.isInteger(table.id) && table.id !== 0) {
         refs.push({ kind: "table", id: table.id });
       }
     }
@@ -390,7 +389,9 @@ export const useAiStore = defineStore("ai", () => {
     noSources.value &&
     asksData.value &&
     contextFlowId.value === null
-      ? (latestReply.value?.tables ?? []).filter((t) => !removedPageTables.value.includes(t.id))
+      ? (latestReply.value?.tables ?? []).filter(
+          (t) => t.id > 0 && !removedPageTables.value.includes(t.id),
+        )
       : [],
   );
   /**

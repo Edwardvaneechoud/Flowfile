@@ -37,6 +37,8 @@ export const askTablesWith = (page: AskTable[], picked: AskTable[]): AskTable[] 
 export interface AskSources {
   files: string[];
   table_ids: number[];
+  // The name kept with a remote catalog's table id sent again from an earlier answer.
+  table_names?: Record<number, string>;
 }
 
 /**

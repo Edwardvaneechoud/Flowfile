@@ -23,6 +23,7 @@ When no table on the list can answer the question, reply:
 - Most questions need one table. Name a second only when the question needs columns that no single table has, such as names kept in one table and amounts in another that share a key column.
 - Never name a table that is not on the list, and never make up a name.
 - When no table holds what the question needs, reply with `"tables": []` and say why in `"none"`. Do not guess.
+- The list shows only what you may read: columns can be kept from you. In `"none"`, never say that a table has no such column or that something does not exist; say what the columns you see cannot answer.
 - Read `## The chat so far` for which tables the question is about. A short question such as "how many records join" or "can you show this?" is about the tables the chat was about: name those when they are on the list. A line such as `(12 earlier messages are left out.)` says that older messages are not shown; a reply marked as in another flow was about other data.
 
 ## Examples
@@ -54,7 +55,7 @@ How many hours did the bakers work in March?
 Which supplier delivered the most flour?
 
 ```json
-{"tables": [], "none": "No table holds suppliers or flour deliveries."}
+{"tables": [], "none": "None of the listed columns is about suppliers or flour deliveries."}
 ```
 
 ## The chat so far

@@ -9,6 +9,7 @@ import type {
   ProjectGithubSignInPoll,
   ProjectInfo,
   ProjectMergeState,
+  ProjectNote,
   ProjectPullResult,
   ProjectPushResult,
   ProjectSettings,
@@ -36,6 +37,8 @@ const githubSignInError = (error: any, fallback: string): Error => {
   if (typeof body === "string") return new Error(body);
   return new Error(body?.message || fallback);
 };
+
+const NOTE_TIMEOUT_MS = 8000;
 
 export class ProjectApi {
   /** Create a new git-backed project in a folder and activate it. */
@@ -211,6 +214,16 @@ export class ProjectApi {
     } catch (error: any) {
       if (error?.response?.status === 404) throw new ProjectFeatureUnavailable();
       throw new Error(detail(error, "Failed to load branches"));
+    }
+  }
+
+  /** What the server's extension says about the project; null when it says nothing, fails or takes too long. */
+  static async getNote(): Promise<ProjectNote | null> {
+    try {
+      const res = await axios.get<ProjectNote>("/project/note", { timeout: NOTE_TIMEOUT_MS });
+      return res.data.note ? res.data : null;
+    } catch {
+      return null;
     }
   }
 

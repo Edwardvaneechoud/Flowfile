@@ -13,7 +13,7 @@
       @blur="commit"
     />
     <button
-      v-else
+      v-else-if="value || !disabled"
       type="button"
       class="inline-display"
       :class="{ empty: !value }"

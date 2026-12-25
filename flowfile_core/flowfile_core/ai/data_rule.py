@@ -63,6 +63,7 @@ logger = logging.getLogger(__name__)
 
 VALUE_PLACEHOLDER = "<value>"
 KEPT_PLACEHOLDER = "<kept back>"
+_EVERY_COLUMN_OF = "every column of "
 LEFT_OUT_MARK = "<left out>"
 LEFT_OUT = "the error's text is left out, as it can quote values"
 _MARK = re.compile(r"<(?:value|kept back|left out|\d+ (?:rows?|charts?) left out)>")
@@ -179,11 +180,12 @@ def holds_mark(text: Any) -> bool:
     return isinstance(text, str) and _MARK.search(text) is not None
 
 
-def withheld_for(db: Any, table_ids: list[int]):
-    """What the semantic model keeps from AI among ``table_ids``, a ``Withheld``; read fails closed."""
+def withheld_for(db: Any, table_ids: list[int], user_id: int | None = None):
+    """What the semantic model keeps from AI among ``table_ids``, a ``Withheld``; read fails closed. A remote
+    catalog's table is kept by its facts as ``user_id`` reads them, whole without a person."""
     from flowfile_core.catalog.semantic.confidentiality import read_withheld
 
-    return read_withheld(db, table_ids)
+    return read_withheld(db, table_ids, user_id)
 
 
 def mask_literals(expression: str) -> str:
@@ -339,14 +341,18 @@ def _reader_columns(db: Any, node: Any, table_id: int) -> set[str]:
             names.update(column["name"] for column in json.loads(row.schema_json))
         except (TypeError, ValueError, KeyError):
             logger.warning("stored columns of catalog table %s could not be read", table_id)
+    return names | _node_columns(node, predict=not names)
+
+
+def _node_columns(node: Any, *, predict: bool = True) -> set[str]:
+    """The columns of a node's own schema, worked out now when it holds none and ``predict``."""
     predicted = getattr(getattr(node, "node_schema", None), "predicted_schema", None)
-    if not predicted and not names:
+    if not predicted and predict:
         try:
             predicted = node.get_predicted_schema()
         except Exception:  # noqa: BLE001
             predicted = None
-    names.update(column.column_name for column in predicted or [])
-    return names
+    return {column.column_name for column in predicted or []}
 
 
 def query_tables(db: Any, sql_query: str) -> list[int]:
@@ -563,26 +569,58 @@ def virtual_tables_withheld(
     return blocked
 
 
-def kept_columns(db: Any, graph: Any, table_ids: Iterable[int] = ()) -> frozenset[str]:
+def _remote_kept(graph: Any, node: Any, user_id: int | None) -> set[str]:
+    """What is kept from AI of the remote catalog's table a reader names, its parameters filled in, as ``user_id``
+    reads its facts. A table kept whole names every column of the node; when none is known, which later steps name
+    cannot be told, so every column the flow knows is named with a mark (:func:`columns_not_known`)."""
+    from flowfile_core.catalog.semantic.remote import withheld_columns
+    from flowfile_core.flowfile.parameter_resolver import resolved_settings
+
+    name = node.setting_input.catalog_full_table_name
+    if not name:
+        return set()
+    try:
+        name = resolved_settings(node).catalog_full_table_name
+    except ValueError:
+        kept = None
+    else:
+        kept = withheld_columns(user_id, name)
+    if kept is not None:
+        return set(kept)
+    return _node_columns(node) or {f"{_EVERY_COLUMN_OF}{name}"}.union(*(_node_columns(n) for n in graph.nodes))
+
+
+def columns_not_known(kept: Iterable[str]) -> bool:
+    """Whether ``kept`` holds a table kept whole whose columns are not known: no step's settings may go then."""
+    return any(name.startswith(_EVERY_COLUMN_OF) for name in kept)
+
+
+def kept_columns(
+    db: Any, graph: Any, user_id: int | None = None, table_ids: Iterable[int] = ()
+) -> frozenset[str]:
     """The names of the columns ``graph``'s Catalog Reader nodes read that are kept from AI, with every name the flow
     derives from one of them, and those of the catalog tables ``table_ids``, which no node reads yet; a whole table
     kept back names all of its columns. A virtual table also checks its
-    upstream source tables and any kept-back column name of a local catalog table."""
-    readers = {
-        node: _reader_tables(db, node.setting_input) for node in graph.nodes if node.node_type == "catalog_reader"
-    }
+    upstream source tables and any kept-back column name of a local catalog table. A remote catalog's table is kept by
+    its facts as ``user_id``, the person asking, reads them, whole without a person."""
+    from flowfile_core.catalog import table_sources
+
+    all_readers = [node for node in graph.nodes if node.node_type == "catalog_reader"]
+    remote_readers = [n for n in all_readers if table_sources.is_remote(getattr(n.setting_input, "source", None))]
+    remote_kept = set().union(*(_remote_kept(graph, node, user_id) for node in remote_readers))
+    readers = {node: _reader_tables(db, node.setting_input) for node in all_readers if node not in remote_readers}
     if table_ids:
         readers[None] = set(table_ids)
     direct_ids = sorted({table_id for ids in readers.values() for table_id in ids})
     if not direct_ids:
-        return frozenset()
+        return with_derived(graph, remote_kept)
     virtual_sources = virtual_source_ids(db, direct_ids)
     all_ids = sorted(set(direct_ids) | {sid for s in virtual_sources.values() for sid in s})
     withheld = withheld_for(db, all_ids)
     local_kept, complete = all_local_kept_names(db) if virtual_sources else (frozenset(), True)
     if not withheld and not local_kept and complete:
-        return frozenset()
-    names: set[str] = set()
+        return with_derived(graph, remote_kept)
+    names: set[str] = set(remote_kept)
     for node, ids in readers.items():
         for table_id in ids:
             if withheld.whole_table(table_id):
@@ -606,14 +644,14 @@ def kept_columns(db: Any, graph: Any, table_ids: Iterable[int] = ()) -> frozense
     return with_derived(graph, names)
 
 
-def flow_kept_columns(graph: Any) -> frozenset[str]:
+def flow_kept_columns(graph: Any, user_id: int | None = None) -> frozenset[str]:
     """:func:`kept_columns` on a database session of its own; a flow without a Catalog Reader asks no database."""
     if not any(node.node_type == "catalog_reader" for node in getattr(graph, "nodes", ())):
         return frozenset()
     from flowfile_core.database.connection import get_db_context
 
     with get_db_context() as db:
-        return kept_columns(db, graph)
+        return kept_columns(db, graph, user_id)
 
 
 @dataclass(frozen=True, eq=False)

@@ -39,7 +39,7 @@ def _supports_unique(dtype: pl.DataType) -> bool:
 
 
 def _supports_min_max(dtype: pl.DataType) -> bool:
-    return not (dtype.is_nested() or dtype in (pl.Object, pl.Unknown, pl.Null))
+    return not (dtype.is_nested() or isinstance(dtype, pl.BaseExtension) or dtype in (pl.Object, pl.Unknown, pl.Null))
 
 
 def _supports_mean(dtype: pl.DataType) -> bool:

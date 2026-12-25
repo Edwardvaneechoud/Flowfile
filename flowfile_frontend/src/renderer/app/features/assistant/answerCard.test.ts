@@ -39,6 +39,9 @@ vi.mock("./host", async () => {
 const catalog = vi.hoisted(() => ({
   allTables: [] as object[],
   loadAllTables: vi.fn(),
+  tree: [] as object[],
+  treeLoaded: false,
+  loadTree: vi.fn(),
 }));
 vi.mock("../../stores/catalog-store", () => ({ useCatalogStore: () => catalog }));
 vi.mock("../../stores/assistant-ask-store", () => ({ ASK_MAX_SOURCES: 6 }));
@@ -64,6 +67,7 @@ vi.mock("./AskTablePicker.vue", () => ({
 import AnswerCard from "./AnswerCard.vue";
 import AnswerCardHost from "./AnswerCardHost.vue";
 import type { CatalogTable } from "../../types";
+import type { NamespaceTree } from "../../types/catalog.types";
 import {
   askBack,
   chartNote,
@@ -84,7 +88,9 @@ import {
   rowsShownText,
   schemasFirst,
   sentOf,
+  sourcesOf,
   suggestedTables,
+  tablePick,
   waitingText,
 } from "./answerCard";
 
@@ -373,6 +379,38 @@ describe("the tables a card suggests", () => {
     ];
     const suggested = suggestedTables(listedTables(tables, [20]), [1]);
     expect(suggested.map((s) => s.pick.id)).toEqual([2, 5, 6, 7]);
+    // a remote catalog's tables come from the tree, named by their place in it, its schema first when asked
+    const remote = (id: number, name: string, why: string | null = null) => ({
+      id,
+      name,
+      source: "hub",
+      unavailable_reason: why,
+      tables: [],
+      children: [
+        {
+          id: id - 1,
+          name: "trade",
+          source: "hub",
+          children: [],
+          tables: [{ id: id - 2, name: "invoices" }],
+        },
+      ],
+    });
+    const tree = [
+      remote(-10, "lake"),
+      remote(-20, "disk", "On the catalog's own disk."),
+      {
+        id: 1,
+        name: "main",
+        source: "local",
+        children: [],
+        tables: [{ id: 99, name: "not listed twice" }],
+      },
+    ] as unknown as NamespaceTree[];
+    const listed = listedTables(tables, [-11], tree);
+    expect(listed[0]).toMatchObject({ name: "lake.trade.invoices", schemaId: -11 });
+    expect(tablePick(listed[0])).toMatchObject({ id: -12, label: "lake.trade.invoices" });
+    expect(listed.map((l) => l.table.id)).toEqual([-12, 5, 6, 1, 2, 3, 7]);
     // two short names alike show in full; the full name is the hover either way
     expect(suggested.map((s) => s.short)).toEqual([
       "main.crm.customers",
@@ -481,6 +519,22 @@ describe("the model's readings of a question", () => {
     });
     // with the table picked on the card before
     expect(readingAsk(task, "Highest revenue", 5).table_ids).toEqual([7, 5]);
+    // a remote catalog's table goes with the name the card kept, so its id cannot come to mean another table
+    const remote = cannot({
+      tables: [
+        { table_id: -3, name: "lake.trade.invoices" },
+        { table_id: 7, name: "shop.sales" },
+      ],
+    });
+    expect(sourcesOf(remote)).toEqual({
+      files: [],
+      table_ids: [-3, 7],
+      table_names: { "-3": "lake.trade.invoices" },
+    });
+    expect(readingAsk(remote, "Highest revenue", 5)).toMatchObject({
+      table_ids: [-3, 7, 5],
+      table_names: { "-3": "lake.trade.invoices" },
+    });
     // the reading alone when the two would pass the longest question an ask takes
     const long = cannot({ options: readings, question: "x".repeat(1990) });
     expect(readingAsk(long, "Highest revenue").question).toBe("Highest revenue");

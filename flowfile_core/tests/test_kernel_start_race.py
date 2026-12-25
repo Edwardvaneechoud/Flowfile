@@ -24,8 +24,9 @@ def _fast_converge(monkeypatch):
     monkeypatch.setattr(kernel_manager, "_CONVERGE_DELAY_S", 0)
 
 
-# The label of the mounts a kernel gets, which these fakes carry so no container is replaced for its mounts.
-_MOUNTS = {"flowfile_mounts": "the mounts a kernel gets"}
+# The mounts and the recipe a kernel gets, which these fakes carry so no container is replaced for either.
+_RECIPE = "what a kernel runs on"
+_MOUNTS = {"flowfile_mounts": "the mounts a kernel gets", "flowfile_kernel_recipe": _RECIPE}
 
 
 def _bare_manager() -> KernelManager:
@@ -61,6 +62,7 @@ def _bare_manager() -> KernelManager:
         mgr._active_execs = {}
     mgr._prepare_kernel_folder = MagicMock()
     mgr._build_run_kwargs = MagicMock(return_value={"labels": dict(_MOUNTS)})
+    mgr._recipe = MagicMock(return_value=_RECIPE)
     return mgr
 
 
@@ -670,15 +672,14 @@ class TestDerivedImageBuildDedup:
         mgr._kernels["ml"] = kernel
 
         built = threading.Event()
-        base_image = kernel_manager._resolve_image(kernel.image_flavour, None)
 
         def _images_get(tag):
             if tag.startswith("flowfile-kernel-derived-"):
                 if not built.is_set():
                     raise docker.errors.ImageNotFound(tag)
-                # A built derived image carries the base it was baked on; waiters must reuse it.
+                # A built derived image carries the recipe it was baked from; waiters must reuse it.
                 derived = MagicMock()
-                derived.labels = {kernel_manager._IMAGE_LABEL_BASE_IMAGE: base_image}
+                derived.labels = {kernel_manager._LABEL_RECIPE: _RECIPE}
                 return derived
             return MagicMock()
 

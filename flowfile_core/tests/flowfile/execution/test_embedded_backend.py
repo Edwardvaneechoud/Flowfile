@@ -405,6 +405,7 @@ def test_the_handshake_passes_with_its_probes_run_in_this_process(checked, inlin
         "handshake-polars_grouper",
         "handshake-polars_ds",
         "handshake-python",
+        "handshake-geopolars",
     ]
     assert handshake.verdict_for(checked) is verdict
     assert handshake.last_verdict(checked.id) is verdict

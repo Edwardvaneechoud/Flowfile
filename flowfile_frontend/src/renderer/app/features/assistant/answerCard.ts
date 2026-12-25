@@ -1,8 +1,9 @@
 // The words an answer card shows, made from the task alone.
 import type { AskBody, AssistantTask, ProfileColumn, Verdict } from "../../api/assistant.api";
-import type { AskTable } from "../../stores/assistant-ask-store";
+import type { AskSources, AskTable } from "../../stores/assistant-ask-store";
 import type { CatalogTable } from "../../types";
-import { isHubRow } from "../../views/CatalogView/hubRows";
+import type { NamespaceTree } from "../../types/catalog.types";
+import { isHubRow, unavailableReason } from "../../views/CatalogView/hubRows";
 import { isSent, itemName, type Sent } from "../ai/frame/sentLine";
 import { formatCellValue } from "../../utils/cellFormat";
 import { isNumericDtype } from "../../utils/dtype";
@@ -183,11 +184,23 @@ const NAMES_LINE_SAMPLED = "Read from the names and types. No flow was run.";
 export const namesLine = (task: AssistantTask): string =>
   sentOf(task)?.level === "values" ? NAMES_LINE_SAMPLED : NAMES_LINE;
 
-/** The files and catalog tables a task read, as an ask sends them. */
-export const sourcesOf = (task: AssistantTask): { files: string[]; table_ids: number[] } => ({
-  files: task.tables.flatMap((t) => (t.path ? [t.path] : [])),
-  table_ids: task.tables.flatMap((t) => (typeof t.table_id === "number" ? [t.table_id] : [])),
-});
+/**
+ * The files and catalog tables a task read, as an ask sends them. A table a remote catalog keeps goes
+ * with the name the task kept for it (`table_names`): its id is that catalog's count for one sign-in,
+ * so core refuses one that names another table now.
+ */
+export const sourcesOf = (task: AssistantTask): AskSources => {
+  const kept = task.tables.flatMap((t) =>
+    typeof t.table_id === "number" && t.table_id < 0 && t.name
+      ? [[t.table_id, t.name] as const]
+      : [],
+  );
+  return {
+    files: task.tables.flatMap((t) => (t.path ? [t.path] : [])),
+    table_ids: task.tables.flatMap((t) => (typeof t.table_id === "number" ? [t.table_id] : [])),
+    ...(kept.length > 0 ? { table_names: Object.fromEntries(kept) } : {}),
+  };
+};
 
 /** A task with the verdict core kept on it, or none when it was taken back. */
 export const withVerdict = (
@@ -257,19 +270,40 @@ export interface ListedTable {
   schemaId: number | null;
 }
 
+/** The tables of the remote catalogs in `tree` that this Flowfile can read, named by their place in it. */
+const remoteTables = (tree: NamespaceTree[]): ListedTable[] =>
+  tree
+    .filter((root) => isHubRow(root) && !unavailableReason(root))
+    .flatMap((root) =>
+      root.children.flatMap((schema) =>
+        schema.tables.map((table) => ({
+          table,
+          name: `${root.name}.${schema.name}.${table.name}`,
+          schemaId: schema.id,
+        })),
+      ),
+    );
+
 /**
- * The rows of a table list, in `pickerOrder`: the catalog tables named catalog.schema.table, leaving
- * out a hub's, which that hub reads, so the ask on this machine cannot take them.
+ * The rows of a table list, in `pickerOrder`: this install's catalog tables named catalog.schema.table,
+ * then those the catalog `tree` lists for a remote catalog, whose rows the list of tables leaves out.
  */
-export const listedTables = (tables: CatalogTable[], first: number[]): ListedTable[] =>
+export const listedTables = (
+  tables: CatalogTable[],
+  first: number[],
+  tree: NamespaceTree[] = [],
+): ListedTable[] =>
   pickerOrder(
-    tables
-      .filter((table) => !isHubRow(table))
-      .map((table) => ({
-        table,
-        name: table.qualified_name ?? table.full_table_name ?? table.name,
-        schemaId: table.namespace_id,
-      })),
+    [
+      ...tables
+        .filter((table) => !isHubRow(table))
+        .map((table) => ({
+          table,
+          name: table.qualified_name ?? table.full_table_name ?? table.name,
+          schemaId: table.namespace_id,
+        })),
+      ...remoteTables(tree),
+    ],
     first,
   );
 
@@ -361,18 +395,18 @@ export function readingAsk(
   task: AssistantTask,
   option: string,
   pickedTableId: number | null = null,
-): Pick<AskBody, "question" | "files" | "table_ids" | "follows"> {
+): Pick<AskBody, "question" | "files" | "table_ids" | "table_names" | "follows"> {
   if (task.outcome === "answer") {
     return { question: option, files: [], table_ids: [], follows: task.id };
   }
   const asked = task.question?.trim() ?? "";
   const fits = asked !== "" && asked.length + 1 + option.length <= ASK_QUESTION_MAX;
-  const { files, table_ids } = sourcesOf(task);
+  const { table_ids, ...own } = sourcesOf(task);
   const usesOutput = task.tables.some((t) => t.flow_id !== undefined);
   return {
     ...(usesOutput && pickedTableId === null ? { follows: task.id } : {}),
     question: fits ? `${asked}\n${option}` : option,
-    files,
+    ...own,
     table_ids: pickedTableId === null ? table_ids : [...table_ids, pickedTableId],
   };
 }

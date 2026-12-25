@@ -191,6 +191,7 @@ def read_catalog_table(
     schema: SchemaReference | None = None,
     namespace_id: int | None = None,
     namespace_full_name: str | None = None,
+    source: str = "local",
     delta_version: int | None = None,
     scd2_view: Literal["active", "all", "active_at"] | None = None,
     scd2_as_of: str | datetime | None = None,
@@ -212,6 +213,12 @@ def read_catalog_table(
         namespace_id: Legacy. Raw namespace id; mutually exclusive with ``schema``.
         namespace_full_name: Portable ``"catalog.schema"`` name, resolved at run time.
             Survives recreation of the catalog on another machine, unlike ``namespace_id``.
+        source: The catalog that keeps the table: ``"local"`` (the default) is this Flowfile's own, ``"hub"``
+            the remote catalog this Flowfile is connected to. A remote table is named by ``table_name`` and
+            ``namespace_full_name`` and read as it is now or by its changes: no version and no history view.
+            Its storage keys are handed out per run, so it gives rows when a flow built from this code runs
+            (a notebook's cells, a flow built from code); read directly, outside a run, it fails with that
+            catalog's message.
         delta_version: Optional Delta version to read (for time-travel queries).
         scd2_view: History view for an SCD2-tracked table: ``"active"`` (current rows
             only), ``"all"`` (every version), or ``"active_at"`` (rows valid at
@@ -240,12 +247,18 @@ def read_catalog_table(
 
     Raises:
         ValueError: If both ``schema`` and ``namespace_id`` are provided, if the table
-            cannot be found, or if ``changes_since="last_run"`` has no cursor identity.
+            cannot be found, if a remote table is named by anything but ``namespace_full_name``,
+            or if ``changes_since="last_run"`` has no cursor identity.
     """
     from flowfile_core.schemas import input_schema
     from flowfile_frame.native import source_frame
     from flowfile_frame.utils import _implicit_graph, generate_node_id
 
+    if source != "local" and (not namespace_full_name or schema is not None or namespace_id is not None):
+        raise ValueError(
+            "A table of a remote catalog is named by namespace_full_name (its catalog.schema), "
+            "not by schema or namespace_id"
+        )
     resolved_namespace_id = _resolve_namespace_id(schema, namespace_id)
     cdc_mode, cdc_from_version, cdc_from_timestamp = _resolve_change_mode(changes_since)
     node_id = generate_node_id()
@@ -259,6 +272,7 @@ def read_catalog_table(
         node_id=node_id,
         user_id=get_current_user_id(),
         description=description,
+        source=source,
         catalog_table_name=table_name,
         catalog_full_table_name=f"{namespace_full_name}.{table_name}" if namespace_full_name else None,
         catalog_namespace_id=resolved_namespace_id,

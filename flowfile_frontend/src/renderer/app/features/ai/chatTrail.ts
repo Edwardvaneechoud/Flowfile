@@ -238,7 +238,7 @@ export function agentEndingLine(end: Record<string, unknown>, flowName?: string 
 export const endingAskedBack = (ending: ChatMessage): boolean =>
   ending.wireContent?.startsWith(ASKED_BACK) === true;
 
-// What a page may name, as core reads it: these kinds, a positive id, at most eight.
+// What a page may name, as core reads it: these kinds, an id (`pageContext.ts::refId`), at most eight.
 export const PAGE_REF_KINDS: ReadonlySet<string> = new Set<PageRefKind>([
   "table",
   "namespace",
@@ -247,7 +247,6 @@ export const PAGE_REF_KINDS: ReadonlySet<string> = new Set<PageRefKind>([
   "artifact",
   "dashboard",
 ]);
-export const PAGE_REF_ID = /^[1-9]\d{0,8}$/;
 export const MAX_PAGE_REFS = 8;
 
 export const taskEnded = (task: AssistantTask): boolean =>
