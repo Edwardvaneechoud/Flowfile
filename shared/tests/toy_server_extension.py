@@ -83,3 +83,10 @@ def project_note(user_id, project):
 
 def save_places(user, schemas):
     return _called("save_places", getattr(user, "id", None), [dict(row) for row in schemas])
+
+
+def schedules_note(user_id):
+    note = _called("schedules_note", user_id)
+    if isinstance(note, Exception):
+        raise note
+    return note

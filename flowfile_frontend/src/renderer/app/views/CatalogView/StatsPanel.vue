@@ -77,10 +77,8 @@
             Schedules
             <span
               class="scheduler-indicator"
-              :class="catalogStore.schedulerStatus?.active ? 'indicator-green' : 'indicator-orange'"
-              :title="
-                catalogStore.schedulerStatus?.active ? 'Scheduler running' : 'Scheduler not running'
-              "
+              :class="schedulerIndicator.color"
+              :title="schedulerIndicator.title"
             ></span>
           </span>
         </div>
@@ -341,6 +339,15 @@ const props = defineProps<{
   runs: FlowRun[];
 }>();
 
+const schedulerIndicator = computed(() => {
+  if (catalogStore.schedulerStatus?.active)
+    return { color: "indicator-green", title: "Scheduler running" };
+  const note = catalogStore.schedulesNote;
+  return note
+    ? { color: "indicator-muted", title: note }
+    : { color: "indicator-orange", title: "Scheduler not running" };
+});
+
 const favoriteTables = computed((): CatalogTable[] => {
   return props.stats?.favorite_tables ?? [];
 });
@@ -447,6 +454,10 @@ function toggleSection(section: Section) {
 
 .scheduler-indicator.indicator-orange {
   background: var(--color-warning);
+}
+
+.scheduler-indicator.indicator-muted {
+  background: var(--color-text-muted);
 }
 
 /* Sections */
