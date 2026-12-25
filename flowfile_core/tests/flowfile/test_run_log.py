@@ -57,7 +57,7 @@ def test_a_good_run_says_what_each_node_did_and_how_the_run_ended(graph):
     lines = _log(graph)
     assert [line.event for line in lines if line.event] == ["run_started", "run_finished"]
     assert _of(lines, None)[0] == "Run started: 2 nodes"
-    assert re.fullmatch(r"Run finished in [\d.]+ m?s: 2 nodes ran", _of(lines, None)[-1])
+    assert re.fullmatch(r"Run finished in [\d.]+ m?s: 2 nodes succeeded", _of(lines, None)[-1])
     started, *_, finished = _of(lines, 2)
     assert started == 'Running formula on backend "local" (it has no finished result with these settings and inputs)'
     assert finished.startswith("Finished in ")
@@ -77,7 +77,7 @@ def test_a_failed_run_ends_as_failed_and_every_node_it_left_out_says_why(graph):
 
     lines = _log(graph)
     assert lines[-1].event == "run_failed" and lines[-1].level == "ERROR"
-    assert re.search(r": 1 node ran, 1 failed, 2 not run$", lines[-1].message), lines[-1].message
+    assert re.search(r": 1 node succeeded, 1 failed, 2 not run$", lines[-1].message), lines[-1].message
     [error] = [line for line in lines if line.node_id == 2 and line.level == "ERROR"]
     assert error.message.startswith("Failed: ") and "no_such_column" in error.message
     assert not any(message.startswith("Finished") for message in _of(lines, 2))
@@ -114,7 +114,7 @@ def test_a_cancelled_run_ends_as_cancelled_and_counts_the_node_it_stopped(graph,
 
     lines = _log(graph)
     assert (lines[-1].event, lines[-1].level) == ("run_cancelled", "INFO")
-    assert lines[-1].message.endswith(": 1 node ran, 1 stopped, 1 not run"), lines[-1].message
+    assert lines[-1].message.endswith(": 1 node succeeded, 1 stopped, 1 not run"), lines[-1].message
     assert _of(lines, 2)[-1] == "Cancelled"
 
 
@@ -133,7 +133,7 @@ def test_a_run_of_some_nodes_says_how_many_of_how_many(graph):
     assert graph.run_graph(node_ids=[1]).success
     flow_lines = _of(_log(graph), None)
     assert flow_lines[0] == "Run started: 1 of 2 nodes"
-    assert flow_lines[-1].endswith(": 1 node ran")
+    assert flow_lines[-1].endswith(": 1 node succeeded")
 
 
 def test_a_fetch_says_how_long_its_node_took(graph):
@@ -162,5 +162,5 @@ def test_a_node_behind_a_closed_gate_is_skipped_in_a_run_that_finished(graph):
 
     lines = _log(graph)
     assert lines[-1].event == "run_finished"
-    assert lines[-1].message.endswith(": 2 nodes ran, 1 skipped"), lines[-1].message
+    assert lines[-1].message.endswith(": 2 nodes succeeded, 1 skipped"), lines[-1].message
     assert _of(lines, 3) == ["Skipped: a gate before it sends no data its way"]

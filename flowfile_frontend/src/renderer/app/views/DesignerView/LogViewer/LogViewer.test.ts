@@ -7,7 +7,7 @@ import {
   type FunctionalComponent,
   type ShallowRef,
 } from "vue";
-import { describe, expect, it, vi, beforeEach } from "vitest";
+import { afterEach, describe, expect, it, vi, beforeEach } from "vitest";
 import { element, mountIn, settle, text } from "../../../__fixtures__/mount";
 
 const h = vi.hoisted(() => ({
@@ -72,6 +72,16 @@ const button = (el: Element, label: string) =>
   Array.from(el.querySelectorAll("button")).find((b) => text(b) === label);
 const option = (el: Element, label: string) =>
   Array.from(el.querySelectorAll(".node-filter-menu label")).find((l) => text(l).includes(label));
+
+const LAYOUT = ["offsetTop", "offsetHeight"] as const;
+const layout = LAYOUT.map((name) => Object.getOwnPropertyDescriptor(HTMLElement.prototype, name));
+afterEach(() =>
+  LAYOUT.forEach((name, i) =>
+    layout[i]
+      ? Object.defineProperty(HTMLElement.prototype, name, layout[i])
+      : Reflect.deleteProperty(HTMLElement.prototype, name),
+  ),
+);
 
 beforeEach(() => {
   h.drawer = reactive({ logTarget: null });

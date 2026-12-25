@@ -4,6 +4,12 @@ import { nodeTypeName } from "../../../utils/nodeTypeNames";
 
 export type LogLevel = "DEBUG" | "INFO" | "WARNING" | "ERROR" | "CRITICAL";
 export type RunEvent = "run_started" | "run_finished" | "run_failed" | "run_cancelled";
+/** How a run ended, by the event of its last line. */
+export const RUN_END = {
+  run_finished: "finished",
+  run_failed: "failed",
+  run_cancelled: "cancelled",
+} as const;
 
 /** One line of `GET /logs/{flow_id}`: core's `FlowLogLine`, sent without its unset fields. */
 export interface StreamedLine {
@@ -69,6 +75,13 @@ export const severityOf = (entry: LogEntry): LogSeverity | null => {
   if (entry.event) return null;
   if (entry.level === "ERROR" || entry.level === "CRITICAL") return "error";
   return entry.level === "WARNING" ? "warning" : null;
+};
+
+/** What a row shows its level as; empty for an ordinary one. */
+export const badgeOf = (entry: LogEntry): string => {
+  const severity = severityOf(entry);
+  if (severity) return severity === "error" ? "Error" : "Warning";
+  return entry.level === "DEBUG" ? "Debug" : "";
 };
 
 export const sourceOf = (entry: LogEntry): LogSource => entry.nodeId ?? "flow";

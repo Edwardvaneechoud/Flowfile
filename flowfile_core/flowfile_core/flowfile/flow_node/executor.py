@@ -376,7 +376,7 @@ class NodeExecutor:
 
         context = current_context()
         hints = hints_for(self.node, context, performance_mode, running)
-        reason = f" ({decision.reason.explanation})" if decision.reason else ""
+        reason = f" ({decision.reason.value})" if decision.reason else ""
         node_logger.info(f'Running {self.node.node_type} on backend "{context.backend_id}"{reason}')
         logger.debug(f"Node {self.node.node_id} runs with {hints}")
 
@@ -403,9 +403,9 @@ class NodeExecutor:
                 self.node.read_example_data()
             if self.node.results.resulting_data is not None:
                 state.result_schema = self.node.results.resulting_data.schema
-            if self.node.results.errors is None and not self.node.node_stats.is_canceled:
+            finished = self.node.results.errors is None and not self.node.node_stats.is_canceled
+            if finished:
                 state.mark_successful()
-                self._log_finished(node_logger, perf_counter() - started)
             elif self.node.results.errors is None:
                 node_logger.info("Cancelled")
             if pending_source_info is not None:
@@ -424,6 +424,9 @@ class NodeExecutor:
             self._handle_error(
                 state, e, effective_performance_mode, retry, node_logger, running, preview, recomputes=recomputes
             )
+        else:
+            if finished:
+                self._log_finished(node_logger, perf_counter() - started)
 
     def _log_finished(self, node_logger: NodeLogger, seconds: float) -> None:
         """Log how long the node took, and its row count when that is known without computing it."""
@@ -719,6 +722,8 @@ class NodeExecutor:
         held = node_input.held_result(ref.backend_id) if ref is not None else None
         if settings.FLOWFILE_COMPUTE_PROTOCOL and held is not None and held.backend_id != context.backend_id:
             context = replace(context, backend_id=held.backend_id)
+        # A virtual table's producer logs on its reader's node, in another flow.
+        own = getattr(node_input.setting_input, "flow_id", None) == node_logger.flow_id
         # The run loop substitutes only into the node it is about to run.
         try:
             with use_context(context), node_parameters_resolved(node_input):
@@ -727,7 +732,7 @@ class NodeExecutor:
                     retry=True,
                     reset_cache=True,
                     recompute=True,
-                    node_logger=node_logger.for_node(node_input.node_id),
+                    node_logger=node_logger.for_node(node_input.node_id) if own else node_logger,
                     running=running,
                 )
         except (ValueError, ComputeError) as e:

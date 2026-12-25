@@ -449,7 +449,7 @@ test("the log shows only the nodes picked, and keeps them over a rerun", async (
     const dock = page.locator("#bottomDock");
     const lines = dock.locator(".log-lines .line");
     await expect(dock.locator(".log-lines .run-separator")).toContainText("Run started: 3 nodes");
-    await expect(lines.last()).toContainText("2 nodes ran, 1 failed");
+    await expect(lines.last()).toContainText("2 nodes succeeded, 1 failed");
     const all = await lines.count();
 
     // Two nodes from the menu, the first by keyboard; each row names one of them.

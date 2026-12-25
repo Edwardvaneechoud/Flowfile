@@ -1,42 +1,22 @@
 import os
 from collections.abc import Callable
 from dataclasses import dataclass
-from enum import Enum, auto
+from enum import Enum
 from typing import Literal
 
 import pyarrow as pa
 
 
 class InvalidationReason(Enum):
-    """
-    Why does this node need to run?
+    """Why a node needs to run; each value is the reason in words, for the flow's log."""
 
-    Used for logging and debugging execution decisions.
-    """
-
-    NEVER_RAN = auto()  # First execution
-    SETTINGS_CHANGED = auto()  # Node configuration changed
-    SOURCE_FILE_CHANGED = auto()  # Input file modified (read nodes)
-    CACHE_MISSING = auto()  # Cache enabled but no cached result
-    FORCED_REFRESH = auto()  # User requested reset_cache=True
-    OUTPUT_NODE = auto()  # Output nodes always execute
-    PERFORMANCE_MODE = auto()  # Running in performance mode (no caching)
-
-    @property
-    def explanation(self) -> str:
-        """The reason in words, for the flow's log."""
-        return _EXPLANATIONS[self]
-
-
-_EXPLANATIONS = {
-    InvalidationReason.NEVER_RAN: "it has no finished result with these settings and inputs",
-    InvalidationReason.SETTINGS_CHANGED: "its settings changed",
-    InvalidationReason.SOURCE_FILE_CHANGED: "its source file changed",
-    InvalidationReason.CACHE_MISSING: "no stored result to use",
-    InvalidationReason.FORCED_REFRESH: "a fresh result was asked for",
-    InvalidationReason.OUTPUT_NODE: "it runs every time",
-    InvalidationReason.PERFORMANCE_MODE: "Performance mode runs every node",
-}
+    NEVER_RAN = "it has no finished result with these settings and inputs"
+    SETTINGS_CHANGED = "its settings changed"
+    SOURCE_FILE_CHANGED = "its source file changed"
+    CACHE_MISSING = "no stored result to use"
+    FORCED_REFRESH = "a fresh result was asked for"
+    OUTPUT_NODE = "it runs every time"
+    PERFORMANCE_MODE = "Performance mode runs every node"
 
 
 _OPAQUE_ERROR_CLASSES = frozenset({"Exception", "BaseException", "RemoteExecutionError"})

@@ -13,6 +13,7 @@ import {
   matchesFilter,
   nodeLinkLabel,
   nodeShortLabel,
+  RUN_END,
   severityOf,
   sourceOf,
   sourceOptions,
@@ -166,11 +167,6 @@ const match = computed<LogEntry | undefined>(() => {
 });
 
 type Status = "live" | "connecting" | "error" | "finished" | "failed" | "cancelled" | "waiting";
-const RUN_END_STATUS: Partial<Record<RunEvent, Status>> = {
-  run_finished: "finished",
-  run_failed: "failed",
-  run_cancelled: "cancelled",
-};
 const runEnd = computed(() => {
   const last = entries.value.reduce<RunEvent | undefined>(
     (seen, { event }) => event ?? seen,
@@ -183,7 +179,7 @@ const status = computed<Status>(() => {
   if (retrying.value) return "connecting";
   if (connectionStatus.value === "error") return "error";
   // The log knows how its run ended before the run's report reaches this window.
-  if (runEnd.value) return RUN_END_STATUS[runEnd.value] ?? "finished";
+  if (runEnd.value) return RUN_END[runEnd.value];
   if (editor.isRunning) return "connecting";
   if (!entries.value.length) return "waiting";
   // The same outcome the dock header shows, never a green dot beside a failed run.
@@ -259,7 +255,6 @@ function showEarlier() {
   if (top !== null) void scrollToRecord(top);
 }
 function clearTarget() {
-  sources.value = new Set();
   drawer.logTarget = null;
   void nextTick(bottom);
 }
@@ -290,16 +285,20 @@ watch(
     place = null;
   },
 );
-watch(filtered, (on) => {
-  readerMoved = false;
-  if (target.value) return;
-  if (on) place = following.value ? null : topRecord();
-  else if (place !== null) {
-    following.value = false;
-    void scrollToRecord(place);
-    place = null;
-  }
-});
+// A search shortens the list as a filter does.
+watch(
+  () => filtered.value || !!search.value,
+  (on) => {
+    readerMoved = false;
+    if (target.value) return;
+    if (on) place = following.value ? null : topRecord();
+    else if (place !== null) {
+      following.value = false;
+      void scrollToRecord(place);
+      place = null;
+    }
+  },
+);
 // Before the rows are drawn: a filter, a search or a new line while following starts from the last rows again.
 watch(
   [visible, sources, severities, search],
@@ -500,7 +499,7 @@ defineExpose({ startStreamingLogs, stopStreamingLogs, clearLogs });
         <el-button v-if="filtered" size="small" @click="showAll">Show all lines</el-button>
       </div>
       <button v-if="firstRow > 0" type="button" class="log-more" @click="showEarlier">
-        Show earlier lines ({{ firstRow.toLocaleString() }} above)
+        Show earlier lines ({{ firstRow.toLocaleString("en-US") }} above)
       </button>
       <template v-for="(entry, position) in drawn" :key="entry.index">
         <div v-if="entry.event === 'run_started'" class="run-separator" :data-line="entry.index">
@@ -527,7 +526,7 @@ defineExpose({ startStreamingLogs, stopStreamingLogs, clearLogs });
         />
       </template>
       <button v-if="rowsBelow" type="button" class="log-more" @click="rowCount += ROWS">
-        Show later lines ({{ rowsBelow.toLocaleString() }} below)
+        Show later lines ({{ rowsBelow.toLocaleString("en-US") }} below)
       </button>
     </div>
   </div>

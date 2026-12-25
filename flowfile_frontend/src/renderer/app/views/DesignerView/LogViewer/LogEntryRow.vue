@@ -1,7 +1,7 @@
 <script setup lang="ts">
 // One record of the log: when, which node, what; a long plan or listing stays folded until asked for.
 import { computed, ref } from "vue";
-import { severityOf, type LogEntry } from "./logLines";
+import { badgeOf, RUN_END, severityOf, type LogEntry } from "./logLines";
 
 const FOLD_FROM = 4;
 
@@ -27,16 +27,7 @@ const severity = computed(() => severityOf(props.entry));
 const foldable = computed(() => severity.value !== "error" && props.detailCount >= FOLD_FROM);
 const folded = computed(() => foldable.value && !opened.value && !props.detailFound);
 const detailText = computed(() => props.entry.detail.slice(0, props.detailCount).join("\n"));
-const badge = computed(() => {
-  if (severity.value) return severity.value === "error" ? "Error" : "Warning";
-  return props.entry.level === "DEBUG" ? "Debug" : "";
-});
-const RUN_END = {
-  run_started: "",
-  run_finished: "flow-done",
-  run_failed: "flow-failed",
-  run_cancelled: "flow-cancelled",
-};
+const badge = computed(() => badgeOf(props.entry));
 </script>
 
 <template>
@@ -46,7 +37,7 @@ const RUN_END = {
     :class="[
       severity,
       { debug: entry.level === 'DEBUG', targeted, repeated },
-      entry.event && RUN_END[entry.event],
+      entry.event && entry.event !== 'run_started' && 'flow-' + RUN_END[entry.event],
     ]"
   >
     <span class="ts" :title="entry.timestamp">{{ entry.time }}</span>
@@ -228,7 +219,7 @@ const RUN_END = {
 .line.debug .level {
   background: var(--color-background-tertiary);
 }
-.line.flow-done .msg {
+.line.flow-finished .msg {
   color: var(--color-success-dark);
   font-weight: 600;
 }

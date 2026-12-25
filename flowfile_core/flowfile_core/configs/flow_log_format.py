@@ -89,9 +89,9 @@ def _run_event(message: str) -> RunEvent | None:
 
 def format_elapsed(seconds: float) -> str:
     """``12 ms``, ``4.2 s`` or ``1 min 5 s``, as the Results tab writes a duration."""
-    if seconds < 1:
+    if round(seconds * 1000) < 1000:
         return f"{round(seconds * 1000)} ms"
-    if seconds < 60:
+    if round(seconds, 1) < 60:
         return f"{seconds:.1f}".removesuffix(".0") + " s"
     minutes, rest = divmod(round(seconds), 60)
     return f"{minutes} min {rest} s" if rest else f"{minutes} min"

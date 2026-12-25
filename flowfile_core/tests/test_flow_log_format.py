@@ -92,7 +92,7 @@ def test_only_a_flows_own_records_open_and_close_a_run():
 
 @pytest.mark.parametrize(
     ("seconds", "text"),
-    [(0.0124, "12 ms"), (4.2, "4.2 s"), (7, "7 s"), (65, "1 min 5 s"), (120.2, "2 min"), (3725, "62 min 5 s")],
+    [(0.0124, "12 ms"), (0.9996, "1 s"), (4.2, "4.2 s"), (7, "7 s"), (59.97, "1 min"), (65, "1 min 5 s"), (3725, "62 min 5 s")],
 )
 def test_a_duration_is_written_as_the_results_tab_writes_it(seconds, text):
     assert format_elapsed(seconds) == text
