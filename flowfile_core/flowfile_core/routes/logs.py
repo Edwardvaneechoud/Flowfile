@@ -1,7 +1,6 @@
 import asyncio
 import functools
-import json
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Callable
 from pathlib import Path
 
 import aiofiles
@@ -20,6 +19,7 @@ from flowfile_core.auth.jwt import (
 
 # Core modules
 from flowfile_core.configs import logger
+from flowfile_core.configs.flow_log_format import FlowLogLine, read_log_line
 from flowfile_core.configs.flow_logger import clear_all_flow_logs
 from flowfile_core.database.connection import get_db
 
@@ -35,9 +35,14 @@ async def clear_logs(current_user=Depends(get_current_active_user)):
     return {"message": "All flow logs have been cleared."}
 
 
-async def format_sse_message(data: str) -> str:
-    """Format the data as a proper SSE message"""
-    return f"data: {json.dumps(data)}\n\n"
+def format_sse_message(line: FlowLogLine) -> str:
+    """One log line as a server-sent event."""
+    return f"data: {line.model_dump_json(exclude_defaults=True)}\n\n"
+
+
+def _stream_notice(message: str, level: str = "ERROR") -> str:
+    """An event the stream itself says, which is not in the flow's file."""
+    return format_sse_message(FlowLogLine(message=message, level=level))
 
 
 @functools.cache
@@ -95,31 +100,41 @@ async def add_raw_log(raw_log_input: schemas.RawLogInput, kernel: KernelCaller |
     return {"message": "Log added successfully"}
 
 
-async def stream_log_file(log_file_path: Path, is_running_callable: callable) -> AsyncGenerator[str, None]:
+async def stream_log_file(
+    log_file_path: Path, is_running_callable: Callable[[], bool], node_type_of: Callable[[int], str | None]
+) -> AsyncGenerator[str, None]:
     """Send the file's lines; while ``is_running_callable`` holds, follow it, then drain what is left."""
     logger.info(f"Streaming log file: {log_file_path}")
+
+    def event(line: str) -> str:
+        parsed = read_log_line(line.rstrip("\n"))
+        if parsed.node_id is not None:
+            parsed.node_type = node_type_of(parsed.node_id)
+        return format_sse_message(parsed)
+
     try:
-        async with aiofiles.open(log_file_path) as file:
-            await file.seek(0)
+        async with aiofiles.open(log_file_path, encoding="utf-8", errors="replace") as file:
+            # The last line read, while the file still holds only its beginning.
+            unfinished = ""
             while is_running_callable():
                 if ServerRun.exit:
-                    yield await format_sse_message("Server is shutting down. Closing connection.")
+                    yield _stream_notice("Server is shutting down. Closing connection.", "WARNING")
                     break
 
-                line = await file.readline()
-                if line:
-                    yield await format_sse_message(line.strip())
+                unfinished += await file.readline()
+                if unfinished.endswith("\n"):
+                    yield event(unfinished)
+                    unfinished = ""
                 else:
                     # Allow the event loop to process other tasks (like signals)
                     await asyncio.sleep(0.1)
 
-            while True:
-                if ServerRun.exit:
-                    break
-                line = await file.readline()
+            while not ServerRun.exit:
+                line = unfinished + await file.readline()
+                unfinished = ""
                 if not line:
                     break
-                yield await format_sse_message(line.strip())
+                yield event(line)
 
             logger.info("Streaming completed")
 
@@ -127,16 +142,16 @@ async def stream_log_file(log_file_path: Path, is_running_callable: callable) ->
     # cause stays in core's log, never in the event (no server path, no exception text).
     except FileNotFoundError:
         logger.warning(f"Log file not found while streaming: {log_file_path}")
-        yield await format_sse_message("Log file not found.")
+        yield _stream_notice("Log file not found.")
     except Exception:
         logger.exception(f"Error reading log file {log_file_path}")
-        yield await format_sse_message("Error reading log file.")
+        yield _stream_notice("Error reading log file.")
 
 
 @router.get("/logs/{flow_id}", tags=["flow_logging"])
 async def stream_logs(flow_id: int, current_user=Depends(get_current_active_user)):
     """
-    Streams logs for a given flow_id using Server-Sent Events.
+    Streams logs for a given flow_id using Server-Sent Events, each a ``FlowLogLine`` as JSON without its unset fields.
     Requires a Bearer token header (the renderer reads the stream with fetch, not EventSource,
     so the token never goes in the URL). Only flows open in the caller's session are served.
 
@@ -161,8 +176,12 @@ async def stream_logs(flow_id: int, current_user=Depends(get_current_active_user
     def is_running() -> bool:
         return follows_run and flow.flow_settings.is_running
 
+    def node_type_of(node_id: int) -> str | None:
+        node = flow.get_node(node_id)
+        return None if node is None else node.node_type
+
     return StreamingResponse(
-        stream_log_file(log_file_path, is_running),
+        stream_log_file(log_file_path, is_running, node_type_of),
         media_type="text/event-stream",
         headers={
             "Cache-Control": "no-cache",

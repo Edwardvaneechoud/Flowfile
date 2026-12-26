@@ -150,12 +150,15 @@ class MlBuildersMixin(GraphMixinBase):
                     size_bytes=result["size_bytes"],
                 )
                 self.flow_logger.info(
-                    f"Train Model: stored '{settings.model_name}' v{published.version} "
-                    f"(artifact_id={published.artifact_id}, size={result['size_bytes']}B)"
+                    f"Stored '{settings.model_name}' v{published.version} "
+                    f"(artifact_id={published.artifact_id}, size={result['size_bytes']}B)",
+                    node_id=train_settings.node_id,
                 )
                 artifact_name = f"{settings.model_name} v{published.version}"
             else:
-                self.flow_logger.info(f"Train Model: fitted a {result['size_bytes']}B model, held with the node")
+                self.flow_logger.info(
+                    f"Fitted a {result['size_bytes']}B model, held with the node", node_id=train_settings.node_id
+                )
                 artifact_name = f"{settings.model_type} (flow only)"
 
             # Surface the model in the Artifacts tab; re-runs replace the prior entry.
@@ -271,7 +274,9 @@ class MlBuildersMixin(GraphMixinBase):
             finally:
                 if fetched is not None:
                     backend.release(fetched)
-            self.flow_logger.info(f"Apply Model: scored using {origin_label} -> column '{settings.output_column}'")
+            self.flow_logger.info(
+                f"Scored using {origin_label} -> column '{settings.output_column}'", node_id=apply_settings.node_id
+            )
             scored = FlowDataEngine(backend.plan_for(ref), schema=ref.schema, number_of_records=ref.row_count)
             if ref.state == "deferred":
                 backend.release(ref)
@@ -356,7 +361,8 @@ class MlBuildersMixin(GraphMixinBase):
                 task_type=task_type,
             )
             self.flow_logger.info(
-                f"Evaluate Model: {settings.predicted_column} vs {settings.actual_column} " f"(task_type={task_type})"
+                f"Compared {settings.predicted_column} with {settings.actual_column} (task_type={task_type})",
+                node_id=evaluate_settings.node_id,
             )
             return FlowDataEngine(metrics_lf)
 

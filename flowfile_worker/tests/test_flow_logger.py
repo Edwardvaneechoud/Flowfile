@@ -70,3 +70,27 @@ def test_records_reach_core_only_once_a_token_resolves(monkeypatch):
     monkeypatch.setenv("FLOWFILE_INTERNAL_TOKEN", "minted-later")
     logger.info("after")
     assert [headers[CORE_INTERNAL_TOKEN_HEADER] for headers in sent] == ["minted-later"]
+
+
+@pytest.mark.worker
+def test_a_record_is_posted_with_its_node_beside_the_message_and_one_of_cores_levels(monkeypatch):
+    sent = []
+
+    def post(url, **kwargs):
+        sent.append(kwargs["json"])
+        return SimpleNamespace(status_code=200, text="")
+
+    monkeypatch.setattr(requests, "post", post)
+    monkeypatch.setattr(internal_token, "_token", None)
+    monkeypatch.setenv("FLOWFILE_INTERNAL_TOKEN", "token")
+    logger = get_worker_logger(flowfile_flow_id=501, flowfile_node_id=8)
+
+    logger.warning("two\nlines")
+    logger.critical("worse than an error")
+    logger.log(25, "a level of the author's own")
+
+    assert [(line["node_id"], line["log_type"], line["log_message"]) for line in sent] == [
+        (8, "WARNING", "two\nlines"),
+        (8, "ERROR", "worse than an error"),
+        (8, "INFO", "a level of the author's own"),
+    ]

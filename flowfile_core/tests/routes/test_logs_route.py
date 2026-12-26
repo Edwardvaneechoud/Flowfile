@@ -63,8 +63,7 @@ def test_header_token_streams_own_flow(own_flow):
     response = client.get(f"/logs/{own_flow}", params={"idle_timeout": 0}, headers=headers, follow_redirects=False)
     assert response.status_code == 200
     assert response.headers["content-type"].startswith("text/event-stream")
-    events = [json.loads(block.removeprefix("data: ")) for block in response.text.split("\n\n") if block]
-    assert any(event.endswith(f"INFO - {LOG_LINE}") for event in events)
+    assert (LOG_LINE, "INFO") in [(event["message"], event["level"]) for event in _events(response)]
 
 
 def test_query_token_is_refused(own_flow):
@@ -178,7 +177,7 @@ def test_worker_log_handler_lands_lines_in_core(own_flow, live_core, monkeypatch
     assert "shipped by the worker" in _flow_log_text(own_flow)
 
 
-def _events(response) -> list[str]:
+def _events(response) -> list[dict]:
     return [json.loads(block.removeprefix("data: ")) for block in response.text.split("\n\n") if block]
 
 
@@ -203,7 +202,7 @@ def test_idle_stream_sends_the_file_once_and_closes(own_flow):
     response = client.get(f"/logs/{own_flow}", headers=headers)
     events = _events(response)
     assert response.status_code == 200
-    assert any(event.endswith(f"INFO - {LOG_LINE}") for event in events)
+    assert any(event["message"] == LOG_LINE for event in events)
     assert time.monotonic() - started < 2  # closed with the file
 
 
@@ -213,7 +212,7 @@ def test_stream_opened_during_a_run_follows_it_and_ends_with_it(own_flow):
     response = client.get(f"/logs/{own_flow}", headers=headers)
     thread.join()
     events = _events(response)
-    assert any(event.endswith("written while running") for event in events)
+    assert any(event["message"] == "written while running" for event in events)
 
 
 def test_run_request_claims_the_run_and_rewrites_its_log_before_it_answers(own_flow, monkeypatch):
@@ -339,9 +338,60 @@ def test_stream_opened_after_the_run_request_reads_that_run(own_flow, live_core)
 
     posted = httpx.post(f"{live_core}/flow/run/", params={"flow_id": own_flow}, headers=headers, timeout=30)
     assert posted.status_code == 200, posted.text
-    events: list[str] = []
+    events: list[dict] = []
     with httpx.stream("GET", f"{live_core}/logs/{own_flow}", headers=headers, timeout=60) as stream:
         for block in stream.iter_text():
             events.extend(json.loads(line.removeprefix("data: ")) for line in block.split("\n\n") if line.strip())
-    assert not any(LOG_LINE in event for event in events)
-    assert any("Flow completed!" in event for event in events), events
+    assert not any(LOG_LINE in event["message"] for event in events)
+    assert [event["event"] for event in events if "event" in event] == ["run_started", "run_finished"], events
+
+
+def test_the_stream_sends_each_line_as_a_record_with_its_node_and_its_indentation(own_flow):
+    flow = flow_file_handler.get_flow(own_flow)
+    flow.add_manual_input(
+        input_schema.NodeManualInput(
+            flow_id=own_flow, node_id=1, raw_data_format=input_schema.RawData.from_pylist([{"a": 1}])
+        )
+    )
+    flow.flow_logger.clear_log_file()
+    flow.flow_logger.get_node_logger(1).error("It broke:\n  File x\n\nKeyError: 'é'")
+    flow.flow_logger.warning("about a node that is gone", node_id=99)
+
+    first, *rest, gone = _events(client.get(f"/logs/{own_flow}", headers=headers))
+
+    assert first.pop("time")
+    assert first == {"message": "It broke:", "level": "ERROR", "node_id": 1, "node_type": "manual_input"}
+    assert [line["message"] for line in rest] == ["  File x", "", "KeyError: 'é'"]
+    assert all(line["continuation"] for line in rest)
+    assert gone["node_id"] == 99 and "node_type" not in gone
+
+
+def test_a_line_read_while_it_is_being_written_is_sent_once_and_whole(tmp_path):
+    import asyncio
+
+    log = tmp_path / "flow.log"
+    log.write_text("2026-12-22 08:00:00,000 - INFO - Node ID: 3 - first ha")
+    polls = iter([True, True, True, False])
+
+    def is_running() -> bool:
+        running = next(polls)
+        if not running:
+            with open(log, "a") as file:
+                file.write("lf\n")
+        return running
+
+    async def read() -> list[dict]:
+        stream = logs.stream_log_file(log, is_running, lambda node_id: "read")
+        return [json.loads(event.removeprefix("data: ")) async for event in stream]
+
+    assert [(line["message"], line["node_id"]) for line in asyncio.run(read())] == [("first half", 3)]
+
+
+def test_the_streams_own_notices_are_records_too(tmp_path):
+    import asyncio
+
+    async def read() -> list[dict]:
+        stream = logs.stream_log_file(tmp_path / "missing.log", lambda: False, lambda node_id: None)
+        return [json.loads(event.removeprefix("data: ")) async for event in stream]
+
+    assert asyncio.run(read()) == [{"message": "Log file not found.", "level": "ERROR"}]

@@ -115,7 +115,7 @@ test("a formula failure stays visible through logs, an upstream preview, edits a
     await expect(card).toBeVisible();
     expect((await card.boundingBox())!.x).toBeLessThan((await line.boundingBox())!.x);
     const only = log.getByRole("checkbox", { name: /Only lines from/ });
-    await only.check();
+    await expect(only).toBeChecked();
     await expect(log.locator(".log-lines .line:not(.targeted)")).toHaveCount(0);
 
     // Hiding the log beside Results keeps the target for the Logs tab's next visit.
@@ -424,6 +424,62 @@ test("a failure toast clicked on another page opens the failure in the designer"
     await expect(page).toHaveURL(/#\/main\/designer/);
     await expect(page.locator('#bottomDock .results [data-node-row="3"]')).toHaveClass(/open/);
     await expect(page.locator("#bottomDock .execution-strip")).toBeInViewport();
+  } finally {
+    await closeFlow(request, token, flowId);
+  }
+});
+
+test("the log shows only the nodes picked, and keeps them over a rerun", async ({
+  page,
+  request,
+}) => {
+  await page.setViewportSize({ width: 1366, height: 768 });
+  const token = await getAuthToken(request);
+  const name = "dock_log_filter_" + Date.now();
+  const flowId = await createFlow(request, token, name);
+  try {
+    await buildFailingFlow(request, token, flowId);
+    await openFlow(page, token, flowId, name);
+    await minimizePalette(page);
+    const before = await lastRunStart(request, token, flowId);
+    await clickRun(page);
+    const first = await waitForRun(request, token, flowId, before);
+    await dockTab(page, "Logs").click();
+
+    const dock = page.locator("#bottomDock");
+    const lines = dock.locator(".log-lines .line");
+    await expect(dock.locator(".log-lines .run-separator")).toContainText("Run started: 3 nodes");
+    await expect(lines.last()).toContainText("2 nodes succeeded, 1 failed");
+    const all = await lines.count();
+
+    // Two nodes from the menu, the first by keyboard; each row names one of them.
+    const menu = page.getByTestId("log-node-filter-menu");
+    await dock.getByTestId("log-node-filter").focus();
+    await page.keyboard.press("Enter");
+    await expect(menu.getByRole("checkbox").first()).toBeFocused();
+    await page.keyboard.press("Tab");
+    await page.keyboard.press("Tab");
+    await page.keyboard.press("Space");
+    await expect(menu.getByRole("checkbox", { name: "(#2)" })).toBeChecked();
+    await menu.locator("label", { hasText: "(#3)" }).click();
+    await expect(dock.getByTestId("log-node-filter")).toContainText("2 picked");
+    await expect.poll(() => lines.count()).toBeLessThan(all);
+    for (const row of await lines.all())
+      await expect(row.locator(".source")).toContainText(/#[23]\)/);
+
+    // Only its errors, then the pick outlives a rerun while the error filter does not.
+    await menu.locator("label", { hasText: "(#2)" }).click();
+    await page.keyboard.press("Escape");
+    await expect(menu).toBeHidden();
+    await dock.getByRole("button", { name: "1 error" }).click();
+    await expect(lines).toHaveCount(1);
+    await expect(lines.first()).toContainText("salry");
+    await clickRun(page);
+    await waitForRun(request, token, flowId, first.start_time);
+    await expect(dock.getByTestId("log-node-filter")).toContainText("(#3)");
+    await expect.poll(() => lines.count()).toBeGreaterThan(1);
+    for (const row of await lines.all()) await expect(row.locator(".source")).toContainText("(#3)");
+    await expect(page.locator('.vue-flow__node[data-id="3"]')).toBeVisible();
   } finally {
     await closeFlow(request, token, flowId);
   }

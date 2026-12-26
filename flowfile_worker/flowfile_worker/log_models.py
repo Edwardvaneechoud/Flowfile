@@ -15,7 +15,7 @@ class RawLogInput:
     flowfile_flow_id: int
     log_message: str
     log_type: str
-    node_id: int | None = None
+    node_id: int | str | None = None
     extra: dict | None = None
 
     def __post_init__(self):
