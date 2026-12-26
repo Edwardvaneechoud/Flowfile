@@ -182,7 +182,7 @@ const outcome = computed<ChangeOutcome | null>(() => {
 const keptOutcomeLine = computed<string>(() => {
   if (props.events.length > 0 || withdrawn.value) return "";
   if (outcome.value === "undone") return "The change was undone.";
-  return outcome.value === "replaced" ? "Replaced by a newer proposal" : "";
+  return outcome.value === "replaced" ? "Replaced by a newer change" : "";
 });
 
 const agentStore = useAiAgentStore();

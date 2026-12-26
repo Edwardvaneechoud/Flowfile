@@ -15,7 +15,7 @@ import {
   AssistantApi,
   type AskBody,
   type AssistantTask,
-  type ProfileBody,
+  type ProfileSource,
 } from "../api/assistant.api";
 import type {
   AgentChatTurn,
@@ -288,13 +288,14 @@ export const useAiStore = defineStore("ai", () => {
       })
       .slice(0, MAX_PAGE_REFS),
   }));
-  // What a written reply reads: the page, then the catalog tables added to the row by hand, at most eight.
+  // What a written reply reads: the page, then the tables added by hand (a remote one with its name), at most eight.
   const chatPage = computed<PageBody>(() => {
     const refs = [...page.value.refs];
     for (const table of asks.pickedTables) {
       const taken = refs.some((r) => r.kind === "table" && r.id === table.id);
       if (!taken && Number.isInteger(table.id) && table.id !== 0) {
-        refs.push({ kind: "table", id: table.id });
+        const name = table.id < 0 ? { name: table.label } : {};
+        refs.push({ kind: "table", id: table.id, ...name });
       }
     }
     return { ...page.value, refs: refs.slice(0, MAX_PAGE_REFS) };
@@ -582,26 +583,24 @@ export const useAiStore = defineStore("ai", () => {
     message.verdictNote = note;
   };
 
-  // The run's change just marked accepted or rejected, whose line in the trail comes next.
-  let decidedDiff: string | null = null;
-
   /** Add turns to the chat trail from outside the store; ids come from the store's own counter. A
-   * reply may name who answered and what was sent, which decides whether a later request carries it. */
+   * reply may name who answered and what was sent, which decides whether a later request carries it; the
+   * line of an accepted or rejected change names the change a run staged (`decisionOf`). */
   const appendMessages = (
     ...turns: (Pick<ChatMessage, "role" | "content"> &
       Partial<
-        Pick<ChatMessage, "answeredBy" | "sent" | "pending" | "nodeDesign" | "wireContent">
+        Pick<
+          ChatMessage,
+          "answeredBy" | "sent" | "pending" | "nodeDesign" | "wireContent" | "decisionOf"
+        >
       >)[]
   ): ChatMessage[] => {
     for (const turn of turns) {
-      const ofRun = decidedDiff !== null && isDecisionLine(turn) && turn.wireContent === undefined;
       messages.value.push({
         ...turn,
-        ...(ofRun ? { decisionOf: decidedDiff as string } : {}),
         id: nextMessageId(),
         createdAt: Date.now(),
       });
-      if (ofRun) decidedDiff = null;
     }
     // The list's own (reactive) messages, so a caller's later writes reach the view.
     return turns.length ? messages.value.slice(-turns.length) : [];
@@ -851,7 +850,6 @@ export const useAiStore = defineStore("ai", () => {
 
   const _emptyTrail = (): void => {
     abortStream();
-    decidedDiff = null;
     messages.value = [];
     chatCleared.value++;
     promotionBanner.value = null;
@@ -1431,6 +1429,7 @@ export const useAiStore = defineStore("ai", () => {
           variant: PROMOTED_VARIANT_NAMES[surface] ?? PROMOTED_VARIANT_NAMES.agent_staged,
           since: Date.now(),
           ...(run.handed ? { handed: true } : {}),
+          ...(waiting ? { waitingDiffId: waiting.diffId } : {}),
         };
     noteAgentSources(flowId, run.tableIds);
     const body = {
@@ -1448,9 +1447,7 @@ export const useAiStore = defineStore("ai", () => {
       ...(run.dataQuestion ? { adds_only: true } : {}),
     };
     const agentStore = useAiAgentStore();
-    withdrawnKeeps = null;
     if (waiting) {
-      withdrawnKeeps = waiting.diffId;
       await agentStore.resumeAfterMessage(
         waiting.sessionId,
         run.prompt,
@@ -1466,9 +1463,6 @@ export const useAiStore = defineStore("ai", () => {
     }
     await (run.heldValues ? agentStore.start(body, { heldValues: true }) : agentStore.start(body));
   };
-
-  // The proposal that waited before the run now going, which taking that run back leaves waiting.
-  let withdrawnKeeps: string | null = null;
 
   /** The session and change of the proposal waiting on `flowId` when a Single-shot run made it: such a
    * run keeps its messages, so a follow-up goes on there and knows the waiting steps. The staged
@@ -1847,17 +1841,17 @@ export const useAiStore = defineStore("ai", () => {
   };
 
   // The one file or table in the sources, as a profile names it; null for none or several.
-  const _oneSource = (): Pick<ProfileBody, "file" | "table_id"> | null => {
-    const { files, table_ids } = chatSources.value;
+  const _oneSource = (): ProfileSource | null => {
+    const { files, table_ids, table_names } = chatSources.value;
     if (files.length + table_ids.length !== 1) return null;
-    return table_ids.length === 1
-      ? { file: null, table_id: table_ids[0] }
-      : { file: files[0], table_id: null };
+    if (table_ids.length === 0) return { file: files[0], table_id: null };
+    const name = table_names?.[table_ids[0]];
+    return { file: null, table_id: table_ids[0], ...(name ? { table_name: name } : {}) };
   };
 
   /** The profile's card in the trail, on the ask's model; false when there is no model for it. */
   const _profileCard = async (
-    source: Pick<ProfileBody, "file" | "table_id">,
+    source: ProfileSource,
     opts: { showsQuestion?: boolean } = {},
   ): Promise<boolean> => {
     const { provider, model, send_values } = settings.requestFor("assistant_ask");
@@ -1877,7 +1871,7 @@ export const useAiStore = defineStore("ai", () => {
   };
 
   /** "What's in this table?" from the chat: the profile's card in the trail, without the router. */
-  const profileFromChat = async (source: Pick<ProfileBody, "file" | "table_id">): Promise<void> => {
+  const profileFromChat = async (source: ProfileSource): Promise<void> => {
     if (streamingState.value === "streaming") return;
     await _profileCard(source, { showsQuestion: true });
   };
@@ -2071,7 +2065,6 @@ export const useAiStore = defineStore("ai", () => {
     step: number | null = null,
     label?: string,
   ): boolean => {
-    decidedDiff = null;
     const ending = messages.value.find(
       (m) => m.agentRunAt !== undefined && m.agentDiffId === diffId,
     );
@@ -2083,7 +2076,6 @@ export const useAiStore = defineStore("ai", () => {
     if (label) ending.agentHistoryLabel = label;
     const latest = Math.max(0, ...messages.value.map((m) => m.agentChangedAt ?? 0));
     ending.agentChangedAt = Math.max(Date.now(), latest + 1);
-    if (change !== "undone") decidedDiff = diffId;
     return true;
   };
 
@@ -2353,10 +2345,12 @@ export const useAiStore = defineStore("ai", () => {
 
   /** Takes back what a run "Keep this as chat" stopped had left: the change it staged, rejected so
    * nothing stays pinned to accept, and its ending's line, which later requests no longer carry; the
-   * ending is marked taken back, so the run still says so after a reload or a restart. */
+   * ending is marked taken back, so the run still says so after a reload or a restart. The change
+   * `waitingDiffId`, which waited before that run, stays. */
   const _withdrawRun = async (
     sessionId: string | null,
     since: number | undefined,
+    waitingDiffId: string | undefined,
   ): Promise<void> => {
     if (since !== undefined) {
       for (const m of messages.value) {
@@ -2369,7 +2363,7 @@ export const useAiStore = defineStore("ai", () => {
     try {
       const diffStore = useAiDiffStore();
       const staged = diffStore.waitingDiffs.find((diff) => diff.session_id === sessionId);
-      if (!staged || staged.diff_id === withdrawnKeeps) return;
+      if (!staged || staged.diff_id === waitingDiffId) return;
       await rejectDiff(staged.diff_id).catch((err: unknown) => {
         console.warn("ai-store: the staged change could not be withdrawn in core", err);
       });
@@ -2397,7 +2391,7 @@ export const useAiStore = defineStore("ai", () => {
     } catch (err) {
       console.warn("ai-store: failed to abort agent during undoPromotion", err);
     }
-    await _withdrawRun(sessionId, banner.since);
+    await _withdrawRun(sessionId, banner.since, banner.waitingDiffId);
 
     // a reply handed to the agent already has its written answer
     if (banner.handed) return;

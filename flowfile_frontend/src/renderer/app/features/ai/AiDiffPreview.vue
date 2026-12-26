@@ -369,7 +369,7 @@ const formatSettings = (settings: Record<string, unknown>): string => {
   }
 };
 
-const rationale = computed(() => besideTheSteps(props.diff.rationale));
+const rationale = computed(() => besideTheSteps(props.diff));
 const renderedRationale = computed(() => renderSafeMarkdown(rationale.value));
 
 const handleAccept = (): void => {

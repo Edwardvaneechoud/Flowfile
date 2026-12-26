@@ -25,10 +25,11 @@ export interface ChatMessageBody extends TurnMarks {
 
 export type PageRefKind = "table" | "namespace" | "flow" | "schedule" | "artifact" | "dashboard";
 
-/** The page a request is sent from: its route name and what it shows, by kind and catalog id; never a name. */
+/** The page a request is sent from: its route name and what it shows, by kind and catalog id. Only a picked
+ * table of a remote catalog says its full name too: core leaves it out when its id names another table now. */
 export interface PageBody {
   name: string | null;
-  refs: { kind: PageRefKind; id: number }[];
+  refs: { kind: PageRefKind; id: number; name?: string }[];
 }
 
 export interface ChatStreamRequest {

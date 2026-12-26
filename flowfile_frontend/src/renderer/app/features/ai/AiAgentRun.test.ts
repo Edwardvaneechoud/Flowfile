@@ -601,7 +601,7 @@ describe("AiAgentRun on what became of its change", () => {
     expect(closing(await card())).toBe("6 changes ready for review");
     diffs.staged = { diff_id: "d-2" };
     diffs.replaced = ["d-1"];
-    expect(closing(await card())).toBe("Replaced by a newer proposal");
+    expect(closing(await card())).toBe("Replaced by a newer change");
     diffs.replaced = [];
     expect(closing(await card())).toBe("6 changes, no longer waiting for review");
     diffs.accepted = ["d-1"];

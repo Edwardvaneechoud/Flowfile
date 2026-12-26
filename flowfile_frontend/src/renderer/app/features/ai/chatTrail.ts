@@ -140,7 +140,7 @@ export const UNDO_DONE = "Undone.";
 export const NOTHING_TO_UNDO = "There is nothing to undo in this flow.";
 export const UNDO_FAILED =
   "The last change could not be undone. Try again, or use Undo in the toolbar.";
-export const REJECT_OFFER = "This proposal is not applied yet. Reject it?";
+export const REJECT_OFFER = "This change is not applied yet. Reject it?";
 export const REJECT_DONE = "Rejected.";
 // Below this the router's own pick of a written reply counts as a guess.
 export const SURE_REPLY = 0.7;
@@ -168,6 +168,8 @@ export interface PromotionBanner {
   /** The run's session and the change it staged, once it ended: the banner goes when either moves on. */
   sessionId?: string;
   diffId?: string;
+  /** The change that waited before the run, which taking the run back leaves waiting. */
+  waitingDiffId?: string;
 }
 // A run from the chat always stages, so Live runs as Staged there.
 export const PROMOTED_VARIANT_NAMES: Record<string, string> = {

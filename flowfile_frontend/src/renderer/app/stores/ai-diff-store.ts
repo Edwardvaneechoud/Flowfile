@@ -35,13 +35,12 @@ import {
   type DiffStoreError,
   type GraphDiffPayload,
   isGraphDiff,
-  opCount,
   type StageDiffRequest,
   synthesiseDiffFromStageRequest,
 } from "../features/ai/aiDiffTypes";
 import { answerStep } from "../features/ai/answerStep";
 import { NOTHING_TO_UNDO } from "../features/ai/chatTrail";
-import { appliedText } from "../features/ai/diffWords";
+import { appliedText, historyLabelOf } from "../features/ai/diffWords";
 import { useAiAgentStore } from "./ai-agent-store";
 import { useAiStore } from "./ai-store";
 import { isNumberList, isPlainObject, isStringList } from "./stateGuards";
@@ -248,13 +247,6 @@ export const parseDiffState = (raw: unknown): DiffState | null => {
   };
 };
 
-/** The description core gives the undo step of an accepted diff (`ai/diff.py::_apply_checked`): the first line of
- * its rationale. */
-export const historyLabelOf = (diff: GraphDiffPayload): string => {
-  const said = (diff.rationale ?? "").trim().split("\n")[0].trim();
-  return said ? `AI diff: ${said}` : `AI diff (${opCount(diff)} ops)`;
-};
-
 const STALE_NOTICE_TIMEOUT_MS = 6000;
 const STALE_NOTICE_MESSAGE = "This change is no longer available. Ask the agent again.";
 
@@ -322,12 +314,17 @@ export const useAiDiffStore = defineStore("aiDiff", () => {
   const _pushDecisionMessage = (
     change: "Accepted" | "Rejected",
     words: string,
+    diffId: string,
     ofRun: boolean,
   ): void => {
     const content = words ? `[${change}] ${words}` : `[${change}]`;
     const wireContent = `I ${change.toLowerCase()} a change${words ? `: ${words}` : "."}`;
     try {
-      useAiStore().appendMessages({ role: "user", content, ...(ofRun ? {} : { wireContent }) });
+      useAiStore().appendMessages({
+        role: "user",
+        content,
+        ...(ofRun ? { decisionOf: diffId } : { wireContent }),
+      });
     } catch (err) {
       console.warn("ai-diff-store: useAiStore unavailable for decision message", err);
     }
@@ -592,7 +589,7 @@ export const useAiDiffStore = defineStore("aiDiff", () => {
       ];
       const ofRun = _noteRunChange(diff.diff_id, "accepted", step, label);
       // Mirror the accept decision in the chat trail, with what the apply changed.
-      _pushDecisionMessage("Accepted", `${appliedText(applied)}.`, ofRun);
+      _pushDecisionMessage("Accepted", `${appliedText(applied)}.`, diff.diff_id, ofRun);
       // Drop the persisted ``lastResult.diff_payload`` so a refresh after
       // a successful accept doesn't re-hydrate the (already-applied) diff.
       _clearAgentDiffPayload(diff.diff_id);
@@ -652,7 +649,7 @@ export const useAiDiffStore = defineStore("aiDiff", () => {
       // happened.
       const trimmedNote = (note ?? "").trim();
       const chat = _chatSoFar(trimmedNote, diff.flow_id);
-      _pushDecisionMessage("Rejected", trimmedNote, ofRun);
+      _pushDecisionMessage("Rejected", trimmedNote, diff.diff_id, ofRun);
 
       // Hand off to the agent store if the rejected diff belongs to a
       // followup-resumable session. We resolve the agent store lazily so

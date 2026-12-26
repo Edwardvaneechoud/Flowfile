@@ -243,7 +243,20 @@ export function startAssistantBridge(options: MainBridgeOptions): () => void {
     if (Object.keys(patch).length > 0) send({ kind: "context", full: false, patch });
   };
 
+  /** An undo or redo goes at once and alone, so the next one never takes its place in a patch. */
+  const sendHistoryStep = (): void => {
+    if (!ready) return;
+    const json = fieldJson(host.context.historyStep);
+    if (sent.get("historyStep") === json) return;
+    sent.set("historyStep", json);
+    send({ kind: "context", full: false, patch: { historyStep: JSON.parse(json) } });
+  };
+
   const schedule = (key: Key): void => {
+    if (key === "historyStep") {
+      sendHistoryStep();
+      return;
+    }
     pending.add(key);
     if (!timer) timer = setTimeout(flush, debounceMs);
   };

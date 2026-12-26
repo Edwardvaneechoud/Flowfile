@@ -37,7 +37,7 @@ export const askTablesWith = (page: AskTable[], picked: AskTable[]): AskTable[] 
 export interface AskSources {
   files: string[];
   table_ids: number[];
-  // The name kept with a remote catalog's table id sent again from an earlier answer.
+  // The name kept with a remote catalog's table id: a picked one's, or one sent again from an answer.
   table_names?: Record<number, string>;
 }
 
@@ -214,11 +214,21 @@ export const useAssistantAskStore = defineStore("assistant-ask", () => {
     pickedTables.value = pickedTables.value.filter((t) => t.key !== key);
   };
 
-  /** A new question's sources: the dropped files, the page's tables and the picked ones, each once. */
-  const sourcesWith = (pageTables: AskTable[]): AskSources => ({
-    files: files.value.map((f) => f.path),
-    table_ids: askTablesWith(pageTables, pickedTables.value).map((t) => t.id),
-  });
+  /**
+   * A new question's sources: the dropped files, the page's tables and the picked ones, each once. A
+   * picked table of a remote catalog goes with its name, since a pick outlives the sign-in its id is of.
+   */
+  const sourcesWith = (pageTables: AskTable[]): AskSources => {
+    const tables = askTablesWith(pageTables, pickedTables.value);
+    const kept = tables.slice(pageTables.length).filter((t) => t.id < 0);
+    return {
+      files: files.value.map((f) => f.path),
+      table_ids: tables.map((t) => t.id),
+      ...(kept.length > 0
+        ? { table_names: Object.fromEntries(kept.map((t) => [t.id, t.label])) }
+        : {}),
+    };
+  };
 
   /** The files and tables added by hand belong to the chat: a new chat or another user empties them. */
   const clearAdded = (): void => {

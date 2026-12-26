@@ -232,6 +232,28 @@ describe("the main window's bridge", () => {
     expect(last()).toMatchObject({ full: false, patch: { historyStep: { seq: 6 } } });
   });
 
+  it("tells the window of each of two undos made close together", async () => {
+    const step = (seq: number, description: string) => ({
+      flowId: 3,
+      action: "undo" as const,
+      description,
+      seq,
+    });
+    await popOutReady();
+    state.flowRunning = true;
+    state.historyStep = step(1, "AI diff: Adds 1 step.");
+    vi.advanceTimersByTime(PATCH_DEBOUNCE_MS / 2);
+    state.historyStep = step(2, "Move node");
+    vi.advanceTimersByTime(PATCH_DEBOUNCE_MS);
+    await settle();
+
+    expect(sent.slice(1).map((body) => body.patch)).toEqual([
+      { historyStep: step(1, "AI diff: Adds 1 step.") },
+      { historyStep: step(2, "Move node") },
+      { flowRunning: true },
+    ]);
+  });
+
   it("sends a snapshot on ready, then debounced patches of the fields that moved", async () => {
     await popOutReady();
     expect(kinds()).toEqual(["context"]);

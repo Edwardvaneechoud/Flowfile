@@ -9,7 +9,7 @@ import { isDecisionLine, useAiStore, type AiMode, type ChatMessage } from "../..
 import { useAiSettingsStore } from "../../stores/ai-settings-store";
 import { useAssistantAskStore } from "../../stores/assistant-ask-store";
 import { useAiNodeDesignerStore } from "../../stores/ai-node-designer-store";
-import type { ProfileBody } from "../../api/assistant.api";
+import type { ProfileSource } from "../../api/assistant.api";
 import AiAgentRun from "./AiAgentRun.vue";
 import AiAvatar from "./AiAvatar.vue";
 import AiDiffPanel from "./AiDiffPanel.vue";
@@ -38,7 +38,6 @@ const nodeDesign = useAiNodeDesignerStore();
 const nodeChip = computed(() => aiStore.pageContext.find((c) => c.kind === "customNode") ?? null);
 const nodeBusy = computed(() => nodeChip.value !== null && nodeDesign.busy);
 
-type ProfileSource = Pick<ProfileBody, "file" | "table_id">;
 defineSlots<{
   // Above the box; `busy` while the chat or the agent runs, `profile` puts a profile's card in the trail.
   context?(props: { busy: boolean; profile: (source: ProfileSource) => void }): unknown;

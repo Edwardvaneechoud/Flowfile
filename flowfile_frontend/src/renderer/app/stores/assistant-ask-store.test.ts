@@ -50,6 +50,26 @@ describe("useAssistantAskStore", () => {
     expect(store.sourcesWith(page).table_ids).toEqual([3]);
   });
 
+  it("names a picked table of a remote catalog, whose id may name another table later", () => {
+    const store = useAssistantAskStore();
+    // the page's own table is read now, so its id is asked as it is
+    const page = [{ key: "ref:table:-5", id: -5, label: "table -5" }];
+    store.restoreAdded({
+      files: [],
+      tables: [
+        { key: "picked:table:-3", id: -3, label: "lake.trade.invoices" },
+        { key: "picked:table:-5", id: -5, label: "lake.trade.orders" },
+        { key: "picked:table:7", id: 7, label: "main.sales.customers" },
+      ],
+    });
+
+    expect(store.sourcesWith(page)).toEqual({
+      files: [],
+      table_ids: [-5, -3, 7],
+      table_names: { "-3": "lake.trade.invoices" },
+    });
+  });
+
   it("follows two tasks at once, each to its own end", async () => {
     vi.useFakeTimers();
     const reads: Record<string, AssistantTask["status"][]> = {

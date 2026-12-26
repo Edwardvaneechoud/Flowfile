@@ -36,6 +36,10 @@ vi.mock("../../api/assistant.api", async (original) => ({
   ...(await original<typeof import("../../api/assistant.api")>()),
   AssistantApi: { task: api.task },
 }));
+vi.mock("../../services/aiDiffClient", async (original) => ({
+  ...(await original<typeof import("../../services/aiDiffClient")>()),
+  rejectDiff: vi.fn(async (id: string) => ({ status: "rejected", diff_id: id })),
+}));
 vi.mock("../../services/auth.service", () => {
   const stub = { isInDesktopMode: () => true, getToken: vi.fn(async () => null) };
   return { default: stub, authService: stub };
@@ -235,9 +239,14 @@ describe("each store's export and import", () => {
       status: "idle",
     });
 
-    const withDiff = { ...live, lastResult: { ...live.lastResult!, diff_payload: diff("d2") } };
+    // a state stored before the waiting changes were kept has only its last run's
+    const withDiff = {
+      ...a.agent.exportState("stored"),
+      waitingDiffs: undefined,
+      lastResult: { ...live.lastResult!, diff_payload: diff("d2") },
+    };
     const d = newWindow();
-    expect(d.agent.importState(withDiff)).toBe(true);
+    expect(d.agent.importState(withDiff, "stored")).toBe(true);
     expect(d.diff.currentDiff?.diff_id).toBe("d2");
   });
 
@@ -305,6 +314,25 @@ describe("the whole assistant as one blob", () => {
       "",
       "One more",
     ]);
+  });
+
+  it("does not bring back a run's change that another one replaced", async () => {
+    const a = busyWindow();
+    a.agent.lastResult = { ...a.agent.lastResult!, diff_payload: { ...diff("d1") } };
+    a.diff.setCurrentDiff({ ...diff("pasted"), session_id: "paste" });
+    await a.diff.reject();
+    expect(a.diff.waitingDiffs).toEqual([]);
+
+    const blob = exportAssistantState();
+    const b = newWindow();
+    expect(importAssistantState(blob)).toBe(true);
+    expect(b.diff.waitingDiffs).toEqual([]);
+    expect(b.diff.replacedDiffIds).toEqual(["d1"]);
+
+    const back = exportAssistantState();
+    setActivePinia(a.pinia);
+    expect(importAssistantState(back)).toBe(true);
+    expect(a.diff.waitingDiffs).toEqual([]);
   });
 
   it("refuses another version or any malformed part as a whole", () => {

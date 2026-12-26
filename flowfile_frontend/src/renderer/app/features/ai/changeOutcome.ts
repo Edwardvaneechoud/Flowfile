@@ -8,7 +8,7 @@ export function stagedLine(count: number, outcome: ChangeOutcome | null): string
   const changes = plural(count, "change");
   switch (outcome) {
     case "replaced":
-      return "Replaced by a newer proposal";
+      return "Replaced by a newer change";
     case "accepted":
       return `${changes} accepted`;
     case "rejected":

@@ -2,7 +2,7 @@
 // The sources row above the chat's box: the page's chips, the tables and files added, add links, and
 // what a question with none of them reads: a follow-up's tables, or the tables the assistant finds.
 import { computed, ref } from "vue";
-import type { ProfileBody } from "../../api/assistant.api";
+import type { ProfileSource } from "../../api/assistant.api";
 import { useAiSettingsStore } from "../../stores/ai-settings-store";
 import { useAiStore } from "../../stores/ai-store";
 import {
@@ -34,7 +34,7 @@ const props = withDefaults(
 );
 const emit = defineEmits<{
   (e: "remove-chip", key: string): void;
-  (e: "profile", source: Pick<ProfileBody, "file" | "table_id">): void;
+  (e: "profile", source: ProfileSource): void;
 }>();
 defineSlots<{
   // More actions at the end of the add links, such as the host's Paste.
@@ -73,17 +73,20 @@ const chipName = (table: AskTable): string =>
 const oneSource = computed(() => {
   if (sourceCount.value !== 1) return null;
   const [table] = tables.value;
-  if (table) return { file: null, table_id: table.id, noun: "table" };
-  return { file: askStore.files[0].path, table_id: null, noun: "file" };
+  if (table) {
+    const name = askStore.sourcesWith(props.tables).table_names?.[table.id];
+    const source = { file: null, table_id: table.id, ...(name ? { table_name: name } : {}) };
+    return { source, noun: "table" };
+  }
+  return { source: { file: askStore.files[0].path, table_id: null }, noun: "file" };
 });
 const canProfile = computed(
   () => settings.aiUsable && oneSource.value !== null && !props.busy && askStore.uploading === 0,
 );
 
 const profile = (): void => {
-  const source = oneSource.value;
-  if (!source || !canProfile.value) return;
-  emit("profile", { file: source.file, table_id: source.table_id });
+  if (!oneSource.value || !canProfile.value) return;
+  emit("profile", oneSource.value.source);
 };
 
 const accept = ASK_SUFFIXES.join(",");

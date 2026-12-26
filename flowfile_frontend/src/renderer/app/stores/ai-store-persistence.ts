@@ -254,7 +254,7 @@ const liveMessageFields = (obj: Record<string, unknown>): Partial<ChatMessage> =
 const readBanner = (raw: unknown): PromotionBanner | null | undefined => {
   if (raw === null) return null;
   if (!isPlainObject(raw)) return undefined;
-  const { reason, message, variant, handed, since, sessionId, diffId } = raw;
+  const { reason, message, variant, handed, since, sessionId, diffId, waitingDiffId } = raw;
   if (typeof reason !== "string" || typeof message !== "string" || typeof variant !== "string") {
     return undefined;
   }
@@ -262,6 +262,7 @@ const readBanner = (raw: unknown): PromotionBanner | null | undefined => {
   if (since !== undefined && typeof since !== "number") return undefined;
   if (sessionId !== undefined && typeof sessionId !== "string") return undefined;
   if (diffId !== undefined && typeof diffId !== "string") return undefined;
+  if (waitingDiffId !== undefined && typeof waitingDiffId !== "string") return undefined;
   return {
     reason,
     message,
@@ -270,6 +271,7 @@ const readBanner = (raw: unknown): PromotionBanner | null | undefined => {
     ...(since !== undefined ? { since } : {}),
     ...(sessionId !== undefined ? { sessionId } : {}),
     ...(diffId !== undefined ? { diffId } : {}),
+    ...(waitingDiffId !== undefined ? { waitingDiffId } : {}),
   };
 };
 
