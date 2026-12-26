@@ -15,10 +15,12 @@ import {
   resumeAgentSessionStream,
   streamAgentFollowup,
   streamAgentSession,
+  type AgentChatTurn,
   type AgentCompleteResult,
   type AgentFollowupRequest,
   type AgentStartRequest,
 } from "../services/aiStreamClient";
+import type { GraphDiffPayload } from "../features/ai/aiDiffTypes";
 import { AI_OFF_TEXT, aiFailure, isAiOff } from "../features/ai/frame/aiError";
 import { buildAgentHandlers } from "./ai-agent-handlers";
 import {
@@ -180,19 +182,16 @@ export const useAiAgentStore = defineStore("ai-agent", () => {
     runFlowId.value =
       state.runFlowId ?? _flowIdFromEvents(state.events) ?? _flowIdFromResult(state.lastResult);
   };
-  // Also rehydrate the diff store from `lastResult.diff_payload`.
-  // The agent-store persistence restores `lastResult`, but without this
-  // hand-off the diff store stays empty and AiDiffPanel's v-if hides
-  // the Accept / Reject buttons after a refresh. Skip the push if the
-  // diff store already has a staged diff so we don't clobber an
-  // actively-staged one (e.g. a different code path beat us here).
+  // The proposals waiting for review, one per flow, go back in the diff store, unless it holds one
+  // already. A state kept before they were stored has only its last run's.
   const _restoreDiff = (state: AgentState): void => {
-    if (!state.lastResult?.diff_payload) return;
+    const last = state.lastResult?.diff_payload as unknown as GraphDiffPayload | null | undefined;
+    const waiting = state.waitingDiffs ?? (last ? [last] : []);
+    if (waiting.length === 0) return;
     try {
       const diffStore = useAiDiffStore();
-      if (diffStore.currentDiff === null) {
-        diffStore.setCurrentDiff(state.lastResult.diff_payload as unknown as never);
-      }
+      if (diffStore.currentDiff === null)
+        for (const diff of waiting) diffStore.setCurrentDiff(diff);
     } catch (err) {
       console.error("ai-agent-store: failed to rehydrate diff store", err);
     }
@@ -210,6 +209,7 @@ export const useAiAgentStore = defineStore("ai-agent", () => {
     lastResult: lastResult.value,
     error: error.value,
     runFlowId: runFlowId.value,
+    waitingDiffs: useAiDiffStore().waitingDiffs,
     stage: stage.value,
     pickedOpKind: pickedOpKind.value,
     pickedNodeType: pickedNodeType.value,
@@ -252,6 +252,7 @@ export const useAiAgentStore = defineStore("ai-agent", () => {
   watch(lastResult, queuePersist, { deep: true, flush: "sync" });
   watch(error, queuePersist, { flush: "sync" });
   watch(runFlowId, queuePersist, { flush: "sync" });
+  watch(() => useAiDiffStore().waitingDiffs, queuePersist, { flush: "sync" });
 
   // Bulletproof end-of-run canvas refresh for agent_live. The
   // per-handler refreshes (onComplete / onAwaitingUserInput /
@@ -429,7 +430,16 @@ export const useAiAgentStore = defineStore("ai-agent", () => {
     }
   };
 
+  // A session's own messages still hold what its runs before were given, also after a reload.
+  const _keepHeldValues = (heldValues = false): void => {
+    const ending = [...events.value]
+      .reverse()
+      .find((e) => e.kind === "complete" || e.kind === "awaiting_user_input");
+    runHeldValues = runHeldValues || heldValues || ending?.payload.from_values === true;
+  };
+
   const resumeContinue = async (sessionId: string): Promise<void> => {
+    _keepHeldValues();
     const controller = _newController();
     currentSessionId.value = sessionId;
     status.value = "running";
@@ -455,7 +465,9 @@ export const useAiAgentStore = defineStore("ai-agent", () => {
   const _resumeViaFollowup = async (
     sessionId: string,
     body: AgentFollowupRequest,
+    heldValues = false,
   ): Promise<void> => {
+    _keepHeldValues(heldValues);
     // Shared scaffolding for ``resumeAfterReject`` +
     // ``resumeAfterMessage``. Reuses ``_buildHandlers`` so the resumed
     // run renders into the same ``events`` array — no
@@ -489,15 +501,21 @@ export const useAiAgentStore = defineStore("ai-agent", () => {
     sessionId: string,
     note: string | null,
     rejectedDiffId: string | null = null,
+    chat: { history?: AgentChatTurn[]; heldValues?: boolean } = {},
   ): Promise<void> => {
     // Called from ``ai-diff-store.reject(note?)`` after the backend
     // reject succeeded. Re-enters the same session with a synthetic
     // rejection feedback turn so the planner can course-correct.
-    await _resumeViaFollowup(sessionId, {
-      action: "rejected_diff",
-      message: note,
-      rejected_diff_id: rejectedDiffId,
-    });
+    await _resumeViaFollowup(
+      sessionId,
+      {
+        action: "rejected_diff",
+        message: note,
+        rejected_diff_id: rejectedDiffId,
+        ...(chat.history?.length ? { history: chat.history } : {}),
+      },
+      chat.heldValues,
+    );
   };
 
   // Follow-ups keep the original execution policy, even after a settings change.
@@ -514,17 +532,21 @@ export const useAiAgentStore = defineStore("ai-agent", () => {
   const resumeAfterMessage = async (
     sessionId: string,
     message: string,
-    context: Pick<AgentFollowupRequest, "selected_node_ids" | "table_ids"> = {},
+    context: Pick<
+      AgentFollowupRequest,
+      "selected_node_ids" | "table_ids" | "history" | "asked"
+    > = {},
+    opts: { heldValues?: boolean } = {},
   ): Promise<void> => {
     // Called from ``AiAssistant.handleSend`` when the active session
     // is ``completed`` or ``awaiting_user_input``. Routes the user's
     // typed message through the followup endpoint instead of
     // allocating a fresh session via ``start()``.
-    await _resumeViaFollowup(sessionId, {
-      action: "user_message",
-      message,
-      ...context,
-    });
+    await _resumeViaFollowup(
+      sessionId,
+      { action: "user_message", message, ...context },
+      opts.heldValues,
+    );
   };
 
   const resumeDiscard = async (sessionId: string): Promise<void> => {
@@ -543,6 +565,10 @@ export const useAiAgentStore = defineStore("ai-agent", () => {
 
   const abort = async (): Promise<void> => {
     const sid = currentSessionId.value;
+    // The stream ends here, so core's own abort event never arrives.
+    if (status.value === "running" || status.value === "paused_drift") {
+      _appendEvent("abort", { session_id: sid });
+    }
     // Always cancel any in-flight stream first.
     if (activeAbort) {
       try {
@@ -689,6 +715,8 @@ export const useAiAgentStore = defineStore("ai-agent", () => {
     // Also wipe the persisted copy so a fresh refresh doesn't
     // resurrect the cleared state from sessionStorage.
     clearPersistedAgentState(undefined, undefined, storageOwner);
+    // A proposal waiting for review outlives the conversation that made it.
+    queuePersist();
   };
 
   /** The user changed: drop the run and its events in memory and show the next user's own. */
@@ -698,7 +726,10 @@ export const useAiAgentStore = defineStore("ai-agent", () => {
     runPick = null;
     runHeldValues = false;
     _clearInMemory();
-    _hydrate(loadPersistedAgentState(undefined, undefined, storageOwner));
+    useAiDiffStore().reset();
+    const next = loadPersistedAgentState(undefined, undefined, storageOwner);
+    _hydrate(next);
+    _restoreDiff(next);
   };
   onSessionEnd(_resetForSession);
 

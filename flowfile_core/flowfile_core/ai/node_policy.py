@@ -6,7 +6,10 @@ observation, and the re-check when a person accepts a diff.
 
 A node type maps to a class; a class has one decision per operation and surface. A type with no class (a custom node
 that is not installed, an internal type) is refused. An installed custom node is classed per call: a writer when its
-class declares an output node, else code. Writers and ``promise`` are refused on every surface, and so is adding a
+class declares an output node, else code. A Write to Catalog step that can only make a table that is not there yet
+(:func:`makes_a_new_table`; :mod:`flowfile_core.ai.context.catalog_targets` checks its schema and name) is staged for a
+person like a code node, and is no AI's to change or delete once it is on the canvas; any other catalog write is a
+writer. Writers and ``promise`` are refused on every surface, and so is adding a
 ``python_script`` node. Code nodes (``polars_code``, ``sql_query``, ``python_script``), ``run_flow``, ``train_model``
 and custom nodes that do not write are staged for a person to apply; Live never applies one but puts it into the change
 the session ends with, and keys refuse them. Simple build places none of them (:func:`refused_by_simple_build`); its
@@ -66,7 +69,8 @@ _CLASS_OF_TYPE: dict[str, str] = {
         ),
         "source",
     ),
-    **dict.fromkeys(("output", "database_writer", "cloud_storage_writer", "catalog_writer"), "writer"),
+    **dict.fromkeys(("output", "database_writer", "cloud_storage_writer"), "writer"),
+    "catalog_writer": "new_table",
     **dict.fromkeys(("polars_code", "sql_query", "user_defined"), "code"),
     "python_script": "script",
     "run_flow": "runs_flow",
@@ -101,6 +105,7 @@ _TABLE: dict[str, dict[str, dict[str, Decision]]] = {
         add=("person", "propose", "propose"), update=("person", "propose", "propose"), delete=_STAGED_EVERYWHERE
     ),
     "writer": _row(add=_REFUSED, update=_REFUSED, delete=_REFUSED),
+    "new_table": _row(add=_STAGED_CODE, update=_REFUSED, delete=_REFUSED),
     "code": _row(add=_STAGED_CODE, update=_STAGED_CODE, delete=_STAGED_CODE),
     "script": _row(add=_REFUSED, update=_STAGED_CODE, delete=_STAGED_CODE),
     "runs_flow": _row(add=_STAGED_CODE, update=_STAGED_CODE, delete=_STAGED_CODE),
@@ -154,6 +159,21 @@ def _reads_a_url(settings: Any) -> bool:
     return not paths or any(len(urlsplit(path).scheme) > 1 or _NETWORK_SHARE.match(path) for path in paths)
 
 
+def makes_a_new_table(settings: Any) -> bool:
+    """Whether a Write to Catalog step can only make a table that is not there yet: write mode ``error`` in this
+    machine's catalog, with nothing that belongs to another way of writing. True for a step with no settings yet."""
+    written = _field(settings, "catalog_write_settings") if settings else None
+    if not written:
+        return True
+    return (
+        _field(written, "write_mode") == "error"
+        and _field(written, "source") in (None, "local")
+        and not _field(written, "merge_keys")
+        and not _field(written, "scd2")
+        and not _field(written, "track_changes")
+    )
+
+
 def _custom_node_class(node_type: str) -> str | None:
     """An installed custom node is a writer when its class declares an output node, else code."""
     from flowfile_core.configs.node_store import CUSTOM_NODE_STORE, node_dict
@@ -171,6 +191,8 @@ def node_class(node_type: str, settings: Any = None) -> str | None:
         return _custom_node_class(node_type)
     if cls == "local_file" and _reads_a_url(settings):
         return "source"
+    if cls == "new_table" and not makes_a_new_table(settings):
+        return "writer"
     if _field(settings, "is_user_defined") is True:
         return None
     return cls
@@ -191,9 +213,9 @@ def refused(node_type: str, operation: Operation, settings: Any = None) -> bool:
 
 def refused_by_simple_build(node_type: str, settings: Any = None) -> bool:
     """Whether Simple build drops a node: what the policy refuses, and every node that runs code or other work (code
-    nodes, ``run_flow``, ``train_model``, custom nodes), which only the staged planner, Cmd+K and ``/ai/diff/stage``
-    propose."""
-    return refused(node_type, "add", settings) or node_class(node_type, settings) in _RUNS_CODE
+    nodes, ``run_flow``, ``train_model``, custom nodes) or writes a new catalog table, which only the staged planner,
+    Cmd+K and ``/ai/diff/stage`` propose."""
+    return refused(node_type, "add", settings) or node_class(node_type, settings) in (*_RUNS_CODE, "new_table")
 
 
 def reads_stored_resource(node_type: str) -> bool:
@@ -321,7 +343,7 @@ def refusal_detail(node_type: str, operation: Operation) -> str:
     """What the model and the user are told when the policy refuses an operation."""
     verb = {"add": "add", "update": "change", "delete": "delete"}[operation]
     return (
-        f"The assistant does not {verb} a {node_type!r} node. Writers, custom output nodes among them, are added, "
+        f"The assistant does not {verb} this {node_type!r} node. Writers, custom output nodes among them, are added, "
         "changed and deleted by the user, and so is a new python_script node. Describe the step for the user "
         "instead, or use a transformation or polars_code node."
     )

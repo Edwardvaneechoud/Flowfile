@@ -320,6 +320,10 @@ def test_resolve_insertion_context_takes_the_inputs_a_step_lists_over_the_newest
 
     assert _resolve_insertion_context(sess, code, flow)[0].upstream_node_ids == [1]
     assert _resolve_insertion_context(sess, union, flow)[0].upstream_node_ids == [1, 7]
+    both_fields = ToolCall(
+        id="t6", name="flowfile.graph.add_union", arguments={"depending_on_ids": [1, 7], "depending_on_id": 1}
+    )
+    assert _resolve_insertion_context(sess, both_fields, flow)[0].upstream_node_ids == [1, 7]
 
 
 def test_resolve_insertion_context_falls_back_to_live_node() -> None:
@@ -683,7 +687,7 @@ async def test_three_consecutive_rejections_fail() -> None:
         )
     )
     assert sess.status == "failed"
-    assert any(e.event == "error" and "rejected" in str(e.payload).lower() for e in events)
+    assert any(e.event == "error" and "were refused" in str(e.payload).lower() for e in events)
 
 
 # Drift #

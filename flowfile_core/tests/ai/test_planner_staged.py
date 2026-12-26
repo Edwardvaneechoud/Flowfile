@@ -1736,7 +1736,8 @@ def test_agent_live_undoes_failed_step_and_retries(monkeypatch: pytest.MonkeyPat
     assert sess.status == "failed"
     error_events = [e for e in events if e.event == "error"]
     assert error_events, f"expected error event; got events {[e.event for e in events]}"
-    assert "agent_live" in (error_events[-1].payload.get("message") or "")
+    said = error_events[-1].payload.get("message") or ""
+    assert "failed 3 times in a row" in said and "agent_live" not in said
     # The runtime error reached the LLM via the tool replies that
     # rode each retry round.
     tool_msgs = [m for m in sess.messages if m.role == "tool"]

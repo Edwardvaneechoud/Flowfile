@@ -5,22 +5,21 @@ import { AssistantApi, type AssistantTask } from "../api/assistant.api";
 import { FileManagerApi } from "../api/fileManager.api";
 import { sourcesOf } from "../features/assistant/answerCard";
 import { isAssistantParked, onAssistantParking } from "../features/assistant/assistantParking";
+import {
+  isAskFile,
+  isAskTable,
+  plainFile,
+  plainTable,
+  type AskFile,
+  type AskTable,
+  type Attachments,
+} from "./ask-attachments";
 import { failureLine } from "./assistant-requests";
 import { onSessionEnd } from "./sessionScoped";
 import { isPlainObject, isStringList } from "./stateGuards";
 import { toPlainJson } from "../utils/structuredClone";
 
-export interface AskFile {
-  name: string;
-  path: string;
-}
-
-/** A catalog table in the dock's context, as the ask sends it. */
-export interface AskTable {
-  key: string;
-  id: number;
-  label: string;
-}
+export type { AskFile, AskTable } from "./ask-attachments";
 
 // The files an ask reads (core's assistant/ask.py FILE_SUFFIXES).
 export const ASK_SUFFIXES = [".csv", ".xlsx", ".xls", ".parquet"];
@@ -91,27 +90,15 @@ export const parseAskState = (raw: unknown): AskState | null => {
     Object.entries(tasks).every(([id, task]) => isTask(id, task)) &&
     isStringList(forgotten) &&
     Array.isArray(files) &&
-    files.every(
-      (f) => isPlainObject(f) && typeof f.name === "string" && typeof f.path === "string",
-    ) &&
+    files.every(isAskFile) &&
     Array.isArray(pickedTables) &&
-    pickedTables.every(
-      (t) =>
-        isPlainObject(t) &&
-        typeof t.key === "string" &&
-        typeof t.id === "number" &&
-        typeof t.label === "string",
-    );
+    pickedTables.every(isAskTable);
   if (!valid) return null;
   return {
     tasks: tasks as Record<string, AssistantTask>,
     forgotten,
-    files: (files as AskFile[]).map((f) => ({ name: f.name, path: f.path })),
-    pickedTables: (pickedTables as AskTable[]).map((t) => ({
-      key: t.key,
-      id: t.id,
-      label: t.label,
-    })),
+    files: (files as AskFile[]).map(plainFile),
+    pickedTables: (pickedTables as AskTable[]).map(plainTable),
   };
 };
 
@@ -182,8 +169,10 @@ export const useAssistantAskStore = defineStore("assistant-ask", () => {
 
   const files = ref<AskFile[]>([]);
   const uploading = ref(0);
-  // Moves on each page change, so an upload that ends on another page adds nothing there.
-  let page = 0;
+  // Moves when the row is emptied, so an upload that ends after that adds nothing.
+  let emptied = 0;
+  // Files brought back from storage and not looked up since, by path.
+  const unchecked = new Set<string>();
 
   /**
    * Upload a file dropped or picked on the dock and offer it as a source of the question. Answers
@@ -193,11 +182,11 @@ export const useAssistantAskStore = defineStore("assistant-ask", () => {
     if (!ASK_SUFFIXES.some((suffix) => file.name.toLowerCase().endsWith(suffix))) {
       return `${file.name} is not a CSV, Excel or Parquet file.`;
     }
-    const addedOn = page;
+    const addedAt = emptied;
     uploading.value++;
     try {
       const saved = await FileManagerApi.uploadFile(file, undefined, { unique: true });
-      if (addedOn === page && !files.value.some((f) => f.path === saved.filepath)) {
+      if (addedAt === emptied && !files.value.some((f) => f.path === saved.filepath)) {
         files.value = [...files.value, { name: saved.filename, path: saved.filepath }];
       }
       return null;
@@ -231,11 +220,51 @@ export const useAssistantAskStore = defineStore("assistant-ask", () => {
     table_ids: askTablesWith(pageTables, pickedTables.value).map((t) => t.id),
   });
 
-  /** The files and tables added by hand belong to the page they were added on: a page change clears them. */
+  /** The files and tables added by hand belong to the chat: a new chat or another user empties them. */
   const clearAdded = (): void => {
-    page++;
+    emptied++;
+    unchecked.clear();
     files.value = [];
     pickedTables.value = [];
+  };
+
+  /** Puts back what the stored chat was given, in place of what the row holds. */
+  const restoreAdded = (kept: Attachments | null | undefined): void => {
+    clearAdded();
+    if (!kept) return;
+    files.value = kept.files;
+    pickedTables.value = kept.tables;
+    for (const file of kept.files) unchecked.add(file.path);
+  };
+
+  /** Takes out the files brought back from storage that are no longer on disk, once per restore, and
+   * answers their names. A folder that cannot be listed says nothing, so its files stay. */
+  const dropGoneFiles = async (): Promise<string[]> => {
+    const waiting = files.value.filter((f) => unchecked.has(f.path));
+    unchecked.clear();
+    if (waiting.length === 0) return [];
+    // Imported when used: most sends have nothing to look up.
+    const { FileApi } = await import("../api/file.api");
+    const folders = new Map<string, Promise<Set<string> | null>>();
+    const gone: AskFile[] = [];
+    for (const file of waiting) {
+      const cut = Math.max(file.path.lastIndexOf("/"), file.path.lastIndexOf("\\"));
+      if (cut < 0) continue;
+      const folder = file.path.slice(0, cut) || "/";
+      if (!folders.has(folder)) {
+        folders.set(
+          folder,
+          FileApi.getLocalFiles(folder).then(
+            (found) => new Set(found.map((f) => f.name)),
+            () => null,
+          ),
+        );
+      }
+      const names = await folders.get(folder);
+      if (names && !names.has(file.path.slice(cut + 1))) gone.push(file);
+    }
+    for (const file of gone) removeFile(file.path);
+    return gone.map((f) => f.name);
   };
 
   /** The user changed: no task, answer or source of the one before stays. */
@@ -286,5 +315,7 @@ export const useAssistantAskStore = defineStore("assistant-ask", () => {
     removeTable,
     sourcesWith,
     clearAdded,
+    restoreAdded,
+    dropGoneFiles,
   };
 });

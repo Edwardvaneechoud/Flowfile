@@ -241,6 +241,16 @@ describe("the local assistant host", () => {
       startTime: "2026-12-17T10:00:00",
       failedNode: { nodeId: 3, label: "Join (node 3)" },
     });
+    // the canvas names the step; a run can carry a function's name instead
+    const failed = { node_id: 3, node_name: "_func", success: false, error: "no column id" };
+    state.results.runResults = {
+      1: { is_running: false, success: false, start_time: null, node_step_result: [failed] },
+    };
+    expect(context.lastRun?.failedNode?.label).toBe("node 3");
+    state.flow.vueFlowInstance = reactive({
+      getNodes: { value: [{ id: "3", data: { id: 3, nodeTemplate: { name: "Join data" } } }] },
+    });
+    expect(context.lastRun?.failedNode?.label).toBe("Join data (node 3)");
     route.name = "catalog";
     expect(context.lastRun).toBeNull();
   });

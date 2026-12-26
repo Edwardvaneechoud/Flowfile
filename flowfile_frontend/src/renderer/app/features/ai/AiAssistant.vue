@@ -335,6 +335,14 @@ const handleSend = async (): Promise<void> => {
   const before = aiStore.messages.length;
   let completed = false;
   try {
+    if (nodeChip.value === null && askStore.files.length > 0) {
+      const gone = await askStore.dropGoneFiles();
+      if (gone.length > 0) {
+        aiStore.streamError = `Taken out, no longer on disk: ${gone.join(", ")}. Send again to go on without.`;
+        return;
+      }
+      if (sending !== draft) return;
+    }
     await dispatchSend(text);
     const last = aiStore.messages.at(-1);
     const card = last?.askTaskId ? askStore.tasks[last.askTaskId] : undefined;
@@ -386,8 +394,10 @@ const dispatchSend = async (text: string): Promise<void> => {
       aiStore.streamError = "Open a flow in the Designer first.";
       return;
     }
-    const promptWithHistory = aiStore.agentPrompt(text);
-    const heldValues = aiStore.agentPromptHoldsValues(text);
+    const { prompt, history, heldValues } = aiStore.agentRequest(
+      text,
+      aiStore.waitingNote(flowId, aiSettings.selectedAgentSurface),
+    );
     aiStore.appendMessages({ role: "user", content: `[Agent] ${text}` });
 
     // the tables attached now, then those the last run on this flow started from
@@ -395,10 +405,17 @@ const dispatchSend = async (text: string): Promise<void> => {
     aiStore.noteAgentSources(flowId, tableIds);
     const sid = agentStore.sessionForFollowup(flowId, aiSettings.selectedAgentSurface);
     if (sid !== null) {
-      await agentStore.resumeAfterMessage(sid, aiStore.agentPrompt(text, undefined, false), {
-        selected_node_ids: [...aiStore.contextNodeIds],
-        table_ids: tableIds,
-      });
+      await agentStore.resumeAfterMessage(
+        sid,
+        prompt,
+        {
+          asked: text.trim(),
+          ...(history.length ? { history } : {}),
+          selected_node_ids: [...aiStore.contextNodeIds],
+          table_ids: tableIds,
+        },
+        { heldValues },
+      );
       return;
     }
 
@@ -408,7 +425,8 @@ const dispatchSend = async (text: string): Promise<void> => {
     await agentStore.start(
       {
         flow_id: flowId,
-        prompt: promptWithHistory,
+        prompt,
+        ...(history.length ? { history } : {}),
         asked: text.trim(),
         // Surface is user-selectable under Settings → AI → Assistant.
         // Default is ``agent_staged`` (multi-stage planner with batched diff).
@@ -466,6 +484,14 @@ const keepAsChatTitle = computed<string>(() =>
     ? "Stops the agent and takes back what it staged; the written reply stays as it is."
     : "Stops the agent, takes back what it staged and answers this message in the chat instead.",
 );
+
+// "Build this instead" under an answer or a reply; "Undo" under the app's offer to take a change back.
+const handleBuildInstead = (messageId: number): void => {
+  void aiStore.buildInstead(messageId);
+};
+const handleTakeBack = (messageId: number): void => {
+  void aiStore.takeBack(messageId);
+};
 
 // Unified mode dropdown next to Send. Persisted via the store's
 // sessionStorage `mode` key so refresh keeps the user's choice
@@ -1014,6 +1040,8 @@ const showStandaloneThinking = computed<boolean>(() => {
             @add-build="handleAddBuild"
             @hand-to-agent="handleHandToAgent"
             @hand-to-new-flow="handleHandToNewFlow"
+            @build-instead="handleBuildInstead"
+            @take-back="handleTakeBack"
           />
           <AiAgentRun
             v-else

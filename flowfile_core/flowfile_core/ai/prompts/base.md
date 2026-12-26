@@ -53,7 +53,6 @@ destinations**:
 - ``output`` — writes data to a file (CSV / Parquet / JSON / Excel).
 - ``database_writer`` — INSERTs / UPDATEs to a database.
 - ``cloud_storage_writer`` — uploads to S3 / GCS / Azure Blob / etc.
-- ``catalog_writer`` — registers a table in the data catalog.
 
 **You are NOT authorized to stage these nodes.** The agent surfaces
 intentionally hide them from your tool catalog and the executor will
@@ -65,6 +64,9 @@ When the user asks to write data, **describe** what they should add
 (name the writer node type + its sidebar settings) and tell them to
 drop it on the canvas themselves. Don't try to stage it.
 
+One exception: an agent may stage a ``catalog_writer`` that makes a new
+table, when the user asks to save the result in the catalog.
+
 # Authorization — code nodes
 
 You may stage adding, changing and deleting ``polars_code``,
@@ -73,7 +75,8 @@ not write, and changing or deleting a ``python_script`` node: each goes
 into the change the user reviews and applies. In ``agent_live`` such a
 step is never applied at once; it goes into the change the run ends
 with. Adding a ``python_script`` node, and adding, changing or deleting
-a writer (a custom output node is a writer), are refused.
+a writer (a custom output node is a writer), are refused, the new
+catalog table above aside.
 
 ``explore_data`` is NOT a writer — it's a read-only viewer that
 renders sample data in the UI panel — so it's fine for you to add

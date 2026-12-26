@@ -27,6 +27,7 @@ const full = () => ({
   flowRunning: true,
   lastRun: { flowId: 3, startTime: null, failedNode: { nodeId: 4, label: "Orders (node 4)" } },
   closedFlows: 2,
+  historyStep: { flowId: 3, action: "undo" as const, description: "AI diff (1 ops)", seq: 4 },
   nodeDraft: {
     draftId: 4,
     name: "Trim text",
@@ -72,6 +73,14 @@ describe("the context on the wire", () => {
     ],
     ["a run without a start", { lastRun: { flowId: 1, failedNode: null } }],
     ["a negative count", { closedFlows: -1 }],
+    [
+      "a history step that is neither undo nor redo",
+      { historyStep: { flowId: 1, action: "clear", description: null, seq: 1 } },
+    ],
+    [
+      "a history step with no count",
+      { historyStep: { flowId: 1, action: "undo", description: null } },
+    ],
     ["a running flag that is a string", { flowRunning: "yes" }],
     ["an array", []],
     ["null", null],

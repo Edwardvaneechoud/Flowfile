@@ -949,3 +949,36 @@ def test_the_router_is_told_whether_steps_can_be_added_to_the_open_flow(
         "Context: a flow is open; tables in the chat's context: 0.",
         "Context: no flow is open; tables in the chat's context: 0.",
     ]
+
+
+def test_undo_is_answered_only_on_the_designer_with_a_flow_open(
+    authed_client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def kind(confidence: float = 0.9, **body: Any) -> str:
+        reply = json.dumps({"kind": "undo", "confidence": confidence, "follow": False, "reason": "-"})
+        monkeypatch.setattr(routes_module, "resolve", lambda *_a, **_k: ScriptedProvider([reply]))
+        answer = authed_client.post("/ai/route", json={"message": "undo that", **body}).json()
+        assert answer["verdict"] == "chat"
+        return answer["kind"]
+
+    assert kind(has_flow=True) == "undo"
+    assert kind(has_flow=True, page={"name": "designer"}) == "undo"
+    assert kind(has_flow=True, page={"name": "nodeDesigner"}) == "chat"
+    assert kind(has_flow=False) == "chat" and kind() == "chat"
+    assert kind(confidence=0.4, has_flow=True) == "chat"
+
+
+def test_the_router_reads_which_flow_a_reply_was_about_and_what_was_taken_back_with_values_off(
+    authed_client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    model = ScriptedProvider([_said("chat")])
+    monkeypatch.setattr(routes_module, "resolve", lambda *_a, **_k: model)
+    staged = {"role": "assistant", "content": "I staged a change to the flow.", "values": False}
+    history = [{**staged, "elsewhere": "Old sales"}, {**staged, "undone": True}]
+
+    response = authed_client.post("/ai/route", json={"message": "and now?", "history": history, "has_flow": True})
+
+    assert response.status_code == 200, response.text
+    first, second = [m.content for m in model.calls[0][1:-1]]
+    assert 'another flow, "Old sales"' in first and "took it back; it is not in the flow" in second
+    assert record.read(1, response.json()["record_id"])["sent"]["level"] == "nothing"

@@ -423,3 +423,55 @@ describe("rehydrate", () => {
     expect(kept.session.get(MODE_STORAGE_KEY)).toBe("chat");
   });
 });
+
+describe("a reload", () => {
+  const proposal = (diff_id: string, flow_id: number) =>
+    ({
+      diff_id,
+      session_id: `s-${diff_id}`,
+      flow_id,
+      rationale: "Adds a filter",
+      additions: [],
+      modifications: [],
+      connections_added: [],
+      deletions: [],
+      connections_removed: [],
+    }) as GraphDiffPayload;
+  const reload = () => {
+    vi.runAllTimers();
+    return newWindow();
+  };
+
+  it("keeps every flow's waiting proposal, also after a new chat, until it is dropped or reset", () => {
+    const a = newWindow();
+    a.diff.setCurrentDiff(proposal("a", 1));
+    a.diff.setCurrentDiff(proposal("b", 2));
+    const b = reload();
+    expect(b.diff.waitingDiffs.map((d) => d.diff_id)).toEqual(["a", "b"]);
+
+    b.agent.clear();
+    const c = reload();
+    expect(c.diff.waitingDiffs.map((d) => d.diff_id)).toEqual(["a", "b"]);
+    c.diff.dropFlow(1);
+    const d = reload();
+    expect(d.diff.waitingDiffs.map((diff) => diff.diff_id)).toEqual(["b"]);
+
+    d.diff.reset();
+    expect(d.diff.waitingDiffs).toEqual([]);
+  });
+
+  it("still tells which run an undo and a redo are about", () => {
+    const a = newWindow();
+    a.chat.keepAgentEnding(1, 100, { diff_id: "a", op_count: 1 }, "Sales");
+    a.chat.noteRunChange("a", "accepted", 4, "AI diff: Adds a filter");
+
+    const b = reload();
+    b.diff.noteHistoryStep(1, "undo", "AI diff: Adds a filter");
+    const ending = () => reload().chat.messages.find((m) => m.agentDiffId === "a");
+    expect(ending()?.agentChange).toBe("undone");
+
+    const c = reload();
+    c.diff.noteHistoryStep(1, "redo", "AI diff: Adds a filter");
+    expect(ending()).toMatchObject({ agentChange: "accepted", agentAnswerStep: 4 });
+  });
+});

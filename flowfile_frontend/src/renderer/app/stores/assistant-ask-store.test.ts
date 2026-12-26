@@ -4,12 +4,13 @@ import { createPinia, setActivePinia } from "pinia";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AssistantTask } from "../api/assistant.api";
 
-const mocks = vi.hoisted(() => ({ task: vi.fn() }));
+const mocks = vi.hoisted(() => ({ task: vi.fn(), list: vi.fn() }));
 
 vi.mock("../api/assistant.api", () => ({
   AssistantApi: { task: mocks.task },
 }));
 vi.mock("../api/fileManager.api", () => ({ FileManagerApi: { uploadFile: vi.fn() } }));
+vi.mock("../api/file.api", () => ({ FileApi: { getLocalFiles: mocks.list } }));
 vi.mock("./assistant-requests", () => ({
   failureLine: (_err: unknown, fallback: string) => fallback,
 }));
@@ -88,5 +89,29 @@ describe("followsAnswer", () => {
     expect(followsAnswer({ ...done, status: "running" }, none)).toBe(false);
     expect(followsAnswer({ ...done, tables: [] }, none)).toBe(false);
     expect(followsAnswer(null, none)).toBe(false);
+  });
+});
+
+describe("the files a stored chat brings back", () => {
+  it("drops the ones that are gone when used, once, and keeps those it cannot look up", async () => {
+    mocks.list.mockImplementation(async (folder: string) => {
+      if (folder === "/locked") throw new Error("denied");
+      return [{ name: "orders.csv" }];
+    });
+    const store = useAssistantAskStore();
+    store.restoreAdded({
+      files: [
+        { name: "orders.csv", path: "/up/orders.csv" },
+        { name: "old.csv", path: "/up/old.csv" },
+        { name: "x.csv", path: "/locked/x.csv" },
+      ],
+      tables: [],
+    });
+
+    expect(await store.dropGoneFiles()).toEqual(["old.csv"]);
+    expect(store.files.map((f) => f.name)).toEqual(["orders.csv", "x.csv"]);
+    expect(mocks.list).toHaveBeenCalledTimes(2);
+    expect(await store.dropGoneFiles()).toEqual([]);
+    expect(mocks.list).toHaveBeenCalledTimes(2);
   });
 });

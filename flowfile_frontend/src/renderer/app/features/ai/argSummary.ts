@@ -211,6 +211,12 @@ export const summarizeToolArgs = (
     return "Reading node schema";
   }
 
+  if (toolName === "flowfile.schema.describe_step") {
+    const kind = args.node_type;
+    if (typeof kind === "string") return `Reading how to set up ${kind.replace(/_/g, " ")}`;
+    return "Reading how to set up a step";
+  }
+
   if (toolName === "flowfile.schema.read_node_preview") {
     const nid = args.node_id;
     if (typeof nid === "number") return `Reading preview for node ${nid}`;

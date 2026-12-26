@@ -11,6 +11,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 from flowfile_core.ai import sessions
+from flowfile_core.ai.context import catalog_targets
 from flowfile_core.ai.context.builder import CONTEXT_SAMPLE_ROWS, render_prompt_context
 from flowfile_core.ai.providers.base import Message
 from flowfile_core.ai.tools.meta_ops import EMIT_PLAN_TOOL_NAME
@@ -96,6 +97,9 @@ def _build_initial_messages(flow: FlowGraph, session: sessions.AgentSession) -> 
         flow=flow,
     ).sources
     menu = f"\n\n{session.catalog_menu}" if session.catalog_menu else ""
+    how = catalog_targets.FOR_THE_STAGES
+    if targets := catalog_targets.listed(session.catalog_schemas, how) or session.no_catalog_schema:
+        menu = f"{menu}\n\n{targets}"
     notes = "".join(f"\n\n{note}" for note in (_selected_note(flow, session), _adds_only_note(session)) if note)
     opening = _current_flow(flow_name(flow) or name, ctx.user, flow_state(flow, session).live)
     user_text = f"{opening}{menu}{notes}\n\n## Goal\n\n{session.user_prompt}".strip()

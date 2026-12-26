@@ -22,6 +22,7 @@ import { assistantHost } from "../assistant/host";
 import AiAvatar from "./AiAvatar.vue";
 import AiThinkingDots from "./AiThinkingDots.vue";
 import NodeDesignHost from "./nodeDesigner/NodeDesignHost.vue";
+import { useAiDiffStore } from "../../stores/ai-diff-store";
 import {
   catalogFlows,
   catalogTables,
@@ -45,6 +46,8 @@ const emit = defineEmits<{
   (e: "add-build", messageId: number): void;
   (e: "hand-to-agent", messageId: number): void;
   (e: "hand-to-new-flow", messageId: number): void;
+  (e: "build-instead", messageId: number): void;
+  (e: "take-back", messageId: number): void;
 }>();
 
 const aiStore = useAiStore();
@@ -52,6 +55,7 @@ const askStore = useAssistantAskStore();
 const aiSettings = useAiSettingsStore();
 const host = assistantHost();
 const nodeDesign = useAiNodeDesignerStore();
+const diffStore = useAiDiffStore();
 
 const isAssistant = computed(() => props.message.role === "assistant");
 
@@ -90,6 +94,28 @@ const flaggedLine = computed<number | null>(() => props.message.buildCodeLine ??
 const isUser = computed(() => props.message.role === "user");
 // A reply written from the catalog: its tables were on the menu the chat was given.
 const fromCatalog = computed(() => !!props.message.sent?.sources.some((s) => s.offered));
+// "Build this instead": the same words as a build, where Auto may have picked the wrong way to answer.
+const canBuildInstead = computed(
+  () =>
+    !!props.last &&
+    !props.answering &&
+    !props.message.pending &&
+    aiStore.canBuildFrom(props.message),
+);
+const offersBuild = computed(
+  () => canBuildInstead.value && !isAsk.value && props.message.mayBuild === true && settled.value,
+);
+
+// The app's offer to undo the flow's last change, or to reject its waiting proposal, while that flow
+// is the one on screen and, for a reject, the proposal it was made for still waits.
+const canTakeBack = computed(() => {
+  const { undoOffer, undoOfferDone, undoFlowId, undoDiffId } = props.message;
+  if (!undoOffer || undoOfferDone || props.answering) return false;
+  if (undoFlowId !== aiStore.designerFlowId) return false;
+  if (undoOffer === "undo") return true;
+  return undoDiffId !== undefined && diffStore.currentDiff?.diff_id === undoDiffId;
+});
+
 // "Do this in the flow": under the last reply the chat wrote for a typed message, while nothing runs.
 const canHand = computed(
   () =>
@@ -98,6 +124,7 @@ const canHand = computed(
     !isAsk.value &&
     !hasBuild.value &&
     !fromCatalog.value &&
+    !offersBuild.value &&
     !!props.last &&
     !props.answering &&
     !props.message.pending &&
@@ -120,6 +147,7 @@ const canBuildNewFlow = computed(
     !isAsk.value &&
     !hasBuild.value &&
     !canHand.value &&
+    !offersBuild.value &&
     !props.answering &&
     props.message.agentRunAt === undefined &&
     aiStore.matchesReply(props.message) &&
@@ -266,6 +294,8 @@ const timeTooltip = computed<string>(() => {
         :hide-question="!message.askShowsQuestion"
         :last="last"
         :answering="answering"
+        :can-build-instead="canBuildInstead"
+        @build-instead="emit('build-instead', message.id)"
         @changed="askStore.putTask"
         @forgot="aiStore.forgetAsk"
         @ask="(body, done) => aiStore.askFromCard(body).then((sent) => done?.(sent))"
@@ -373,6 +403,36 @@ const timeTooltip = computed<string>(() => {
         >
           <i class="fa-solid fa-wand-magic-sparkles" aria-hidden="true"></i>
           <span>Build in a new flow</span>
+        </button>
+      </div>
+      <div v-if="offersBuild" class="ai-message__hand">
+        <button
+          type="button"
+          class="ai-message__hand-btn"
+          title="Sends the same message as a build: the agent proposes steps to review."
+          data-testid="chat-build-instead"
+          @click="emit('build-instead', message.id)"
+        >
+          <i class="fa-solid fa-wand-magic-sparkles" aria-hidden="true"></i>
+          <span>Build this instead</span>
+        </button>
+      </div>
+      <div v-if="canTakeBack" class="ai-message__hand">
+        <button
+          type="button"
+          class="ai-message__hand-btn"
+          :disabled="aiStore.undoing"
+          data-testid="chat-take-back"
+          @click="emit('take-back', message.id)"
+        >
+          <i
+            :class="[
+              'fa-solid',
+              message.undoOffer === 'reject' ? 'fa-xmark' : 'fa-arrow-rotate-left',
+            ]"
+            aria-hidden="true"
+          ></i>
+          <span>{{ message.undoOffer === "reject" ? "Reject" : "Undo" }}</span>
         </button>
       </div>
       <div v-if="canBuildDashboard" class="ai-message__hand">

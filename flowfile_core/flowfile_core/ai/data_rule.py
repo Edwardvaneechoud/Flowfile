@@ -29,6 +29,8 @@ import logging
 import re
 import tokenize
 from collections.abc import Iterable
+from dataclasses import dataclass
+from types import SimpleNamespace
 from typing import Any
 
 from pydantic import BaseModel
@@ -148,11 +150,27 @@ nothing and carry no value: an earlier assistant turn that is exactly one of the
 model can tell a retry, a follow-up and a confirmation."""
 
 
-def turns_that_may_go(turns: Iterable[Any], values: bool) -> list[Any]:
+def turns_that_may_go(turns: Iterable[Any], values: bool, kept: Iterable[str] = ()) -> list[Any]:
     """The earlier turns of a conversation (each with ``role`` and ``content``) a model may read: all of them when
     ``values`` (:func:`may_send_values` for that model), else the person's own and the assistant turns that are exactly
-    one of :data:`APP_LINES`."""
-    return [t for t in turns if values or t.role == "user" or t.content in APP_LINES]
+    one of :data:`APP_LINES` or that the browser marks as written with no data (``values`` false on the turn). An
+    assistant turn that names a column of ``kept`` (kept from AI) goes to no model, and none but the app's lines while
+    a kept table's columns are not known (:func:`columns_not_known`)."""
+    kept = list(kept)
+    unknown = columns_not_known(kept)
+
+    def may_go(turn: Any) -> bool:
+        if unknown:
+            return turn.content in APP_LINES
+        return (values or not holds_values(turn)) and not names_any(turn.content, kept)
+
+    return [t for t in turns if t.role == "user" or may_go(t)]
+
+
+def holds_values(turn: Any) -> bool:
+    """Whether an earlier turn may quote data values: an assistant turn, unless it is one of :data:`APP_LINES` or its
+    ``values`` says it was written with none."""
+    return turn.role == "assistant" and turn.content not in APP_LINES and getattr(turn, "values", True) is not False
 
 
 def is_mark(value: Any) -> bool:
@@ -352,10 +370,24 @@ def query_tables(db: Any, sql_query: str) -> list[int]:
     ]
 
 
+def _named_table_id(db: Any, settings: Any) -> int | None:
+    named = any(getattr(settings, field, None) for field in ("catalog_full_table_name", "catalog_table_name"))
+    if not named or getattr(settings, "source", "local") != "local":
+        return None
+    from flowfile_core.ai.node_policy import _catalog_row
+    from flowfile_core.catalog import CatalogService, SQLAlchemyCatalogRepository
+
+    row = _catalog_row(db, CatalogService(SQLAlchemyCatalogRepository(db)), settings)
+    return row.id if row is not None else None
+
+
 def _reader_tables(db: Any, settings: Any) -> list[int]:
-    """The catalog tables a Catalog Reader node reads: the one it names by id and the ones its SQL query names."""
+    """The catalog tables a Catalog Reader node reads: the one it names, by id or else by name as a run resolves it,
+    and the ones its SQL query names."""
     table_id = getattr(settings, "catalog_table_id", None)
     sql_query = getattr(settings, "sql_query", None)
+    if table_id is None and not sql_query:
+        table_id = _named_table_id(db, settings)
     return ([table_id] if table_id is not None else []) + (query_tables(db, sql_query) if sql_query else [])
 
 
@@ -567,9 +599,10 @@ def columns_not_known(kept: Iterable[str]) -> bool:
     return any(name.startswith(_EVERY_COLUMN_OF) for name in kept)
 
 
-def kept_columns(db: Any, graph: Any, user_id: int | None = None) -> frozenset[str]:
+def kept_columns(db: Any, graph: Any, user_id: int | None = None, table_ids: Iterable[int] = ()) -> frozenset[str]:
     """The names of the columns ``graph``'s Catalog Reader nodes read that are kept from AI, with every name the flow
-    derives from one of them; a whole table kept back names all of its columns. A virtual table also checks its
+    derives from one of them, and those of the catalog tables ``table_ids``, which no node reads yet; a whole table
+    kept back names all of its columns. A virtual table also checks its
     upstream source tables and any kept-back column name of a local catalog table. A remote catalog's table is kept by
     its facts as ``user_id``, the person asking, reads them, whole without a person."""
     from flowfile_core.catalog import table_sources
@@ -578,12 +611,14 @@ def kept_columns(db: Any, graph: Any, user_id: int | None = None) -> frozenset[s
     remote_readers = [n for n in all_readers if table_sources.is_remote(getattr(n.setting_input, "source", None))]
     remote_kept = set().union(*(_remote_kept(graph, node, user_id) for node in remote_readers))
     readers = {node: _reader_tables(db, node.setting_input) for node in all_readers if node not in remote_readers}
+    if table_ids:
+        readers[None] = set(table_ids)
     direct_ids = sorted({table_id for ids in readers.values() for table_id in ids})
     if not direct_ids:
         return with_derived(graph, remote_kept)
     virtual_sources = virtual_source_ids(db, direct_ids)
     all_ids = sorted(set(direct_ids) | {sid for s in virtual_sources.values() for sid in s})
-    withheld = withheld_for(db, all_ids)
+    withheld = withheld_for(db, all_ids, user_id)
     local_kept, complete = all_local_kept_names(db) if virtual_sources else (frozenset(), True)
     if not withheld and not local_kept and complete:
         return with_derived(graph, remote_kept)
@@ -591,7 +626,8 @@ def kept_columns(db: Any, graph: Any, user_id: int | None = None) -> frozenset[s
     for node, ids in readers.items():
         for table_id in ids:
             if withheld.whole_table(table_id):
-                names.update(_reader_columns(db, node, table_id))
+                # A remote catalog's table named by id has no row here to list its columns.
+                names.update(_reader_columns(db, node, table_id) or {f"{_EVERY_COLUMN_OF}table {table_id}"})
             else:
                 names.update(withheld.columns.get(table_id, ()))
             if table_id in virtual_sources:
@@ -619,6 +655,22 @@ def flow_kept_columns(graph: Any, user_id: int | None = None) -> frozenset[str]:
 
     with get_db_context() as db:
         return kept_columns(db, graph, user_id)
+
+
+@dataclass(frozen=True, eq=False)
+class _Reader:
+    """A Catalog Reader node that is on no canvas, as far as :func:`kept_columns` reads one."""
+
+    setting_input: NodeCatalogReader
+    node_type: str = "catalog_reader"
+    node_schema: None = None
+
+
+def kept_columns_of_reader(settings: dict[str, Any], user_id: int | None = None) -> frozenset[str]:
+    """The names of the columns kept from AI in what a Catalog Reader node with ``settings`` reads, a node a change
+    adds or edits and the canvas does not have yet; a remote catalog's table as ``user_id`` reads its facts."""
+    reader = _Reader(NodeCatalogReader.model_validate(settings))
+    return flow_kept_columns(SimpleNamespace(nodes=[reader]), user_id)
 
 
 def with_derived(graph: Any, names: Iterable[str]) -> frozenset[str]:
@@ -719,6 +771,8 @@ __all__ = [
     "names_any",
     "query_tables",
     "settings_without_values",
+    "holds_values",
+    "kept_columns_of_reader",
     "turns_that_may_go",
     "virtual_source_ids",
     "virtual_tables_withheld",

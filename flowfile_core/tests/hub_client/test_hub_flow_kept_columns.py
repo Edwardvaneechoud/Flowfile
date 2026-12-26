@@ -6,8 +6,10 @@ No object storage is read: the prompts are built from the flow and the hub's fac
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 from collections.abc import Callable, Iterator
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -16,11 +18,13 @@ from fastapi.testclient import TestClient
 from flowfile_core import flow_file_handler, main
 from flowfile_core.ai import agent_routes, chat_routes, run_failure_routes, sessions
 from flowfile_core.ai.context import builder
-from flowfile_core.ai.data_rule import flow_kept_columns
+from flowfile_core.ai.agents.planner.loop import _kept_by_reader
+from flowfile_core.ai.data_rule import columns_not_known, flow_kept_columns, kept_columns_of_reader
 from flowfile_core.ai.providers.base import ChatResponse, StreamChunk, ToolCall, Usage
 from flowfile_core.auth.jwt import get_current_active_user
 from flowfile_core.auth.models import User as PydanticUser
 from flowfile_core.catalog.semantic import remote
+from flowfile_core.database.connection import get_db_context
 from flowfile_core.flowfile.flow_graph import FlowGraph, add_connection
 from flowfile_core.flowfile.param_types import FlowParameter
 from flowfile_core.hub_client import client, session
@@ -240,3 +244,41 @@ def test_a_hub_table_with_nothing_confidential_keeps_nothing(hub, flow):
     hub.facts.update(hub.answers())
 
     assert flow_kept_columns(flow, 1) == frozenset()
+
+
+def _said(content: str) -> SimpleNamespace:
+    return SimpleNamespace(role="assistant", content=content, values=False)
+
+
+def _chat(session: SimpleNamespace, flow: Any, *turns: SimpleNamespace) -> list[str]:
+    with get_db_context() as db:
+        return [turn.content for turn in asyncio.run(agent_routes._chat_for(db, session, flow, turns))]
+
+
+def _session(hub) -> SimpleNamespace:
+    """An agent session of user 1 that was given the hub's ``orders``."""
+    return SimpleNamespace(
+        user_id=1, catalog_table_ids=[-hub.orders["id"]], catalog_offered=[], send_values=True, chat_values=False
+    )
+
+
+def test_a_reader_a_change_adds_keeps_the_hub_tables_confidential_column_as_the_person_reads_it(hub, flow):
+    settings = {"flow_id": _FLOW_ID, "node_id": 5, "source": "hub", "catalog_full_table_name": hub.orders["qualified_name"]}
+    staged = SimpleNamespace(status="staged", staged_node_payload={"node_type": "catalog_reader", "settings": settings})
+    on_canvas = SimpleNamespace(status="applied", staged_node_payload=None, node_id=1)
+
+    assert kept_columns_of_reader(settings, 1) == {SECRET}
+    assert columns_not_known(kept_columns_of_reader(settings)), "without a person the table is kept whole"
+    assert _kept_by_reader(flow, staged, 1) == {SECRET}
+    assert _kept_by_reader(flow, on_canvas, 1) == {SECRET}
+
+
+def test_an_earlier_reply_that_names_a_hub_tables_confidential_column_goes_to_no_model(hub):
+    nothing_open = SimpleNamespace(nodes=[])
+    turns = _said(f"The {SECRET} column is text."), _said("The amount column is a number.")
+
+    assert _chat(_session(hub), nothing_open, *turns) == ["The amount column is a number."]
+
+    hub.facts.clear()
+    remote.forget(1)
+    assert _chat(_session(hub), nothing_open, *turns) == [], "its columns are not known, so no reply goes"

@@ -19,6 +19,7 @@ from flowfile_core import flow_file_handler
 from flowfile_core.ai import place_record
 from flowfile_core.ai.call import resolve
 from flowfile_core.ai.feature_flag import require_ai_enabled
+from flowfile_core.ai.memory import ChatTurn
 from flowfile_core.ai.policy import require_ai_allowed
 from flowfile_core.assistant import fix_run, paste_flow, tasks
 from flowfile_core.assistant.routes import TaskOut, _new_draft
@@ -30,17 +31,22 @@ router = APIRouter(dependencies=[Depends(require_ai_enabled), Depends(require_ai
 
 class FixRunIn(BaseModel):
     """A flow whose last run failed; ``node_id`` picks one failed node, else the first that failed. ``send_values`` is
-    the person's data switch: without it the error's text, which can quote values, is not sent."""
+    the person's data switch: without it the error's text, which can quote values, is not sent. ``history``: the chat's
+    settled turns before the request, oldest first, never kept with the task; ``files``: the absolute paths attached in
+    the chat, one that is no file the person may read left out."""
 
     flow_id: int
     node_id: int | None = None
     send_values: bool | None = None
     provider: str | None = Field(default=None, min_length=1)
     model: str | None = None
+    history: list[ChatTurn] = Field(default_factory=list)
+    files: list[str] = Field(default_factory=list)
 
 
 class FixRunOut(BaseModel):
-    """The explained task, and the staged agent's start body (``None`` when the model could not explain it)."""
+    """The explained task, and the staged agent's start body (``None`` when the model could not explain it), which
+    carries the request's ``history``."""
 
     task: TaskOut
     agent: dict[str, Any] | None = None
@@ -56,7 +62,10 @@ def _prepare(user: Any, body: FixRunIn) -> tuple[tasks.Opened, str, Any, fix_run
         raise HTTPException(status_code=409, detail="The last run of this flow has no failed node to explain.")
     with get_db_context() as db:
         provider = resolve(db, user.id, provider=body.provider, model=body.model, surface=fix_run.SURFACE)
-    failure = fix_run.prepare(flow, node_id, provider.name, send_values=body.send_values, user_id=user.id)
+    failure = fix_run.prepare(
+        flow, node_id, provider.name, send_values=body.send_values, user_id=user.id,
+        history=body.history, files=body.files,
+    )  # fmt: skip
     with get_db_context() as db:
         request = {
             "question": f"Why did {failure.label} fail, and what fixes it?",
@@ -66,6 +75,7 @@ def _prepare(user: Any, body: FixRunIn) -> tuple[tasks.Opened, str, Any, fix_run
             "send_values": body.send_values,
             "provider": body.provider,
             "model": body.model,
+            **({"files": body.files} if body.files else {}),
         }
         task = tasks.create_for(db, owner_id=user.id, kind=fix_run.KIND, request=request, provider=provider)
         return tasks.opened(task), task.task_uuid, provider, failure

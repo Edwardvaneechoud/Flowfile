@@ -13,21 +13,24 @@
 // when the backend reports `error: "diff_drift"` the diff stays
 // staged and the user sees which node ids vanished.
 
-import { computed, onMounted, ref } from "vue";
+import { computed, nextTick, onMounted, ref } from "vue";
 
 import { fetchNodeTemplates } from "../../composables/useNodes";
 import { assistantHost } from "../assistant/host";
 import type { NodeTemplate } from "../../types/flow.types";
 import type {
   DiffStoreError,
+  DiffWarning,
   GraphDiffPayload,
+  ModificationItem,
   StagedAddition,
   StagedConnection,
   StagedSchemaColumn,
 } from "./aiDiffTypes";
 import { buildAdditionNodeTypes } from "./aiDiffTypes";
 import { columnBadge, inputSchemaOf, summaryText, type StepBadge } from "./diffSteps";
-import { connectionText, stepText, type StepName } from "./diffWords";
+import { besideTheSteps, stepText, wireRows, type StepName, type WireRow } from "./diffWords";
+import { changeText, stepLabel, stepRules } from "./stepLabel";
 import { renderSafeMarkdown } from "../../lib/markdown";
 import AiDiffColumns from "./AiDiffColumns.vue";
 import AiDiffStepIcon from "./AiDiffStepIcon.vue";
@@ -179,15 +182,43 @@ const codeChanges = computed(() => props.diff.modifications.map(codeChangeOf));
 
 const canvasImage = (nodeId: number): string | null => canvasNodeOf(nodeId)?.image ?? null;
 
-// A step named in a sentence: a new step by its type, numbered only when the change adds two of it.
+// A step named in a sentence: a new step by its type, with its label only when the change adds two of
+// it, and with its number when that does not tell them apart.
 const stepRef = (nodeId: number): string => {
   const added = props.diff.additions.find((add) => add.settings?.node_id === nodeId);
   if (!added) return stepText(canvasStep(nodeId), formatNodeRef(nodeId));
-  const twins = props.diff.additions.filter((add) => add.node_type === added.node_type).length;
-  return twins > 1 ? formatNodeRef(nodeId) : typeName(added.node_type);
+  const twins = props.diff.additions.filter((add) => add.node_type === added.node_type);
+  if (twins.length === 1) return typeName(added.node_type);
+  const labels = twins.map((add) => stepLabel(add.node_type, add.settings));
+  const label = stepLabel(added.node_type, added.settings);
+  return label && labels.filter((other) => other === label).length === 1
+    ? stepText({ type: typeName(added.node_type), name: label }, "")
+    : formatNodeRef(nodeId);
 };
 
-const renderConnection = (c: StagedConnection): string => connectionText(c, stepRef);
+// Whether an added step's own row already says it comes after the step this connection starts at.
+const isSaidByStep = ({ connection }: StagedConnection): boolean => {
+  const from = connection.output_connection?.node_id;
+  const into = connection.input_connection?.node_id;
+  const step = props.diff.additions.find((add) => add.settings?.node_id === into);
+  if (!step || from === undefined) return false;
+  const { upstream_node_ids, right_input_node_id } = step.insertion_context;
+  return upstream_node_ids.includes(from) || right_input_node_id === from;
+};
+
+const wires = computed<WireRow[]>(() =>
+  wireRows(
+    props.diff.connections_added.filter((wire) => !isSaidByStep(wire)),
+    props.diff.connections_removed,
+    props.diff.deletions.map((deletion) => deletion.delete_node_id),
+    stepRef,
+  ),
+);
+const WIRE: Record<WireRow["change"], { badge: string; glyph: string }> = {
+  rewired: { badge: "New input", glyph: "fa-shuffle" },
+  connected: { badge: "Connected", glyph: "fa-link" },
+  disconnected: { badge: "Disconnected", glyph: "fa-link-slash" },
+};
 
 const additionPlace = (add: StagedAddition): string => {
   const ids = add.insertion_context.upstream_node_ids;
@@ -209,9 +240,27 @@ interface StepRow {
   onCanvas: boolean;
 }
 
-const descriptionOf = (settings: Record<string, unknown>): string | null => {
-  const described = settings?.description;
-  return typeof described === "string" && described.trim() ? described.trim() : null;
+const additionRules = computed(() =>
+  props.diff.additions.map((add) => stepRules(add.node_type, add.settings)),
+);
+/** A changed step's rules before and after; null when they are not told in words or are the same. */
+const ruleChanges = computed(() =>
+  props.diff.modifications.map((mod) => {
+    const before = stepRules(mod.node_type, mod.old_settings);
+    const after = stepRules(mod.node_type, mod.new_settings);
+    return after.length === 0 || before.join("\n") === after.join("\n") ? null : { before, after };
+  }),
+);
+
+/** "Settings changed: by net_revenue", or only what changed when the step's label stays the same. */
+const modificationPlace = (mod: ModificationItem, onCanvas: boolean): string => {
+  const what = changeText(mod.old_settings, mod.new_settings);
+  const label = stepLabel(mod.node_type, mod.new_settings);
+  const now =
+    what !== "Moved on the canvas" && label && label !== stepLabel(mod.node_type, mod.old_settings)
+      ? `${what}: ${label}`
+      : what;
+  return onCanvas ? now : `Step #${mod.node_id}. ${now}`;
 };
 
 const additionRows = computed<StepRow[]>(() =>
@@ -220,7 +269,7 @@ const additionRows = computed<StepRow[]>(() =>
     return {
       key: `add-${idx}`,
       name: typeName(add.node_type),
-      description: descriptionOf(add.settings),
+      description: stepLabel(add.node_type, add.settings),
       place: additionPlace(add),
       image: templates.value.get(add.node_type)?.image ?? null,
       badge: columnBadge(before, add.predicted_output_schema),
@@ -236,8 +285,8 @@ const modificationRows = computed<StepRow[]>(() =>
     return {
       key: `mod-${idx}`,
       name: step?.type ?? typeName(mod.node_type),
-      description: step?.name ?? null,
-      place: step ? "Settings changed" : `Step #${mod.node_id}, settings changed`,
+      description: step?.name ?? (step ? null : stepLabel(mod.node_type, mod.old_settings)),
+      place: modificationPlace(mod, step !== null),
       image: templates.value.get(mod.node_type)?.image ?? canvasImage(mod.node_id),
       badge: { text: "Changed", tone: "change" },
       before: null,
@@ -284,6 +333,34 @@ const toggleAllSteps = (): void => {
   openSteps.value = new Set(allOpen.value ? [] : foldingKeys.value);
 };
 
+// The most serious first: a step that will fail, then a file that is not there.
+const WARNING_RANK: Record<string, number> = { will_fail: 0, missing_file: 1, join_repeats: 2 };
+const warnings = computed<DiffWarning[]>(() =>
+  [...(props.diff.warnings ?? [])].sort(
+    (a, b) => (WARNING_RANK[a.kind] ?? 3) - (WARNING_RANK[b.kind] ?? 3),
+  ),
+);
+const isSerious = (warning: DiffWarning): boolean => (WARNING_RANK[warning.kind] ?? 3) < 2;
+
+/** The row of a step in the list, by its id in this change. */
+const rowKeyOf = (nodeId: number | null): string | null => {
+  if (nodeId === null || nodeId === undefined) return null;
+  const added = props.diff.additions.findIndex((add) => add.settings?.node_id === nodeId);
+  if (added >= 0) return `add-${added}`;
+  const changed = props.diff.modifications.findIndex((mod) => mod.node_id === nodeId);
+  return changed >= 0 ? `mod-${changed}` : null;
+};
+
+const root = ref<HTMLElement | null>(null);
+/** Opens the step a warning is about and brings it into view in the list. */
+const showWarned = async (warning: DiffWarning): Promise<void> => {
+  const key = rowKeyOf(warning.node_id);
+  if (key === null) return;
+  openSteps.value = new Set([...openSteps.value, key]);
+  await nextTick();
+  root.value?.querySelector(`[data-row="${key}"]`)?.scrollIntoView?.({ block: "nearest" });
+};
+
 const formatSettings = (settings: Record<string, unknown>): string => {
   try {
     return JSON.stringify(settings, null, 2);
@@ -292,7 +369,8 @@ const formatSettings = (settings: Record<string, unknown>): string => {
   }
 };
 
-const renderedRationale = computed(() => renderSafeMarkdown(props.diff.rationale ?? ""));
+const rationale = computed(() => besideTheSteps(props.diff.rationale));
+const renderedRationale = computed(() => renderSafeMarkdown(rationale.value));
 
 const handleAccept = (): void => {
   if (props.disabled) return;
@@ -319,7 +397,7 @@ const confirmReject = (): void => {
 </script>
 
 <template>
-  <div class="ai-diff-preview">
+  <div ref="root" class="ai-diff-preview">
     <div v-if="!onScreen" class="ai-diff-preview__target" data-testid="ai-diff-target-flow">
       <span class="ai-diff-preview__target-label">
         For flow: <strong>{{ flowName || `Flow ${diff.flow_id}` }}</strong>
@@ -359,15 +437,39 @@ const confirmReject = (): void => {
         </button>
       </summary>
 
-      <!-- Rationale is markdown-formatted on the wire; render as
-           sanitised HTML so bold / code / lists / links land
-           properly. `renderedRationale` runs through marked + a
-           DOMPurify-or-no-op pass with an explicit allow-list, see
-           `markdown.ts`. -->
+      <ul v-if="warnings.length > 0" class="ai-diff-preview__warnings">
+        <li
+          v-for="(warning, idx) in warnings"
+          :key="idx"
+          class="ai-diff-preview__warning"
+          :class="{ 'ai-diff-preview__warning--serious': isSerious(warning) }"
+          :data-kind="warning.kind"
+          data-testid="ai-diff-warning"
+        >
+          <i
+            class="fa-solid"
+            :class="isSerious(warning) ? 'fa-triangle-exclamation' : 'fa-circle-info'"
+            aria-hidden="true"
+          ></i>
+          <button
+            v-if="rowKeyOf(warning.node_id) !== null"
+            type="button"
+            class="ai-diff-preview__warning-link"
+            title="Shows the step in the list"
+            @click="showWarned(warning)"
+          >
+            {{ warning.message }}
+          </button>
+          <span v-else>{{ warning.message }}</span>
+        </li>
+      </ul>
+
+      <!-- Sanitised by `renderSafeMarkdown`: marked plus an allow-list, see `markdown.ts`. -->
       <!-- eslint-disable vue/no-v-html -->
       <div
-        v-if="diff.rationale"
+        v-if="rationale"
         class="ai-diff-preview__rationale"
+        data-testid="ai-diff-summary"
         v-html="renderedRationale"
       ></div>
       <!-- eslint-enable vue/no-v-html -->
@@ -408,6 +510,7 @@ const confirmReject = (): void => {
           :key="additionRows[idx]!.key"
           class="ai-diff-preview__step"
           :class="{ 'is-open': openSteps.has(additionRows[idx]!.key) }"
+          :data-row="additionRows[idx]!.key"
           data-testid="ai-diff-step"
         >
           <button
@@ -437,6 +540,9 @@ const confirmReject = (): void => {
             </span>
           </button>
           <div v-if="openSteps.has(additionRows[idx]!.key)" class="ai-diff-preview__step-body">
+            <ul v-if="additionRules[idx]!.length > 0" class="ai-diff-preview__rules">
+              <li v-for="(rule, at) in additionRules[idx]" :key="at">{{ rule }}</li>
+            </ul>
             <AiDiffColumns
               :before="additionRows[idx]!.before"
               :after="add.predicted_output_schema"
@@ -450,7 +556,7 @@ const confirmReject = (): void => {
               class="ai-diff-preview__settings-toggle"
               @click="toggleSettings(idx)"
             >
-              {{ expandedSettings.has(idx) ? "Hide settings" : "Show settings" }}
+              {{ expandedSettings.has(idx) ? "Hide all settings" : "Show all settings" }}
             </button>
             <pre v-if="expandedSettings.has(idx)" class="ai-diff-preview__settings">{{
               formatSettings(add.settings)
@@ -463,6 +569,7 @@ const confirmReject = (): void => {
           :key="modificationRows[idx]!.key"
           class="ai-diff-preview__step"
           :class="{ 'is-open': openSteps.has(modificationRows[idx]!.key) }"
+          :data-row="modificationRows[idx]!.key"
           data-testid="ai-diff-step"
         >
           <button
@@ -493,6 +600,16 @@ const confirmReject = (): void => {
             </span>
           </button>
           <div v-if="openSteps.has(modificationRows[idx]!.key)" class="ai-diff-preview__step-body">
+            <template v-if="ruleChanges[idx]">
+              <span class="ai-diff-preview__mod-label">Before</span>
+              <ul class="ai-diff-preview__rules ai-diff-preview__rules--old">
+                <li v-for="(rule, at) in ruleChanges[idx]!.before" :key="at">{{ rule }}</li>
+              </ul>
+              <span class="ai-diff-preview__mod-label">After</span>
+              <ul class="ai-diff-preview__rules ai-diff-preview__rules--new">
+                <li v-for="(rule, at) in ruleChanges[idx]!.after" :key="at">{{ rule }}</li>
+              </ul>
+            </template>
             <AiDiffColumns
               v-if="mod.predicted_output_schema && mod.predicted_output_schema.length > 0"
               :before="null"
@@ -523,7 +640,7 @@ const confirmReject = (): void => {
               class="ai-diff-preview__settings-toggle"
               @click="toggleModification(idx)"
             >
-              {{ expandedModifications.has(idx) ? "Hide settings" : "Show settings" }}
+              {{ expandedModifications.has(idx) ? "Hide all settings" : "Show all settings" }}
             </button>
             <div v-if="expandedModifications.has(idx)" class="ai-diff-preview__mod-diff">
               <div class="ai-diff-preview__mod-side">
@@ -543,17 +660,21 @@ const confirmReject = (): void => {
         </article>
 
         <article
-          v-for="(c, idx) in diff.connections_added"
-          :key="`con-add-${idx}`"
+          v-for="(wire, idx) in wires"
+          :key="`wire-${idx}`"
           class="ai-diff-preview__step"
           data-testid="ai-diff-connection"
         >
           <div class="ai-diff-preview__step-head ai-diff-preview__step-head--plain">
-            <AiDiffStepIcon glyph="fa-link" />
+            <AiDiffStepIcon :glyph="WIRE[wire.change].glyph" />
             <span class="ai-diff-preview__step-text">
-              <span class="ai-diff-preview__connection-line">{{ renderConnection(c) }}</span>
+              <span class="ai-diff-preview__connection-line">{{ wire.text }}</span>
             </span>
-            <span class="ai-diff-preview__badge">Connected</span>
+            <span
+              class="ai-diff-preview__badge"
+              :class="{ 'ai-diff-preview__badge--remove': wire.change === 'disconnected' }"
+              >{{ WIRE[wire.change].badge }}</span
+            >
           </div>
         </article>
 
@@ -583,21 +704,6 @@ const confirmReject = (): void => {
             >
               Removed
             </span>
-          </div>
-        </article>
-
-        <article
-          v-for="(c, idx) in diff.connections_removed"
-          :key="`con-rem-${idx}`"
-          class="ai-diff-preview__step"
-          data-testid="ai-diff-connection"
-        >
-          <div class="ai-diff-preview__step-head ai-diff-preview__step-head--plain">
-            <AiDiffStepIcon glyph="fa-link-slash" />
-            <span class="ai-diff-preview__step-text">
-              <span class="ai-diff-preview__connection-line">{{ renderConnection(c) }}</span>
-            </span>
-            <span class="ai-diff-preview__badge ai-diff-preview__badge--remove">Disconnected</span>
           </div>
         </article>
       </div>
@@ -770,6 +876,7 @@ const confirmReject = (): void => {
   color: var(--color-text-secondary, #4a5560);
   font-size: 12px;
   line-height: 1.45;
+  overflow-wrap: anywhere;
 }
 
 .ai-diff-preview__rationale :deep(p) {
@@ -835,6 +942,65 @@ const confirmReject = (): void => {
   border: 0;
   border-top: 1px solid var(--color-border-primary, #e1e4e8);
   margin: 8px 0;
+}
+
+.ai-diff-preview__warnings {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.ai-diff-preview__warning {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  padding: 4px 8px;
+  border-radius: 6px;
+  background-color: var(--color-warning-light, #fef3c7);
+  color: var(--color-warning-dark, #92400e);
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.ai-diff-preview__warning--serious {
+  border: 1px solid var(--color-warning, #b07b00);
+  font-weight: 600;
+}
+
+.ai-diff-preview__warning-link {
+  padding: 0;
+  border: none;
+  background: none;
+  font: inherit;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.ai-diff-preview__warning-link:hover {
+  text-decoration: underline;
+}
+
+.ai-diff-preview__rules {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: 12px;
+  color: var(--color-text-primary, #24292e);
+  overflow-wrap: anywhere;
+}
+
+.ai-diff-preview__rules--old,
+.ai-diff-preview__rules--new {
+  padding-left: 8px;
+  border-left: 3px solid var(--color-success, #28a745);
+}
+
+.ai-diff-preview__rules--old {
+  border-left-color: var(--color-danger, #c53030);
 }
 
 .ai-diff-preview__error {

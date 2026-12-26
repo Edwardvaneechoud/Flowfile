@@ -74,7 +74,7 @@ _SURFACE_BUDGETS: dict[str, SurfaceBudget] = {
     # stays modest because lineage answers are summary-shaped, not
     # generative.
     "lineage": (32_000, 4_000),
-    # Intent classifier: tiny prompt (system + last 4 turns × ≤1 K
+    # Intent classifier: tiny prompt (system + the chat in 4 K
     # chars + current message) and a strict-JSON response capped at
     # 96 tokens. Smaller than ``settings_autocomplete`` because
     # there's no schema column dump in the prompt.

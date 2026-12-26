@@ -1,0 +1,700 @@
+"""A step an agent stages is checked before the person sees it: one that cannot run is refused with the error's own
+words, one that may fail is staged with a warning on the change, and a step that runs is never held back."""
+
+from __future__ import annotations
+
+from collections.abc import Iterator
+from typing import Any
+
+import polars as pl
+import pytest
+
+from flowfile_core.ai import diff as diff_module
+from flowfile_core.ai.tools import formula_check, predictor
+from flowfile_core.ai.tools.executor import InsertionContext, execute_tool_call
+from flowfile_core.configs import node_store
+from flowfile_core.flowfile._extensions.real_time_interface import check_expression
+from flowfile_core.flowfile.flow_data_engine.flow_file_column.main import FlowfileColumn
+from flowfile_core.flowfile.flow_graph import FlowGraph
+from flowfile_core.flowfile.node_designer import CustomNodeBase, NodeSettings, Section, TextInput
+from flowfile_core.schemas import input_schema, schemas
+
+_FLOW_ID = 9917
+_ADD = "flowfile.graph.add_"
+_UPDATE = "flowfile.graph.update_node_settings"
+_NOT_SAID = ("will fail", "could not be checked", "could not be read", "cannot run")
+
+ORDERS = [
+    ("order_id", "Int64"),
+    ("customer_id", "Int64"),
+    ("amount", "Float64"),
+    ("region", "String"),
+    ("signup_date", "String"),
+    ("amount_txt", "String"),
+    ("order_date", "Date"),
+    ("jan", "Float64"),
+    ("feb", "Float64"),
+    ("discount_pct", "Int64"),
+]
+CUSTOMERS = [("id", "Int64"), ("name", "String"), ("country", "String")]
+_VALUES = {"Int64": 1, "Float64": 1.5, "String": "x", "Date": "2026-01-02"}
+
+
+def _manual(flow: FlowGraph, node_id: int, columns: list[tuple[str, str]]) -> None:
+    raw = input_schema.RawData(
+        columns=[input_schema.MinimalFieldInfo(name=name, data_type=dtype) for name, dtype in columns],
+        data=[[_VALUES[dtype]] for _name, dtype in columns],
+    )
+    flow.add_manual_input(input_schema.NodeManualInput(flow_id=flow.flow_id, node_id=node_id, raw_data_format=raw))
+    flow.get_node(node_id).get_predicted_schema()
+
+
+@pytest.fixture
+def flow() -> FlowGraph:
+    settings = schemas.FlowSettings(
+        flow_id=_FLOW_ID, execution_mode="Performance", execution_location="local", path="/tmp/test_step_checks"
+    )
+    graph = FlowGraph(flow_settings=settings, name="step_checks")
+    _manual(graph, 1, ORDERS)
+    _manual(graph, 2, CUSTOMERS)
+    return graph
+
+
+@pytest.fixture(autouse=True)
+def _reset_stores() -> Iterator[None]:
+    diff_module.clear_for_tests()
+    yield
+    diff_module.clear_for_tests()
+
+
+def _stage(flow: FlowGraph, node_type: str, body: dict[str, Any], *, right: int | None = None, **kwargs: Any) -> Any:
+    upstream = kwargs.pop("upstream", [1])
+    return execute_tool_call(
+        flow_id=flow.flow_id,
+        tool_name=f"{_ADD}{node_type}",
+        tool_args={"flow_id": flow.flow_id, "node_id": kwargs.pop("node_id", 50), **body},
+        insertion_context=InsertionContext(upstream_node_ids=upstream, right_input_node_id=right),
+        session_id="step-checks",
+        user_id=1,
+        mode="stage",
+        flow=flow,
+        **kwargs,
+    )
+
+
+def _columns(result: Any) -> list[str]:
+    return [column["name"] for column in result.predicted_output_schema or []]
+
+
+_JOIN = {
+    "join_mapping": [{"left_col": "customer_id", "right_col": "id"}],
+    "left_select": {"renames": [{"old_name": "order_id"}, {"old_name": "customer_id"}]},
+    "right_select": {"renames": [{"old_name": "id"}, {"old_name": "name"}]},
+}
+_FUZZY = {
+    "join_input": {
+        "join_mapping": [
+            {"left_col": "region", "right_col": "name", "threshold_score": 80.0, "fuzzy_type": "levenshtein"}
+        ],
+        "left_select": {"renames": [{"old_name": "region"}]},
+        "right_select": {"renames": [{"old_name": "name"}]},
+        "how": "left",
+    }
+}
+
+# node type, settings, right input
+VALID_STEPS: list[tuple[str, dict[str, Any], int | None]] = [
+    ("filter", {"filter_input": {"mode": "advanced", "advanced_filter": "[region] = 'EU'"}}, None),
+    ("filter", {"filter_input": {"mode": "advanced", "advanced_filter": "contains([region], 'E')"}}, None),
+    (
+        "filter",
+        {
+            "filter_input": {
+                "mode": "basic",
+                "basic_filter": {"field": "amount", "operator": "greater_than", "value": "100"},
+            }
+        },
+        None,
+    ),
+    (
+        "filter",
+        {"filter_input": {"mode": "basic", "basic_filter": {"field": "region", "operator": "equals", "value": "EU"}}},
+        None,
+    ),
+    (
+        "select",
+        {"select_input": [{"old_name": "order_id", "new_name": "id"}, {"old_name": "amount", "keep": False}]},
+        None,
+    ),
+    (
+        "select",
+        {
+            "select_input": [
+                {"old_name": "amount_txt", "new_name": "amount_txt", "data_type": "Float64", "data_type_change": True}
+            ]
+        },
+        None,
+    ),
+    ("sort", {"sort_input": [{"column": "amount", "how": "desc"}, {"column": "region", "how": "asc"}]}, None),
+    (
+        "group_by",
+        {
+            "groupby_input": {
+                "agg_cols": [
+                    {"old_name": "region", "agg": "groupby"},
+                    {"old_name": "amount", "agg": "sum", "new_name": "total"},
+                    {"old_name": "amount", "agg": "mean", "new_name": "average"},
+                    {"old_name": "amount", "agg": "median", "new_name": "middle"},
+                    {"old_name": "order_id", "agg": "count", "new_name": "orders"},
+                    {"old_name": "customer_id", "agg": "n_unique", "new_name": "customers"},
+                    {"old_name": "signup_date", "agg": "first", "new_name": "first_signup"},
+                    {"old_name": "signup_date", "agg": "max", "new_name": "last_signup"},
+                    {"old_name": "order_date", "agg": "min", "new_name": "first_order"},
+                    {"old_name": "region", "agg": "concat", "new_name": "regions"},
+                ]
+            }
+        },
+        None,
+    ),
+    (
+        "formula",
+        {
+            "functions": [
+                {"field": {"name": "net", "data_type": "Float64"}, "function": "[amount] * (1 - [discount_pct] / 100)"},
+                {"field": {"name": "year"}, "function": "year([order_date])"},
+                {"field": {"name": "signed_up"}, "function": "to_date([signup_date], '%d/%m/%Y')"},
+                {
+                    "field": {"name": "code"},
+                    "function": "if [region] = 'EU' then 'E' elseif [region] = 'US' then 'U' else [region] endif",
+                },
+                {"field": {"name": "double_net"}, "function": "[net] * 2"},
+            ]
+        },
+        None,
+    ),
+    (
+        "multi_field_formula",
+        {
+            "multi_field_formula_input": {
+                "formula": "trim([_CurrentField_])",
+                "selection_mode": "list",
+                "selected_columns": ["region", "signup_date"],
+            }
+        },
+        None,
+    ),
+    (
+        "multi_field_formula",
+        {
+            "multi_field_formula_input": {
+                "formula": "[_CurrentField_] * 2",
+                "selection_mode": "data_type",
+                "selected_data_type": "Numeric",
+                "output_mode": "new",
+                "output_suffix": "_x2",
+            }
+        },
+        None,
+    ),
+    ("unique", {"unique_input": {"columns": ["customer_id"], "strategy": "first"}}, None),
+    ("unique", {"unique_input": {}}, None),
+    ("record_id", {"record_id_input": {"output_column_name": "row"}}, None),
+    (
+        "record_id",
+        {"record_id_input": {"output_column_name": "row", "group_by": True, "group_by_columns": ["region"]}},
+        None,
+    ),
+    ("sample", {"sample_size": 10}, None),
+    ("record_count", {}, None),
+    (
+        "data_cleansing",
+        {"cleansing_input": {"selection_mode": "list", "selected_columns": ["region"], "trim_whitespace": True}},
+        None,
+    ),
+    (
+        "text_to_rows",
+        {"text_to_rows_input": {"column_to_split": "region", "split_by_fixed_value": True, "split_fixed_value": ","}},
+        None,
+    ),
+    ("unpivot", {"unpivot_input": {"index_columns": ["region"], "value_columns": ["jan", "feb"]}}, None),
+    (
+        "unpivot",
+        {
+            "unpivot_input": {
+                "index_columns": ["region"],
+                "data_type_selector_mode": "data_type",
+                "data_type_selector": "float",
+            }
+        },
+        None,
+    ),
+    ("unpivot", {"unpivot_input": {"value_columns": ["jan", "feb"]}}, None),
+    (
+        "pivot",
+        {
+            "pivot_input": {
+                "index_columns": ["region"],
+                "pivot_column": "signup_date",
+                "value_col": "amount",
+                "aggregations": ["sum"],
+            }
+        },
+        None,
+    ),
+    (
+        "window_functions",
+        {
+            "window_input": {
+                "partition_by": ["region"],
+                "order_by": [{"column": "order_date", "how": "asc"}],
+                "window_functions": [{"column": "amount", "function": "cum_sum", "new_column_name": "running"}],
+            }
+        },
+        None,
+    ),
+    ("dynamic_rename", {"dynamic_rename_input": {"rename_mode": "prefix", "prefix": "o_"}}, None),
+    (
+        "dynamic_rename",
+        {"dynamic_rename_input": {"rename_mode": "formula", "formula": "uppercase([column_name])"}},
+        None,
+    ),
+    ("join", {"join_input": {**_JOIN, "how": "left"}}, 2),
+    ("join", {"join_input": {**_JOIN, "how": "inner"}}, 2),
+    ("join", {"join_input": {**_JOIN, "how": "anti"}}, 2),
+    (
+        "join",
+        {
+            "join_input": {
+                "join_mapping": [{"left_col": "region", "right_col": "country"}],
+                "left_select": {"renames": []},
+                "right_select": {"renames": []},
+                "how": "full",
+            }
+        },
+        2,
+    ),
+    ("cross_join", {"cross_join_input": {"left_select": {"renames": []}, "right_select": {"renames": []}}}, 2),
+    ("fuzzy_match", _FUZZY, 2),
+    (
+        "sql_query",
+        {"sql_query_input": {"sql_code": "SELECT region, SUM(amount) AS total FROM input_1 GROUP BY region"}},
+        None,
+    ),
+    (
+        "sql_query",
+        {"sql_query_input": {"sql_code": "SELECT order_id, EXTRACT(YEAR FROM order_date) AS y FROM input_1"}},
+        None,
+    ),
+    (
+        "polars_code",
+        {"polars_code_input": {"polars_code": "output_df = input_df.with_columns(pl.col('amount').cast(pl.Int64))"}},
+        None,
+    ),
+    (
+        "polars_code",
+        {
+            "polars_code_input": {
+                "polars_code": (
+                    "output_df = input_df.with_columns("
+                    "pl.col('region').str.strip_chars().str.replace_all('.', '', literal=True))"
+                )
+            }
+        },
+        None,
+    ),
+    ("explore_data", {}, None),
+]
+
+
+@pytest.mark.parametrize(("node_type", "body", "right"), VALID_STEPS, ids=[f"{i}-{s[0]}" for i, s in enumerate(VALID_STEPS)])
+def test_a_step_that_runs_is_staged_without_a_word(
+    flow: FlowGraph, node_type: str, body: dict[str, Any], right: int | None
+) -> None:
+    result = _stage(flow, node_type, body, right=right)
+
+    assert result.status in ("staged", "warned"), result.refusal_detail
+    said = " ".join(result.warnings).lower()
+    assert not any(words in said for words in _NOT_SAID), result.warnings
+    assert "diff_warnings" not in result.staged_node_payload
+
+
+@pytest.mark.parametrize(("node_type", "body", "right"), VALID_STEPS, ids=[f"{i}-{s[0]}" for i, s in enumerate(VALID_STEPS)])
+def test_a_step_that_runs_is_staged_on_a_step_staged_before_it(
+    flow: FlowGraph, node_type: str, body: dict[str, Any], right: int | None
+) -> None:
+    """The same steps over inputs the session only staged: their columns are predictions, and nothing is held back."""
+    staged = {
+        1: [FlowfileColumn.from_input(name, dtype) for name, dtype in ORDERS],
+        2: [FlowfileColumn.from_input(name, dtype) for name, dtype in CUSTOMERS],
+    }
+    empty = FlowGraph(
+        flow_settings=schemas.FlowSettings(
+            flow_id=_FLOW_ID + 1, execution_mode="Performance", execution_location="local", path="/tmp/step_checks2"
+        ),
+        name="empty",
+    )
+
+    result = _stage(empty, node_type, body, right=right, extra_upstream_schemas=staged)
+
+    assert result.status in ("staged", "warned"), result.refusal_detail
+    said = " ".join(result.warnings).lower()
+    assert not any(words in said for words in _NOT_SAID), result.warnings
+    assert "diff_warnings" not in result.staged_node_payload
+
+
+@pytest.mark.parametrize(("node_type", "body", "right"), VALID_STEPS, ids=[f"{i}-{s[0]}" for i, s in enumerate(VALID_STEPS)])
+def test_a_step_on_an_input_with_unknown_columns_is_staged_without_a_word_on_the_card(
+    flow: FlowGraph, node_type: str, body: dict[str, Any], right: int | None
+) -> None:
+    """A Polars code step's columns are known once it runs: a step that reads from one cannot be judged, so it is
+    never refused for what the missing columns cause and the card says nothing about it."""
+    code = input_schema.NodePolarsCode.model_validate(
+        {
+            "flow_id": flow.flow_id,
+            "node_id": 3,
+            "depending_on_ids": [1],
+            "polars_code_input": {"polars_code": "output_df = input_df.rename({'x': 'y'})"},
+        }
+    )
+    flow.add_polars_code(code)
+    flow.get_node(3).node_schema.predicted_schema = None
+    flow.get_node(3)._schema_callback = None
+    flow.get_node(3).user_provided_schema_callback = None
+    flow.get_node(3)._function = lambda *_: (_ for _ in ()).throw(RuntimeError("columns not known"))
+
+    result = _stage(flow, node_type, body, right=right, upstream=[3])
+
+    assert result.status in ("staged", "warned"), result.refusal_detail
+    assert "diff_warnings" not in result.staged_node_payload
+    assert not any("will fail" in warning.lower() for warning in result.warnings)
+
+
+class Shout(CustomNodeBase):
+    node_name: str = "Check Shout"
+    node_category: str = "Testing"
+    title: str = "Check Shout"
+    intro: str = "Adds a mark to a column."
+    settings_schema: NodeSettings = NodeSettings(main=Section(title="Main", mark=TextInput(label="Mark")))
+
+    def process(self, *inputs):
+        return inputs[0]
+
+
+def test_a_custom_node_is_staged_without_a_word(flow: FlowGraph) -> None:
+    node_store.add_to_custom_node_store(Shout)
+    try:
+        result = _stage(flow, "check_shout", {"settings": {"main": {"mark": "!"}}})
+    finally:
+        node_store.remove_from_custom_node_store("check_shout")
+
+    assert result.status in ("staged", "warned"), result.refusal_detail
+    assert "diff_warnings" not in result.staged_node_payload
+    assert not any(words in " ".join(result.warnings).lower() for words in ("will fail", "could not be checked"))
+
+
+FAILING_STEPS: list[tuple[str, dict[str, Any], int | None, str, str]] = [
+    (
+        "group_by",
+        {
+            "groupby_input": {
+                "agg_cols": [{"old_name": "region", "agg": "groupby"}, {"old_name": "amount_txt", "agg": "sum"}]
+            }
+        },
+        None,
+        "settings_validation",
+        "`sum` operation not supported for dtype `str`",
+    ),
+    (
+        "sql_query",
+        {"sql_query_input": {"sql_code": "SELECT str_to_date(signup_date, '%Y-%m-%d') AS d FROM input_1"}},
+        None,
+        "sql_query_validation",
+        "unsupported function 'str_to_date'",
+    ),
+    (
+        "sql_query",
+        {"sql_query_input": {"sql_code": "SELECT region FROM input_1 WHERE"}},
+        None,
+        "sql_query_validation",
+        "sql parser error",
+    ),
+    (
+        "sql_query",
+        {"sql_query_input": {"sql_code": "SELECT revenue FROM input_1"}},
+        None,
+        "unknown_columns",
+        'unable to find column "revenue"',
+    ),
+    (
+        "sql_query",
+        {"sql_query_input": {"sql_code": "SELECT SUM(amount_txt) AS total FROM input_1"}},
+        None,
+        "settings_validation",
+        "`sum` operation not supported for dtype `str`",
+    ),
+    (
+        "join",
+        {
+            "join_input": {
+                "join_mapping": [{"left_col": "region", "right_col": "id"}],
+                "left_select": {"renames": []},
+                "right_select": {"renames": []},
+                "how": "left",
+            }
+        },
+        2,
+        "settings_validation",
+        "incompatible types",
+    ),
+    (
+        "formula",
+        {"functions": [{"field": {"name": "y"}, "function": "year([signup_date])"}]},
+        None,
+        "formula_validation",
+        "year",
+    ),
+]
+
+
+@pytest.mark.parametrize(
+    ("node_type", "body", "right", "reason", "words"), FAILING_STEPS, ids=[f"{i}-{s[0]}" for i, s in enumerate(FAILING_STEPS)]
+)
+def test_a_step_that_cannot_run_over_known_columns_is_refused_with_the_error(
+    flow: FlowGraph, node_type: str, body: dict[str, Any], right: int | None, reason: str, words: str
+) -> None:
+    result = _stage(flow, node_type, body, right=right)
+
+    assert result.status == "rejected"
+    assert result.refusal_reason == reason
+    assert words in result.refusal_detail
+
+
+def test_a_type_that_does_not_fit_a_predicted_input_is_staged_with_a_warning_on_the_change(flow: FlowGraph) -> None:
+    staged = {7: [FlowfileColumn.from_input(name, dtype) for name, dtype in ORDERS]}
+    body = {
+        "groupby_input": {
+            "agg_cols": [{"old_name": "region", "agg": "groupby"}, {"old_name": "amount_txt", "agg": "sum"}]
+        }
+    }
+
+    result = _stage(flow, "group_by", body, upstream=[7], extra_upstream_schemas=staged)
+
+    assert result.status == "staged"
+    assert any("will fail when it runs" in warning and "`sum`" in warning for warning in result.warnings)
+    entry = diff_module.StagedToolEntry(tool_name=f"{_ADD}group_by", staged_node_payload=result.staged_node_payload)
+    [warning] = diff_module.bundle_staged_results([entry]).warnings
+    assert (warning.kind, warning.node_id) == ("will_fail", 50)
+    assert warning.message.startswith("This step will fail: ") and "`sum`" in warning.message
+
+
+def test_a_missing_column_or_bad_sql_on_a_predicted_input_is_still_refused(flow: FlowGraph) -> None:
+    staged = {7: [FlowfileColumn.from_input(name, dtype) for name, dtype in ORDERS]}
+    sql = {"sql_query_input": {"sql_code": "SELECT str_to_date(signup_date, '%Y') AS d FROM input_1"}}
+
+    result = _stage(flow, "sql_query", sql, upstream=[7], extra_upstream_schemas=staged)
+
+    assert result.status == "rejected" and "str_to_date" in result.refusal_detail
+
+
+def test_only_the_last_staging_of_a_step_keeps_its_warning() -> None:
+    warned = {
+        "node_type": "group_by",
+        "settings": {"node_id": 5, "flow_id": 1},
+        "insertion_context": {"upstream_node_ids": [1]},
+        "diff_warnings": [{"kind": "will_fail", "node_id": 5, "message": "This step will fail: x"}],
+    }
+    repaired = {key: value for key, value in warned.items() if key != "diff_warnings"}
+    entries = [
+        diff_module.StagedToolEntry(tool_name=f"{_ADD}group_by", staged_node_payload=warned),
+        diff_module.StagedToolEntry(tool_name=f"{_ADD}group_by", staged_node_payload=repaired),
+    ]
+
+    assert diff_module.bundle_staged_results(entries[:1]).warnings[0].kind == "will_fail"
+    assert diff_module.bundle_staged_results(entries).warnings == []
+
+
+def test_an_update_that_cannot_run_is_refused_with_the_error(flow: FlowGraph) -> None:
+    ok = {"agg_cols": [{"old_name": "region", "agg": "groupby"}, {"old_name": "amount", "agg": "sum"}]}
+    flow.add_group_by(
+        input_schema.NodeGroupBy.model_validate(
+            {"flow_id": flow.flow_id, "node_id": 5, "depending_on_id": 1, "groupby_input": ok}
+        )
+    )
+    from flowfile_core.flowfile.flow_graph import add_connection
+
+    add_connection(flow, input_schema.NodeConnection.create_from_simple_input(1, 5))
+    bad = {"agg_cols": [{"old_name": "region", "agg": "groupby"}, {"old_name": "amount_txt", "agg": "sum"}]}
+
+    result = execute_tool_call(
+        flow_id=flow.flow_id,
+        tool_name=_UPDATE,
+        tool_args={"node_id": 5, "settings": {"depending_on_id": 1, "groupby_input": bad}},
+        insertion_context=InsertionContext(),
+        session_id="step-checks",
+        user_id=1,
+        mode="stage",
+        flow=flow,
+    )
+
+    assert result.status == "rejected"
+    assert "`sum` operation not supported for dtype `str`" in result.refusal_detail
+
+
+def test_fuzzy_match_predicts_the_columns_of_both_inputs_and_its_score(flow: FlowGraph) -> None:
+    result = _stage(flow, "fuzzy_match", _FUZZY, right=2)
+
+    columns = _columns(result)
+    assert {name for name, _ in ORDERS} <= set(columns)
+    assert {"name", "country"} <= set(columns)
+    assert columns[-1] == "region_vs_name_levenshtein"
+
+
+def test_unpivot_predicts_its_index_variable_and_value_columns(flow: FlowGraph) -> None:
+    body = {"unpivot_input": {"index_columns": ["region"], "value_columns": ["jan", "feb"]}}
+
+    result = _stage(flow, "unpivot", body)
+
+    assert result.predicted_output_schema == [
+        {"name": "region", "data_type": "String", "nullable": True},
+        {"name": "variable", "data_type": "String", "nullable": True},
+        {"name": "value", "data_type": "Float64", "nullable": True},
+    ]
+
+
+def test_a_prediction_keeps_the_error_it_raised() -> None:
+    orders = [FlowfileColumn.from_input(name, dtype) for name, dtype in ORDERS]
+    settings = input_schema.NodeSqlQuery.model_validate(
+        {
+            "flow_id": 1,
+            "node_id": 9,
+            "depending_on_ids": [1],
+            "sql_query_input": {"sql_code": "SELECT nope FROM input_1"},
+        }
+    )
+    local = FlowGraph(
+        flow_settings=schemas.FlowSettings(flow_id=_FLOW_ID + 2, execution_location="local", path="/tmp/sc3"), name="l"
+    )
+
+    schema, problem = predictor.predict_schema_checked("sql_query", settings, {1: orders}, flow=local)
+
+    assert schema is None
+    assert problem.kind == "missing_column" and 'unable to find column "nope"' in problem.text
+    assert predictor.predict_schema_via_mirror("sql_query", settings, {1: orders}, flow=local) is None
+
+
+# Formula text in every step that holds it
+
+
+def _multi(formula: str, **more: Any) -> dict[str, Any]:
+    return {"multi_field_formula_input": {"formula": formula, **more}}
+
+
+def test_an_empty_multi_field_formula_is_refused_with_what_to_fill_in(flow: FlowGraph) -> None:
+    result = _stage(flow, "multi_field_formula", _multi("", selection_mode="list", selected_columns=["region"]))
+
+    assert result.status == "rejected" and result.refusal_reason == "formula_validation"
+    assert "[_CurrentField_]" in result.refusal_detail and "`formula`" in result.refusal_detail
+
+
+def test_a_multi_field_formula_is_read_like_a_formula(flow: FlowGraph) -> None:
+    broken = _stage(flow, "multi_field_formula", _multi("if([_CurrentField_] = 'x', 'a', 'b')"))
+    on_numbers = _stage(flow, "multi_field_formula", _multi("year([_CurrentField_])"))
+    no_name = _stage(flow, "multi_field_formula", _multi("[_CurrentField_] * 2", output_mode="new"))
+
+    assert broken.status == "rejected" and "endif" in broken.refusal_detail
+    assert on_numbers.status == "rejected"
+    assert "[order_id]" in on_numbers.refusal_detail and "selected_columns" in on_numbers.refusal_detail
+    assert no_name.status == "rejected" and "output_prefix" in no_name.refusal_detail
+
+
+def test_a_formula_step_without_a_formula_is_refused(flow: FlowGraph) -> None:
+    blank = {"functions": [{"field": {"name": "x"}, "function": "  "}]}
+
+    result = _stage(flow, "formula", blank)
+
+    assert result.status == "rejected" and "`function`" in result.refusal_detail
+
+
+def test_a_dynamic_rename_formula_is_read(flow: FlowGraph) -> None:
+    bad = {"dynamic_rename_input": {"rename_mode": "formula", "formula": "upper_case([column_name]"}}
+
+    result = _stage(flow, "dynamic_rename", bad)
+
+    assert result.status == "rejected" and result.refusal_reason == "formula_validation"
+
+
+@pytest.mark.parametrize(
+    "node_type", ["formula", "multi_field_formula", "select", "sort", "window_functions", "dynamic_rename", "gate"]
+)
+def test_a_step_with_nothing_configured_is_refused_with_what_to_fill_in(flow: FlowGraph, node_type: str) -> None:
+    """What ``place_step`` sends for ``settings: {}``: a step that would do nothing."""
+    result = _stage(flow, node_type, {})
+
+    assert result.status == "rejected", node_type
+    assert "Fill in" in result.refusal_detail or "no formula" in result.refusal_detail
+
+
+@pytest.mark.parametrize("node_type", ["explore_data", "record_count", "sample"])
+def test_a_step_that_needs_no_settings_is_staged_without_them(flow: FlowGraph, node_type: str) -> None:
+    assert _stage(flow, node_type, {}).status in ("staged", "warned")
+
+
+_SCHEMA = {"c": pl.String, "email": pl.String, "n": pl.Int64, "d": pl.Date}
+
+
+@pytest.mark.parametrize(
+    "expression",
+    [
+        "if [c] = 'x' then 'a' elseif [c] = 'y' then 'b' else [c] endif",
+        "contains([email], '@')",
+        "to_date([c], '%d/%m/%Y')",
+        "coalesce(to_date([c]), to_date([c], '%d/%m/%Y'))",
+        "year(to_date([c]))",
+        "replace([col], 'old', 'new')",
+    ],
+)
+def test_every_formula_the_advice_shows_runs(expression: str) -> None:
+    assert f"``{expression}``" in formula_check.FORMULA_PITFALLS
+    assert check_expression({**_SCHEMA, "col": pl.String}, expression) is None
+
+
+def test_a_formula_that_does_not_fit_silently_becomes_missing_as_the_advice_says() -> None:
+    from polars_expr_transformer import simple_function_to_expr
+
+    frame = pl.DataFrame({"c": ["2026-04-25", "25/04/2026", "no date"]})
+    one = frame.select(simple_function_to_expr("to_date([c], '%d/%m/%Y')").alias("d"))["d"].to_list()
+    both = frame.select(
+        simple_function_to_expr("coalesce(to_date([c]), to_date([c], '%d/%m/%Y'))").alias("d")
+    )["d"].to_list()
+
+    assert one[0] is None and one[1] is not None and one[2] is None
+    assert both[0] == both[1] and both[2] is None
+
+
+def _refusal(expression: str) -> str:
+    entry = input_schema.NodeFormula.model_validate(
+        {"flow_id": 1, "node_id": 2, "functions": [{"field": {"name": "x"}, "function": expression}]}
+    ).entries
+    columns = [FlowfileColumn.from_input(name, str(dtype)) for name, dtype in _SCHEMA.items()]
+    return formula_check.formula_refusal(entry, columns) or ""
+
+
+def test_a_refusal_shows_the_advice_that_fits_the_error() -> None:
+    condition = _refusal("if([c] = 'x', 'a', 'b')")
+    search = _refusal("[email] contains '@'")
+    date = _refusal("year([c])")
+    cast = _refusal("to_int([c])")
+
+    assert "endif" in condition and "to_integer" not in condition
+    assert "contains([email], '@')" in search and "endif" not in search
+    assert "year(to_date([c]))" in date and "endif" not in date
+    assert "to_integer" in cast and "endif" not in cast
+
+
+def test_the_formula_block_of_a_prompt_holds_the_same_advice() -> None:
+    from flowfile_core.ai.context.builder import _build_formula_function_reference_block
+
+    block = _build_formula_function_reference_block()
+
+    for shown in ("endif", "contains([email], '@')", "to_date([c], '%d/%m/%Y')", "coalesce(to_date([c])"):
+        assert shown in block

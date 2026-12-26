@@ -271,11 +271,7 @@ def _format_settings_validation_refusal(
     # + received str) and emit a rewritten refusal that names the OUTER
     # vs INNER ``function`` references explicitly, dropping the
     # misread-prone *"not as a JSON-encoded string"* clause.
-    if (
-        node_type == "formula"
-        and isinstance(received, str)
-        and "FunctionInput" in expected_summary
-    ):
+    if node_type == "formula" and isinstance(received, str) and "FunctionInput" in expected_summary:
         truncated = received if len(received) <= 80 else received[:77] + "..."
         return (
             "formula's `function` parameter is an OBJECT with two keys:\n"
@@ -311,3 +307,68 @@ HIDDEN_VALUE_FOR_PERSON: Final[str] = (
 )
 
 COLUMNS_KNOWN_ONCE_RUN: Final[str] = "Its columns are known once it runs."
+
+#: Steps that are complete with no settings of their own.
+_COMPLETE_WITHOUT_SETTINGS: Final[frozenset[str]] = frozenset(
+    {
+        "explore_data",
+        "record_count",
+        "union",
+        "sample",
+        "random_split",
+        "wait_for",
+        "flow_output",
+        "flow_input",
+        "api_response",
+    }
+)
+_WHAT_TO_FILL_IN: Final[dict[str, str]] = {
+    "formula": (
+        "`functions`: one entry per new column, each with the column's name in `field.name` and its formula in "
+        '`function`, for example {"field": {"name": "total"}, "function": "[price] * [quantity]"}'
+    ),
+    "multi_field_formula": (
+        "`multi_field_formula_input.formula`: the formula applied to each selected column, with `[_CurrentField_]` "
+        "standing for the column, for example `trim([_CurrentField_])`, and the columns in `selected_columns` with "
+        '`selection_mode` "list"'
+    ),
+    "select": "`select_input`: one entry per column to rename, retype or drop, each with its `old_name`",
+    "sort": '`sort_input`: the columns to sort by, each with `column` and `how` ("asc" or "desc")',
+    "window_functions": "`window_input.window_functions`: the columns to add, each with its `function`",
+    "dynamic_rename": '`dynamic_rename_input`: a `prefix`, a `suffix`, or `rename_mode` "formula" with a `formula`',
+    "data_cleansing": (
+        '`cleansing_input`: say what to clean and in which columns, for example {"selection_mode": "list", '
+        '"selected_columns": ["name"], "trim_whitespace": true, "replace_nulls_with_blank": false, '
+        '"replace_nulls_with_zero": false}'
+    ),
+    "manual_input": "`raw_data_format`: the `columns` and their `data`",
+    "gate": "`gate_input`: the condition that lets the data through",
+    "list_files": "`path`: the folder to list",
+    "catalog_reader": "`catalog_table_id`: the table to read",
+}
+_NOT_SETTINGS: Final[frozenset[str]] = frozenset(
+    {
+        "flow_id", "node_id", "pos_x", "pos_y", "cache_results", "is_setup", "description", "user_id",
+        "is_flow_output", "is_user_defined", "depending_on_id", "depending_on_ids", "node_reference", "group_id",
+        "execution_location", "output_field_config",
+    }
+)  # fmt: skip
+
+
+def nothing_configured(node_type: str, settings: BaseModel) -> str | None:
+    """What to fill in for a new step whose settings are all still the defaults, so that it would do nothing or do
+    something nobody asked for; ``None`` for a step with a setting of its own, one that is complete without
+    (``_COMPLETE_WITHOUT_SETTINGS``) and a custom node, whose form has its own check."""
+    from flowfile_core.schemas import input_schema
+
+    if node_type in _COMPLETE_WITHOUT_SETTINGS or isinstance(settings, input_schema.UserDefinedNode):
+        return None
+    try:
+        untouched = type(settings).model_validate({"flow_id": settings.flow_id, "node_id": settings.node_id})
+    except ValidationError:
+        return None
+    exclude = set(_NOT_SETTINGS)
+    if settings.model_dump(mode="json", exclude=exclude) != untouched.model_dump(mode="json", exclude=exclude):
+        return None
+    what = _WHAT_TO_FILL_IN.get(node_type) or "its settings"
+    return f"This {node_type} step has nothing configured, so it would not do what was asked. Fill in {what}."

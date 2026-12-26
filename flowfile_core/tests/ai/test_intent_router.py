@@ -11,10 +11,8 @@ remaining surface:
   turns are prepended between the system prompt and the user message
   (oldest first) so context-dependent messages like *"can you implement?"*
   classify against the prior assistant suggestion.
-* ``test_classify_intent_history_is_bounded`` — only the last
-  :data:`DEFAULT_HISTORY_TURNS` turns are passed; system messages are
-  dropped; per-turn payload is clipped to
-  :data:`DEFAULT_HISTORY_CHARS_PER_TURN`.
+* ``test_classify_intent_history_is_bounded`` — the whole
+  chat is passed, cut to a size; system messages are dropped.
 * ``test_classify_intent_promotes_build_with_history`` — a stubbed LLM
   call with realistic history returns ``kind="build"`` and the verdict
   layer flips to ``"agent"``.
@@ -41,15 +39,17 @@ from __future__ import annotations
 import asyncio
 import importlib
 import json
+import re
 import sys
+import time
 from typing import Any
 
 import pytest
 
 from flowfile_core.ai import intent_router
 from flowfile_core.ai.intent_router import (
-    DEFAULT_HISTORY_CHARS_PER_TURN,
-    DEFAULT_HISTORY_TURNS,
+    HISTORY_CHARS,
+    HISTORY_TURN_CHARS,
     PROMOTION_CONFIDENCE_THRESHOLD,
     IntentClassification,
     classify_intent,
@@ -169,38 +169,28 @@ async def test_classify_intent_history_is_forwarded_to_llm() -> None:
 
 @pytest.mark.asyncio
 async def test_classify_intent_history_is_bounded() -> None:
-    """Only the last ``DEFAULT_HISTORY_TURNS`` user/assistant turns are
-    forwarded; system messages are dropped; per-turn payload is clipped at
-    ``DEFAULT_HISTORY_CHARS_PER_TURN``."""
-    long_content = "x" * (DEFAULT_HISTORY_CHARS_PER_TURN + 500)
+    """The whole chat goes, however many turns it has, cut to a size: system messages are dropped, a long turn is
+    clipped at ``HISTORY_TURN_CHARS`` and all of them stay within ``HISTORY_CHARS``."""
     history = [
         Message(role="system", content="stale system message"),
-        # 6 user/assistant turns — only the last DEFAULT_HISTORY_TURNS (4) survive.
-        Message(role="user", content="msg-1"),
-        Message(role="assistant", content="resp-1"),
-        Message(role="user", content="msg-2"),
-        Message(role="assistant", content="resp-2"),
-        Message(role="user", content="msg-3"),
-        Message(role="assistant", content=long_content),  # gets clipped
+        *[Message(role=role, content=f"{role}-{i}") for i in range(8) for role in ("user", "assistant")],
+        Message(role="user", content="msg-last"),
+        Message(role="assistant", content="x" * (HISTORY_TURN_CHARS + 500)),
     ]
     provider = _FakeProvider(content=_payload("chat", 0.7, "..."))
 
-    await classify_intent(
-        "follow-up",
-        history=history,
-        provider=provider,
-    )
+    await classify_intent("follow-up", history=history, provider=provider)
 
     sent = provider.last_call_kwargs["messages"]
-    assert len(sent) == 1 + DEFAULT_HISTORY_TURNS + 1
-    # First message after system is "msg-2" (oldest of the trailing 4); the
-    # earlier "msg-1" / "resp-1" + the stale system entry were dropped.
-    assert sent[1].content == "msg-2"
-    assert sent[2].content == "resp-2"
-    assert sent[3].content == "msg-3"
-    assert len(sent[4].content) <= DEFAULT_HISTORY_CHARS_PER_TURN
-    assert sent[4].content.endswith("...")
+    assert [m.content for m in sent[1:-2]] == [m.content for m in history[1:-1]]
+    assert len(sent[-2].content) == HISTORY_TURN_CHARS and sent[-2].content.endswith("...")
     assert sent[-1].content == "follow-up"
+
+    await classify_intent("follow-up", history=[*history[-1:] * 9, *history[1:-1]], provider=provider)
+
+    sent = provider.last_call_kwargs["messages"][1:-1]
+    assert sum(len(m.content) for m in sent) <= HISTORY_CHARS
+    assert [m.content for m in sent[-17:]] == [m.content for m in history[1:-1]]
 
 
 @pytest.mark.asyncio
@@ -657,3 +647,145 @@ def test_conversation_rule_covers_follow_ups_pointing_at_a_named_table() -> None
     assert "named or described particular tables" in prompt
     assert 'user: "How many rows does this table have?"' in prompt
     assert 'user: "Can you add it to a flow?"' in prompt
+
+
+@pytest.mark.asyncio
+async def test_the_router_reads_more_of_a_long_chat_on_a_cloud_model_and_is_told_what_is_left_out() -> None:
+    ideas = "Ideas:\n1. Total per city\n2. Top cities\n3. Late orders"
+    history = [Message(role="assistant", content=ideas), *[Message(role="user", content="w" * 390)] * 25]
+    sent = {}
+    for name in ("fake", "local"):
+        provider = _FakeProvider(content=_payload("build", 0.9, "..."))
+        provider.name = name
+        await classify_intent("build the third idea", history=history, provider=provider)
+        sent[name] = provider.last_call_kwargs["messages"]
+
+    assert sent["fake"][1].content == ideas and "left out.)" not in sent["fake"][0].content[-60:]
+    assert sum(len(m.content) for m in sent["local"][1:-1]) <= intent_router.LOCAL_HISTORY_CHARS
+    assert sent["local"][0].content.endswith("earlier messages are left out.)")
+
+
+def test_an_undo_is_acted_on_only_when_sure_and_with_a_flow_open() -> None:
+    def said(confidence: float, has_flow: bool | None) -> bool:
+        read = IntentClassification(kind="undo", confidence=confidence, reason="-")
+        assert verdict_for(read, has_flow=has_flow) == "chat"
+        return intent_router.is_undo_request(read, has_flow=has_flow)
+
+    assert said(0.9, True)
+    assert not said(0.4, True) and not said(0.9, False) and not said(0.9, None)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("message", "names"),
+    [
+        ("read /data/my files/products.csv and count the products", True),
+        ("lees C:\\files\\sales.xlsx in", True),
+        ("read '~/orders.parquet' and count", True),
+        ("read products.csv", False),
+        ("compare 2023 / 2024 totals in orders.csv", False),
+        ("what is revenue / orders in orders.csv?", False),
+        ("what is 3/4 of the orders?", False),
+    ],
+)
+async def test_a_message_that_names_a_file_by_its_path_is_pointed_at_its_rule(message: str, names: bool) -> None:
+    provider = _FakeProvider(content=_payload("build", 0.9, "..."))
+
+    await classify_intent(message, provider=provider, has_flow=True, sources_in_context=2, files_in_context=2)
+
+    last = provider.last_call_kwargs["messages"][0].content.rsplit("\n\n", 1)[1]
+    assert ("The message names a file by its path" in last) is names
+
+
+# the patterns as they were when each could take the square of the text's length
+_OLD_NAMES_PATH = re.compile(
+    r"(?:^|[\s\"'`(])(?:/(?=[^\s\"'`])|~[/\\]|[A-Za-z]:[/\\]|\\\\)[^\n]*?"
+    r"\.(?:csv|tsv|txt|xlsx?|parquet|json|ndjson|ipc|arrow|avro)\b",
+    re.IGNORECASE,
+)
+_OLD_DRAG = re.compile(r"\bdrag\s+\*?\*?\w[\w ]*\*?\*?\s+from\b", re.IGNORECASE)
+_DRAG = next(p for p in intent_router._BUILD_SHAPE_PATTERNS if p.pattern.startswith(r"\bdrag"))
+
+
+@pytest.mark.parametrize(
+    ("message", "names"),
+    [
+        ("/data/orders.csv", True),
+        ("read /data/my files/products.csv and count the products", True),
+        ("read (/data/orders.csv)", True),
+        ('read "/data/my files/orders.JSON"', True),
+        ("read `/data/orders.ndjson`", True),
+        ("lees C:\\files\\sales.xlsx in", True),
+        ("open d:/files/my sales.xls", True),
+        ("open \\\\server\\share\\sales.parquet", True),
+        ("read '~/orders.parquet' and count", True),
+        ("read ~\\orders.tsv", True),
+        ("read this:\n/data/orders.avro\nand count", True),
+        ("read this:\r\n\t/data/orders.arrow\r\nand count", True),
+        ("look in /data and read orders.csv", True),
+        ("not / this, but /data/orders.csv", True),
+        ("orders.csv is in /data, next to items.csv", True),
+        ("read products.csv", False),
+        ("read ./data/orders.csv", False),
+        ("read ../orders.csv", False),
+        ("read data/orders.csv", False),
+        ("read data\\orders.csv", False),
+        ("read https://example.com/orders.csv", False),
+        ("orders.csv is in /data", False),
+        ("look in /data\nand read orders.csv", False),
+        ("read /data/orders.csvx", False),
+        ("read /data/orders.docx", False),
+        ("read /data/orders", False),
+        ("/\norders.csv", False),
+        ("compare 2023 / 2024 totals in orders.csv", False),
+        ("what is revenue / orders in orders.csv?", False),
+        ("what is 3/4 of the orders?", False),
+        ("", False),
+    ],
+)
+def test_a_path_is_recognised_as_the_old_pattern_did(message: str, names: bool) -> None:
+    assert intent_router._names_path(message) is names
+    assert (_OLD_NAMES_PATH.search(message) is not None) is names
+
+
+@pytest.mark.parametrize(
+    ("reply", "offers"),
+    [
+        ("Drag a Sort node from the sidebar.", True),
+        ("drag **Group by** from the list", True),
+        ("drag *Sort* from the list", True),
+        ("drag **Group by **  from the list", True),
+        ("drag x from the list", True),
+        ("drag a Sort node\nfrom the sidebar", True),
+        ("drag a Sort node, then drag a Filter from the sidebar", True),
+        ("drag a new group by node and a sort node and a filter node and an output node onto the canvas "
+         "from the panel on the left", True),
+        ("drag from the sidebar", False),
+        ("drag a node, from the sidebar", False),
+        ("drag ***Sort*** from the list", False),
+        ("drag a node fromage", False),
+        ("dragging a node from the list", False),
+    ],
+)
+def test_a_reply_that_says_to_drag_a_node_is_recognised_as_the_old_pattern_did(reply: str, offers: bool) -> None:
+    assert (_DRAG.search(reply) is not None) is offers
+    assert (_OLD_DRAG.search(reply) is not None) is offers
+
+
+@pytest.mark.parametrize("part", ["\t\\\\", " /a", '"/a', " c:/", " ~/", " /a.csvx", "/ ", ".csv"])
+def test_a_long_hostile_message_is_read_for_a_path_quickly(part: str) -> None:
+    message = "\t/ " + part * 100_000
+    started = time.perf_counter()
+    intent_router._names_path(message)
+    assert time.perf_counter() - started < 2
+
+
+@pytest.mark.parametrize(
+    "reply",
+    ["drag " * 20_000, "drag a" + " " * 100_000, "drag a " * 10_000 + " " * 50_000],
+    ids=["words", "spaces", "words-then-spaces"],
+)
+def test_a_long_hostile_reply_is_read_for_an_offer_quickly(reply: str) -> None:
+    started = time.perf_counter()
+    assert not any(p.search(reply) for p in intent_router._BUILD_SHAPE_PATTERNS)
+    assert time.perf_counter() - started < 5
