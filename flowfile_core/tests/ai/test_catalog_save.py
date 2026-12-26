@@ -262,3 +262,157 @@ def test_a_name_the_person_gave_that_is_taken_is_told_and_never_changed(client, 
     events = _start(client, monkeypatch, provider, prompt="save this as ai_taken", send_values=True)
     [complete] = [payload for name, payload in events if name == "complete"]
     assert complete["diff_id"] is None and "Which name" in complete["rationale"]
+
+
+@pytest.fixture
+def other_schema(default) -> Any:
+    """A second schema the person may write to."""
+    with get_db_context() as db:
+        parent = db.query(CatalogNamespace).filter_by(name="General", parent_id=None).one()
+        row = CatalogNamespace(name="ai_other", parent_id=parent.id, level=1, owner_id=1)
+        db.add(row)
+        db.commit()
+        row_id = row.id
+    yield SimpleNamespace(id=row_id, name="General.ai_other")
+    with get_db_context() as db:
+        db.query(CatalogNamespace).filter_by(id=row_id).delete()
+        db.commit()
+
+
+@pytest.mark.parametrize(
+    ("given", "named"),
+    [
+        ({"catalog_write_settings": {"table_name": "ai_renamed"}}, "General.ai_other"),
+        ({"catalog_write_settings": {"table_name": "ai_renamed", "namespace_full_name": None}}, "General.ai_other"),
+        ({"catalog_write_settings": {"table_name": "ai_renamed", "namespace_full_name": ""}}, "General.ai_other"),
+        ({"table_name": "ai_renamed"}, "General.ai_other"),
+        ({"table_name": "General.default.ai_renamed"}, "General.default"),
+        ({"catalog_write_settings": {"namespace_full_name": "General.default"}}, "General.default"),
+        ({"catalog_write_settings": {"namespace_id": "default"}}, "General.default"),
+    ],
+)
+def test_a_proposed_table_keeps_what_a_later_change_does_not_name(opened, default, other_schema, given, named):
+    flow = opened(_plain_canvas())
+    written = {"table_name": "ai_first", "namespace_full_name": other_schema.name}
+    staged = _stage(flow, catalog_write_settings=written).staged_node_payload
+    if (given.get("catalog_write_settings") or {}).get("namespace_id"):
+        given = {"catalog_write_settings": {"namespace_id": default.id}}
+
+    result = execute_tool_call(
+        tool_name="flowfile.graph.update_node_settings",
+        tool_args={"flow_id": _FLOW_ID, "node_id": 9, "settings": given},
+        session_id="s",
+        user_id=_USER.id,
+        flow_id=_FLOW_ID,
+        flow=flow,
+        mode="stage",
+        insertion_context=InsertionContext(),
+        staged_steps={9: staged},
+    )
+
+    assert result.status == "staged", result.refusal_detail
+    made = result.staged_node_payload["settings"]["catalog_write_settings"]
+    renamed = "ai_renamed" in str(given)
+    assert (made["table_name"], made["namespace_full_name"]) == ("ai_renamed" if renamed else "ai_first", named)
+
+
+def _below_the_save(flow: Any, tool: str, args: dict[str, Any], upstream: tuple[int, ...] = ()) -> Any:
+    save = _stage(flow, catalog_write_settings={"table_name": "ai_saved"}).staged_node_payload
+    return execute_tool_call(
+        tool_name=f"flowfile.graph.{tool}",
+        tool_args={"flow_id": _FLOW_ID, **args},
+        session_id="s",
+        user_id=_USER.id,
+        flow_id=_FLOW_ID,
+        flow=flow,
+        mode="stage",
+        insertion_context=InsertionContext(upstream_node_ids=list(upstream)),
+        staged_steps={9: save},
+    )
+
+
+def test_nothing_is_staged_below_a_proposed_save(opened, default):
+    flow = opened(_plain_canvas())
+    last = flow.get_node(3)
+    moved = {**last.setting_input.model_dump(mode="json"), "depending_on_id": 9}
+    results = [
+        _below_the_save(flow, "add_sample", {"node_id": 10, "sample_size": 5}, (9,)),
+        _below_the_save(flow, "connect", {"from_node_id": 9, "to_node_id": 3}),
+        _below_the_save(flow, "update_node_settings", {"node_id": 3, "settings": moved}),
+    ]
+    for result in results:
+        assert result.status == "rejected" and "9 (catalog_writer) are sinks" in result.refusal_detail
+
+
+def test_a_step_with_no_input_named_reads_from_the_step_above_a_proposed_save(opened, default):
+    from flowfile_core.ai import sessions
+    from flowfile_core.ai.agents.planner.insertion import _resolve_insertion_context
+    from flowfile_core.ai.providers.base import ToolCall
+
+    flow = opened(_plain_canvas())
+    save = _stage(flow, catalog_write_settings={"table_name": "ai_saved"}).staged_node_payload
+    sample = {"node_type": "sample", "settings": {"node_id": 8}, "insertion_context": {"upstream_node_ids": [3]}}
+    session = sessions.AgentSession(
+        flow_id=_FLOW_ID, user_id=1, user_prompt="x", provider_name="p", snapshot=sessions.capture_graph_snapshot(flow)
+    )
+    session.staged_results = [
+        diff.StagedToolEntry(tool_name="flowfile.graph.add_sample", staged_node_payload=sample),
+        diff.StagedToolEntry(tool_name=_ADD, staged_node_payload=save),
+    ]
+    context, _ = _resolve_insertion_context(session, ToolCall(id="c", name="flowfile.graph.add_sort", arguments={}), flow)
+    assert context.upstream_node_ids == [8]
+
+
+@pytest.mark.parametrize(
+    "after",
+    [
+        's = a.write_catalog_table("x")\nb = s.head(1)',
+        's = a.write_catalog_table("x")\nb = ff.concat([a, s])',
+        'b = a.write_catalog_table("x").head(1)',
+        'a = a.write_catalog_table("x")\nb = a.head(1)',
+        's = a.write_catalog_table("x")\nt = s.write_catalog_table("y")',
+    ],
+)
+def test_a_line_of_the_quick_path_that_reads_from_a_save_is_refused(after):
+    with pytest.raises(CodeBuildRefusal, match="nothing can read from it") as refused:
+        one_call.check_catalog_writes(f'a = ff.read_csv("x")\n{after}', ["General.default"])
+    assert refused.value.line == after.count("\n") + 2
+
+
+@pytest.mark.parametrize(
+    "after",
+    [
+        's = a.write_catalog_table("x")\nb = a.head(1)',
+        's = a.head(1).write_catalog_table("x")\ns',
+        's = a.write_catalog_table("x")\ns = a.head(1)\nb = s.head(1)',
+        'a.write_catalog_table("x")',
+    ],
+)
+def test_a_line_that_reads_from_the_step_above_a_save_is_taken(after):
+    assert "write_mode" in one_call.check_catalog_writes(f'a = ff.read_csv("x")\n{after}', ["General.default"])
+
+
+def test_the_quick_path_tells_the_model_where_to_read_from(client, opened, default, monkeypatch):
+    opened(_plain_canvas())
+    save = '.write_catalog_table("ai_saved")'
+    provider = _Scripted(_STRONG, lambda m: _saving(save if len(m) > 2 else f"{save}\ntop = saved.head(1)")(m[:2]))
+    staged = _staged(_start(client, monkeypatch, provider, prompt="save this as ai_saved", send_values=True))
+    assert "nothing can read from it" in provider.calls[1][0][-1].content
+    assert [step["node_type"] for step in staged["additions"]] == ["catalog_writer"]
+
+
+@pytest.mark.parametrize("mode", [{}, {"write_mode": "overwrite"}, {"write_mode": "error"}])
+def test_a_save_is_never_applied_at_once_whatever_mode_the_call_wrote(opened, default, mode):
+    flow = opened(_plain_canvas())
+    result = execute_tool_call(
+        tool_name=_ADD,
+        tool_args={"flow_id": _FLOW_ID, "node_id": 9, "catalog_write_settings": {"table_name": "ai_saved", **mode}},
+        session_id="s",
+        user_id=_USER.id,
+        flow_id=_FLOW_ID,
+        flow=flow,
+        mode="apply",
+        insertion_context=InsertionContext(upstream_node_ids=[3]),
+    )
+    assert result.status == "rejected" and "Stage it instead" in result.refusal_detail
+    assert flow.get_node(9) is None

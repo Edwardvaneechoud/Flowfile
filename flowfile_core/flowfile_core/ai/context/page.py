@@ -5,7 +5,8 @@ The browser sends the page's route name and up to :data:`MAX_REFS` references, e
 ``AccessResolver`` (a model through the same resolver's ``global_artifact`` ids, the check the artifact service
 makes), and writes a few lines per item: names, types, descriptions and what runs when. A reference the caller may
 not read, or that is gone, is left out and counted. A table or a schema of a remote catalog (a negative id) is read
-as that catalog answers the person, from its row and from the tree kept for them; no other kind is read there.
+as that catalog answers the person, from its row and from the tree kept for them; no other kind is read there. A
+table sent with a name its id no longer has there is left out as one that is gone.
 
 What is kept from AI (:func:`~flowfile_core.ai.data_rule.withheld_for`) stays out: a table kept back whole is named
 as kept back and nothing more, a kept-back column is left out, a description naming a kept-back column of a table
@@ -61,10 +62,13 @@ RefKind = Literal["table", "namespace", "flow", "schedule", "artifact", "dashboa
 
 
 class PageRef(BaseModel):
-    """One thing on the page: its kind and its catalog id."""
+    """One thing on the page: its kind and its catalog id. ``name`` is the full name the browser kept with a table it
+    sends again: a remote catalog's id is its own count, so under another sign-in it may name another table. It is sent
+    to be checked, so no record holds it."""
 
     kind: RefKind
     id: int
+    name: str | None = Field(default=None, exclude=True)
 
 
 class PageContext(BaseModel):
@@ -577,6 +581,9 @@ def _read(r: _Reader, ref: PageRef) -> _Item | None:
     if ref.id == 0 or (ref.id < 0 and ref.kind not in _REMOTE_KINDS):
         return None
     try:
+        kept = ref.kind == "table" and ref.id < 0 and ref.name is not None
+        if kept and r.row(ref.id).qualified_name != ref.name:
+            return None
         return _DESCRIBERS[ref.kind](r, ref.id)
     except CatalogError:
         return None

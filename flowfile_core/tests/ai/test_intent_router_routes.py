@@ -564,9 +564,10 @@ def test_an_earlier_reply_goes_only_with_values_and_the_record_says_which(
 ) -> None:
     sent: list[list[str]] = []
 
-    async def _asked(message: str, *, usage: Any, history: Any = None, **_kwargs: Any) -> IntentClassification:
+    async def _asked(message: str, *, usage: Any, history: Any = None, **kwargs: Any) -> IntentClassification:
         usage["calls"] += 1
         sent.append([m.role for m in history or []])
+        kwargs["sent"].extend(history or [])
         return IntentClassification(kind="chat", confidence=0.9, reason="a question")
 
     monkeypatch.setattr(routes_module, "classify_intent", _asked)
@@ -668,9 +669,10 @@ def test_an_earlier_reply_goes_to_the_on_device_model_with_the_switch_off_and_th
 ) -> None:
     sent: list[list[str]] = []
 
-    async def _asked(message: str, *, usage: Any, history: Any = None, **_kwargs: Any) -> IntentClassification:
+    async def _asked(message: str, *, usage: Any, history: Any = None, **kwargs: Any) -> IntentClassification:
         usage["calls"] += 1
         sent.append([m.role for m in history or []])
+        kwargs["sent"].extend(history or [])
         return IntentClassification(kind="chat", confidence=0.9, reason="a question")
 
     monkeypatch.setattr(routes_module, "classify_intent", _asked)
@@ -747,7 +749,7 @@ def test_the_router_is_told_the_page_as_kinds_and_counts_never_a_name_or_an_id(
         response = authed_client.post("/ai/route", json=body)
         assert response.status_code == 200, response.text
 
-    told = [messages[0].content for messages in model.calls]
+    told = [messages[-2].content for messages in model.calls]
 
     assert told[0].endswith(
         "Context: no flow is open; tables in the chat's context: 0.\n"
@@ -770,7 +772,7 @@ def test_file_schema_questions_get_the_file_rule_only_with_files(
         )
         assert response.status_code == 200
         assert response.json()["verdict"] == ("ask" if count else "chat")
-        assert ("Only 'data' can read their schemas" in model.calls[-1][0].content) == bool(count)
+        assert ("Only 'data' can read their schemas" in model.calls[-1][-2].content) == bool(count)
 
 
 def test_profile_is_answered_only_with_ask(
@@ -804,13 +806,15 @@ def test_the_designer_page_line_says_how_many_nodes_are_selected_and_no_name(
         response = authed_client.post("/ai/route", json=body)
         assert response.status_code == 200, response.text
 
-    told = [messages[0].content for messages in model.calls]
+    told = [messages[-2].content for messages in model.calls]
 
-    assert told[0].endswith(
+    lines = (
         "Context: a flow is open; tables in the chat's context: 0.\n"
         "Page: the Designer, 2 nodes selected; in view: no catalog item."
     )
-    assert told[1].endswith("Page: the catalog; in view: no catalog item.")
+    # the rules about a selection follow the line that says there is one
+    assert told[0].startswith(f"[App note]\n{lines}\nSELECTED NODES. In the Designer the page line may also say")
+    assert told[1].endswith("Page: the catalog; in view: no catalog item.") and "SELECTED" not in told[1]
 
 
 def test_a_catalog_or_dashboard_reading_is_answered_and_recorded_as_a_chat_with_its_flag(
@@ -897,6 +901,21 @@ def test_the_apps_question_about_a_custom_node_reaches_the_router_when_values_ma
     assert "A reply that may quote a value." not in told
 
 
+def test_a_reply_that_may_not_go_still_counts_as_a_chat_before_the_message(
+    authed_client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    model = ScriptedProvider([_said("chat")] * 2)
+    monkeypatch.setattr(routes_module, "resolve", lambda *_a, **_k: model)
+    reply = {"role": "assistant", "content": "Use to_integer on the 5,817 rows instead."}
+    for history in ([reply], []):
+        body = {"message": "fix that step", "has_flow": True, "send_values": False, "history": history}
+        assert authed_client.post("/ai/route", json=body).status_code == 200
+
+    withheld, first = model.calls
+    assert not any("5,817" in m.content for m in withheld)
+    assert ("CONVERSATION RULE" in withheld[0].content, "CONVERSATION RULE" in first[0].content) == (True, False)
+
+
 def test_on_a_server_with_no_flow_a_custom_node_request_and_a_yes_to_the_offer_are_still_read_as_node(
     authed_client: TestClient,
     monkeypatch: pytest.MonkeyPatch,
@@ -941,7 +960,9 @@ def test_the_router_is_told_whether_steps_can_be_added_to_the_open_flow(
         response = authed_client.post("/ai/route", json=body)
         assert response.status_code == 200, response.text
 
-    told = [messages[0].content.rsplit("\n", 1)[-1] for messages in model.calls]
+    told = [messages[-2].content.split("\n")[1] for messages in model.calls]
+    # only the line that says steps cannot be added is followed by the rule about it
+    assert ["STEPS RULE." in messages[-2].content for messages in model.calls] == [False, True, False, False]
 
     assert told == [
         "Context: a flow is open; tables in the chat's context: 0; steps can be added to the flow.",
@@ -979,6 +1000,29 @@ def test_the_router_reads_which_flow_a_reply_was_about_and_what_was_taken_back_w
     response = authed_client.post("/ai/route", json={"message": "and now?", "history": history, "has_flow": True})
 
     assert response.status_code == 200, response.text
-    first, second = [m.content for m in model.calls[0][1:-1]]
+    first, second = [m.content for m in model.calls[0][1:-2]]
     assert 'another flow, "Old sales"' in first and "took it back; it is not in the flow" in second
     assert record.read(1, response.json()["record_id"])["sent"]["level"] == "nothing"
+
+
+@pytest.mark.parametrize("name", ["local", "openai"])
+def test_the_record_holds_the_message_as_the_model_was_given_it(
+    authed_client: TestClient, monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    """The on-device window is too small for a pasted list, so the message goes without its middle there."""
+    from flowfile_core.ai.local_model import manager
+
+    monkeypatch.setattr(manager, "get_ctx_size", lambda: 13_000)
+    provider = ScriptedProvider([_said("build")])
+    provider.name = name
+    monkeypatch.setattr(routes_module, "resolve", lambda *_a, **_kw: provider)
+    message = "Clean this list: " + "row, " * 1_900 + "and add it as a step."
+
+    response = authed_client.post("/ai/route", json={"message": message, "has_flow": True})
+    assert response.status_code == 200, response.text
+
+    kept = record.read(1, response.json()["record_id"])
+    went = provider.calls[0][-1].content
+    assert kept["request"]["message"] == went
+    assert ("(The middle of this message is left out.)" in went) is (name == "local")
+    assert (went == message) is (name == "openai")

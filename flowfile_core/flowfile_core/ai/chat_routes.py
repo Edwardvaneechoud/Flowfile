@@ -80,7 +80,7 @@ from flowfile_core.ai.context.builder import CONTEXT_SAMPLE_ROWS, _load_prompt
 from flowfile_core.ai.context.catalog import CatalogBlock, Near
 from flowfile_core.ai.context.catalog import describe as describe_catalog
 from flowfile_core.ai.context.page import PageBlock, PageContext, describe, describe_tables, mark_named_sources
-from flowfile_core.ai.data_rule import kept_columns, may_send_values
+from flowfile_core.ai.data_rule import kept_columns, kept_in_open_flows, may_send_values, turns_that_may_go
 from flowfile_core.ai.memory import change_id, joined, left_out_line, newest_that_fit
 from flowfile_core.ai.providers import LOCAL_PROVIDER_ID, Message
 from flowfile_core.ai.record import Sent
@@ -186,6 +186,14 @@ def _to_provider_messages(payload: list[ChatMessageInput]) -> list[Message]:
     return system + [Message(role=turn.role, content=turn.content) for turn in joined(payload)]
 
 
+def _without_kept(payload: list[ChatMessageInput], kept: frozenset[str]) -> tuple[list[ChatMessageInput], int]:
+    """The chat less the earlier replies that name a column kept from AI (:func:`turns_that_may_go`), and how many that
+    leaves out. A reply written with data values is the browser's to leave out where they may not go: a message here
+    carries no mark that says so."""
+    may_go = turns_that_may_go(payload, True, kept)
+    return may_go, len(payload) - len(may_go)
+
+
 def _chat_that_fits(
     payload: list[ChatMessageInput], beside: int, max_tokens: int | None
 ) -> tuple[list[ChatMessageInput], int]:
@@ -206,16 +214,16 @@ def _chat_mode_footer_override(
     chat_mode: Literal["chat", "auto_agent"] | None,
     provider_name: str | None = None,
 ) -> str | None:
-    """The trailing system message for a chat-only cloud conversation.
+    """The trailing system message for a chat-only cloud conversation: how a reply ends in Ask.
 
-    ``None`` for the on-device provider: its prompt (``local_assist.md``)
-    has no footer to replace, a small model repeats whatever exact block
-    is the last thing it reads, and there is no agent mode to switch to.
+    ``None`` for the on-device provider: a small model repeats whatever
+    exact block is the last thing it reads, and there is no agent mode to
+    switch to.
     """
     if chat_mode != "chat" or provider_name == LOCAL_PROVIDER_ID:
         return None
     return (
-        "MODE OVERRIDE — the user selected Ask (CHAT-ONLY mode). Ignore all earlier footer instructions. "
+        "MODE OVERRIDE — the user selected Ask (CHAT-ONLY mode). "
         "Answer questions directly, without a footer. For a requested edit, briefly explain the steps "
         "and say they can select Auto and describe the change to review it. Never claim to have edited "
         "the flow, offer to do it here, or mention agent mode or a toggle."
@@ -377,7 +385,9 @@ def _build_chat_messages(
     ``prompts/chat_attached.md`` is joined instead, so the flow stays what "this" means. A flow chat
     in Auto-agent mode on a model other than the on-device one, where
     the agent can run, also gets ``prompts/chat_in_flow.md``: a question that needs the data's values
-    is answered with the step that would work it out instead of only "I can't tell". A chat without a
+    is answered with the step that would work it out instead of only "I can't tell". A flow chat whose
+    request names no chat mode ends its system message with the agent-mode footer
+    (:func:`_agent_footer`), which no other reply is told to write. A chat without a
     flow gets no Chat-mode footer override: with no flow there is no agent mode to point at. Its
     system message ends with how such a reply ends (:func:`_no_flow_ending`): where an ask can be made
     here and the model is not the on-device one, ``prompts/chat_no_flow_build.md`` (a reply that
@@ -408,7 +418,6 @@ def _build_chat_messages(
     product = _load_prompt("chat_product")
     catalog_rule = _load_prompt("chat_catalog") if catalog is not None else ""
     follow_rule = _load_prompt("chat_follow_tables") if follow.described else ""
-    chat, left_out = body.messages, 0
     blocks = sum(len(text or "") for text in (page.text, follow.text, catalog.text if catalog is not None else ""))
 
     if body.flow_id is not None:
@@ -439,6 +448,7 @@ def _build_chat_messages(
             samples_mode,
         )
         kept = kept_columns(db, flow, current_user.id)
+        chat, left_out = _without_kept(body.messages, kept)
         ctx = render_prompt_context(
             flow,
             body.selected_node_ids or [],
@@ -459,11 +469,12 @@ def _build_chat_messages(
         )
         # where the agent can run, a question needing the data's values names the step that works it out
         flow_rule = _load_prompt("chat_in_flow") if body.chat_mode == "auto_agent" and not is_local else ""
-        parts = (ctx.system, page_rule, flow_rule, product, catalog_rule, follow_rule)
+        parts = (ctx.system, page_rule, flow_rule, product, catalog_rule, follow_rule, _agent_footer(body, is_local))
         system_prompt = "\n\n".join(part for part in parts if part)
         if is_local:
             beside = len(system_prompt) + len(ctx.user) + blocks
-            chat, left_out = _chat_that_fits(body.messages, beside, body.max_tokens)
+            chat, too_long = _chat_that_fits(chat, beside, body.max_tokens)
+            left_out += too_long
         messages = [
             Message(role="system", content=system_prompt),
             Message(role="user", content=ctx.user),
@@ -474,6 +485,8 @@ def _build_chat_messages(
             ctx, name=name, kind="flow", values=values, kept=kept, nodes=_named_nodes(body, ctx), flow=flow
         )
     else:
+        earlier = any(m.role != "user" for m in body.messages)
+        chat, left_out = _without_kept(body.messages, kept_in_open_flows(current_user.id) if earlier else frozenset())
         # no flow and no table: say so, never "run the upstream node first"
         parts = (
             assemble_system_prompt(prompt_surface, local=is_local),
@@ -485,7 +498,8 @@ def _build_chat_messages(
         )
         system_prompt = "\n\n".join(part for part in parts if part)
         if is_local:
-            chat, left_out = _chat_that_fits(body.messages, len(system_prompt) + blocks, body.max_tokens)
+            chat, too_long = _chat_that_fits(chat, len(system_prompt) + blocks, body.max_tokens)
+            left_out += too_long
         messages = [
             Message(role="system", content=system_prompt),
             *_turns_with_page(chat, page, catalog, follow, left_out),
@@ -500,6 +514,16 @@ def _build_chat_messages(
     if footer_override is not None:
         messages.append(Message(role="system", content=footer_override))
     return messages, sent, catalog
+
+
+def _agent_footer(body: ChatStreamRequest, is_local: bool) -> str:
+    """``prompts/chat_agent_footer.md``, the footer that says how to switch to agent mode, for the one chat it holds
+    for: about an open flow, on a model other than the on-device one, from a caller that names no chat mode, so
+    nothing says another ending is in place. The browser always names one: Auto ends a reply with
+    ``chat_in_flow.md``'s button and Ask with :func:`_chat_mode_footer_override`."""
+    if body.flow_id is None or body.chat_mode is not None or is_local:
+        return ""
+    return _load_prompt("chat_agent_footer")
 
 
 def _no_flow_ending(page_rule: str, is_local: bool, *, ask_only: bool) -> str:

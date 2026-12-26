@@ -1544,6 +1544,107 @@ def test_w70_planner_prompt_warns_against_redundant_connect() -> None:
     assert "## Connection discipline" in prompt_staged_single_op
 
 
+def _planner_headings() -> tuple[str, list[str]]:
+    from flowfile_core.ai.context import builder
+
+    planner = builder._load_prompt("planner")
+    return planner, [line for line in planner.splitlines() if line.startswith("#")]
+
+
+def test_a_call_with_every_tool_gets_every_planner_section_and_the_table_bullets_go_beside_the_list() -> None:
+    from flowfile_core.ai.context import builder
+    from flowfile_core.ai.tools.registry import build_tool_catalog
+    from flowfile_core.ai.tools.step_menu import with_menu
+
+    planner, headings = _planner_headings()
+    general = next(line for line in planner.splitlines() if line.startswith(builder._TABLES_GENERAL_RULE))
+    assert {*builder._SECTION_TOOLS, builder._TABLES_SECTION, builder._CATALOG_SECTION} <= set(headings)
+
+    every = builder._sections_for(planner, with_menu(build_tool_catalog(surface="agent_complex")))
+
+    assert [line for line in headings if line not in every] == []
+    rules = builder.catalog_table_rules().splitlines()
+    assert len(rules) == 4 and "add_catalog_reader" in rules[0] and general not in rules
+    assert every == "".join(line for line in planner.splitlines(keepends=True) if line.rstrip("\n") not in rules)
+    # that rule speaks of "the section", so the words that say which section stay with it
+    assert "``## Catalog tables you can add`` section" in every
+    assert every.index("## Catalog tables you can add") < every.index(general) < every.index("\n\n## Cleaning data")
+    # with no selection of its own a prompt holds all of it: nothing says the bullets are sent elsewhere
+    assert all(rule in builder.assemble_system_prompt("agent_complex") for rule in rules)
+
+
+def test_a_run_that_named_its_steps_gets_the_new_source_section_only_with_a_source_tool_of_its_own() -> None:
+    from flowfile_core.ai.context import builder
+    from flowfile_core.ai.tools.registry import build_tool_catalog
+    from flowfile_core.ai.tools.step_menu import is_scoped, with_menu
+
+    full = build_tool_catalog(surface="agent_complex")
+    planner, headings = _planner_headings()
+
+    named = with_menu(full, frozenset(), {})
+    assert is_scoped(named)
+    assert [line for line in headings if line not in builder._sections_for(planner, named)] == [builder.SOURCE_SECTION]
+    with_source = builder._sections_for(planner, with_menu(full, frozenset({"read"}), {}))
+    assert [line for line in headings if line not in with_source] == []
+    assert builder.planner_section(builder.SOURCE_SECTION).startswith(builder.SOURCE_SECTION)
+    assert builder.planner_section("## No such section") == ""
+
+
+@pytest.mark.parametrize(
+    ("surface", "kept", "gone"),
+    [
+        (
+            "staged_modify",
+            ["## Modification discipline", "### Re-routing a node's input"],
+            ["## Node id discipline", "## Connection discipline", "## Upstream id discipline"],
+        ),
+        (
+            "staged_delete",
+            [],
+            ["## Node id discipline", "## Connection discipline", "## Modification discipline"],
+        ),
+        (
+            "staged_connect",
+            ["## Connection discipline", "### Do not auto-wire freshly added source nodes"],
+            ["## Node id discipline", "## Modification discipline", "## Upstream id discipline"],
+        ),
+        (
+            "staged_disconnect",
+            ["### Re-routing a node's input"],
+            ["## Connection discipline", "## Modification discipline", "## Upstream id discipline"],
+        ),
+    ],
+)
+def test_a_one_tool_stage_gets_the_planner_sections_about_its_tool_and_not_those_about_tools_it_lacks(
+    surface: str, kept: list[str], gone: list[str]
+) -> None:
+    from flowfile_core.ai.context import builder
+    from flowfile_core.ai.tools.registry import build_tool_catalog
+
+    offered = build_tool_catalog(surface=surface)
+    planner, headings = _planner_headings()
+    always = [line for line in headings if line not in builder._SECTION_TOOLS and line != builder._CATALOG_SECTION]
+
+    sent = builder.assemble_system_prompt("agent_staged", stage="single_stage_op", offered=offered)
+
+    for heading in (*kept, *always):
+        assert heading in sent, heading
+    for heading in (*gone, builder._CATALOG_SECTION):
+        assert heading not in sent, heading
+    assert "Never make up a table or an id." in sent and "add_catalog_reader" not in sent
+    # the stage with no selection of its own cannot know what it lacks, so it gets every section
+    unknown = builder.assemble_system_prompt("agent_staged", stage="single_stage_op")
+    assert all(heading in unknown for heading in headings)
+
+
+def test_a_planner_heading_the_section_rule_does_not_know_always_goes() -> None:
+    from flowfile_core.ai.context import builder
+
+    text = "# Top\nintro\n\n## Something new\nbody\n\n## Node id discipline\nabout adds\n"
+
+    assert builder._sections_for(text, []) == "# Top\nintro\n\n## Something new\nbody\n\n"
+
+
 # Post-completion followup re-entry #
 
 

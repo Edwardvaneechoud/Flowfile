@@ -43,7 +43,8 @@ from typing import Any, Literal
 
 from flowfile_core.ai.call import ModelUnavailable, ask_json
 from flowfile_core.ai.context.page import PAGE_WORDS
-from flowfile_core.ai.memory import Memory, Turn, left_out_line, remember
+from flowfile_core.ai.context.source_facts import file_ending, names_a_file
+from flowfile_core.ai.memory import OLD_REPLY_CHARS, Memory, Turn, left_out_line, remember, without_middle
 from flowfile_core.ai.providers.base import Message, Provider
 from flowfile_core.ai.providers.local import is_on_device
 
@@ -146,11 +147,38 @@ NODE_CONFIDENCE_THRESHOLD: float = 0.8
 HISTORY_CHARS: int = 12_000
 
 
-# the fixed instructions take most of the on-device model's window
+# at most: the fixed instructions take most of the on-device model's window, see _history_room
 LOCAL_HISTORY_CHARS: int = 4_000
 
 
+# as chat_routes counts the window; the note on a cut chat is written after the chat's size is known
+LOCAL_CHARS_PER_TOKEN: int = 3
+EARLIER_CHAT_LINE_CHARS: int = 250
+LOCAL_MESSAGE_CHARS: int = 1_000
+
+
 HISTORY_TURN_CHARS: int = 1_000
+
+
+APP_NOTE: str = "[App note]"
+
+
+_READS_A_PATH: str = (
+    " asks to read or load that file, with or without something to work out from it, it is 'build': the steps that "
+    "read that file have to be made. The tables and attached files the context line counts are other data, so such a "
+    "message is never a 'data' question about them. It wins over the DATA RULE and over the line about attached files, "
+    "also with no flow open. For example, 'load C:\\reports\\stock.xlsx and total the stock per warehouse' is 'build'."
+)
+
+
+FILE_PATH_RULE: str = f"FILE PATH RULE. The message names a file by its path. When it{_READS_A_PATH}"
+"""Sent in the note before a message that names a file by its path (:func:`_names_path`)."""
+
+
+MAYBE_FILE_PATH_RULE: str = (
+    f"FILE PATH RULE. When the message names a file by its path and{_READS_A_PATH}"
+)
+"""The same rule for a message that may name one (:func:`_may_name_path`): it does not say that it does."""
 
 
 _PATH_START: re.Pattern[str] = re.compile(
@@ -158,22 +186,43 @@ _PATH_START: re.Pattern[str] = re.compile(
 )
 
 
-_FILE_ENDING: re.Pattern[str] = re.compile(
-    r"\.(?:csv|tsv|txt|xlsx?|parquet|json|ndjson|ipc|arrow|avro)\b", re.IGNORECASE
-)
+_MAY_BE_PATH: re.Pattern[str] = re.compile(r"[/\\]\S|\S[/\\]|([\"'`])[^\"'`/\\\n]*[/\\][^\"'`\n]*\1")
 
 
 def _names_path(message: str) -> bool:
-    """Whether a line of ``message`` has the start of a path and, anywhere after it, the ending of a data file.
+    """Whether ``message`` surely names a data file by where it is. A no sends nothing only when
+    :func:`_may_name_path` says no too.
 
-    Only a line's first path start is looked at: an ending after a later one also comes after the first. The two are
-    searched for apart, so the time grows with the length of the message and not with its square.
+    Either a line has the start of a path from a root (``/``, ``~``, a drive, a share) and, anywhere after it, the
+    ending of a data file, so a folder or file name may hold spaces. Or one word of it holds a separator and, after
+    that, the ending of a data file: a path from the working folder (``data/orders.csv``, ``./orders.csv``) or an
+    address (``s3://bucket/orders.parquet``, ``https://host/orders.csv``). A bare file name is no path: it can be an
+    attached file. Neither is a ``/`` that stands alone or in a word with no ending, as in ``revenue / orders``.
+
+    Only a line's first path start is looked at: an ending after a later one also comes after the first. The parts are
+    searched for apart, so the time grows with the length of the message and not with its square. The endings are those
+    of the files Flowfile reads (:func:`~flowfile_core.ai.context.source_facts.file_ending`).
     """
+    ending = file_ending()
     for line in message.split("\n"):
         start = _PATH_START.search(line)
-        if start and _FILE_ENDING.search(line, start.end()):
+        if start and ending.search(line, start.end()):
             return True
+        for word in line.split():
+            at = min((i for i in (word.find("/"), word.find("\\")) if i >= 0), default=-1)
+            if at >= 0 and ending.search(word, at + 1):
+                return True
     return False
+
+
+def _may_name_path(message: str) -> bool:
+    """Whether ``message`` holds anything that can be a path: a separator with something beside it (``data/my orders``,
+    ``s3://lake/orders/``), a separator between quotes, or the name of a file of a kind Flowfile reads.
+
+    It is wide on purpose. A wrong no would lose the rule with no way back; a wrong yes, as for ``revenue/orders``,
+    costs a few hundred characters of a rule that says when it goes. Only a ``/`` that stands alone, outside quotes,
+    is no path."""
+    return _MAY_BE_PATH.search(message) is not None or names_a_file(message)
 
 
 _KIND_VALUES = ("build", "chat", "ambiguous", "data", "catalog", "dashboard", "node", "undo")
@@ -208,7 +257,7 @@ class IntentClassification:
     profile: bool = False
 
 
-_LLM_SYSTEM_PROMPT = (
+_RULES = (
     "You are an intent classifier for the Flowfile chat drawer. Given the "
     "conversation so far (if any), classify the user's MOST RECENT message "
     "as exactly one of:\n"
@@ -239,7 +288,7 @@ _LLM_SYSTEM_PROMPT = (
     "- 'data' — the user wants a number, a list or rows worked out from a "
     "catalog table or a file: 'how much did we sell last year?', 'which "
     "customers ordered the most?', 'how many orders per region?'. The DATA "
-    "RULE at the end decides this kind, and it wins over the 'chat' line "
+    "RULE below decides this kind, and it wins over the 'chat' line "
     "above.\n\n"
     "Conversation context is decisive ONLY for the bare-confirmation case "
     "(pattern 2 above). A short message like 'yes please', 'go ahead', "
@@ -249,31 +298,9 @@ _LLM_SYSTEM_PROMPT = (
     "The same words with no prior build-shaped suggestion are ambiguous. "
     "Direct requests (pattern 1) that name their own action verb + target "
     "are build regardless of prior context.\n\n"
-    "Short-imperative rule. When the user's MOST RECENT message is one of:\n"
-    "  'do', 'do it', 'do this', 'just do it', 'implement', 'implement it',\n"
-    "  'implement that', 'apply', 'apply it', 'yes', 'yes please',\n"
-    "  'yes do it', 'go', 'go ahead', 'execute', 'make it so'\n"
-    "AND the prior assistant turn contains build-shaped content — any of:\n"
-    "  - tool-call-shaped pseudocode like `add_<node_type>(...)`\n"
-    "  - JSON node settings like `{\"id\": ..., \"type\": ..., \"settings\": {...}}`\n"
-    "  - first-person action prose like \"I'll add\", \"Let me add\",\n"
-    "    \"Here's the new node:\", \"I'll place it ...\"\n"
-    "THEN return {\"kind\": \"build\", \"confidence\": 0.9, ...}. Do NOT return\n"
-    "'ambiguous' for these — the imperative is the user confirming the prior\n"
-    "build-shaped suggestion.\n\n"
+    "<<always>>"
     "Examples:\n\n"
-    "A: \"I'll add a manual_input. add_manual_input(node_id=5, ...)\"\n"
-    "user: \"do it\"\n"
-    "→ {\"kind\": \"build\", \"confidence\": 0.9,\n"
-    "   \"reason\": \"imperative confirms prior add_manual_input suggestion\"}\n\n"
-    "A: \"You'd add a Sort node from the sidebar.\"\n"
-    "user: \"do it\"\n"
-    "→ {\"kind\": \"build\", \"confidence\": 0.85,\n"
-    "   \"reason\": \"imperative escalates explanation to actual build\"}\n\n"
-    "A: \"What columns does node 3 produce?\" (no build-shaped content)\n"
-    "user: \"do it\"\n"
-    "→ {\"kind\": \"ambiguous\", \"confidence\": 0.4,\n"
-    "   \"reason\": \"imperative without prior build-shaped suggestion\"}\n\n"
+    "<<always>>"
     "(no prior conversation)\n"
     "user: \"can you add a sort node on the customer column?\"\n"
     "→ {\"kind\": \"build\", \"confidence\": 0.9,\n"
@@ -313,15 +340,14 @@ _LLM_SYSTEM_PROMPT = (
     "as 'and by region?', 'only for 2024' or 'now per month'. A question that "
     "stands on its own is \"follow\": false, also right after a data "
     "answer.\n\n"
-    "\"follow\" is also true with 'data' right after the app's line that the data question before it could not "
-    "be answered ('I could not answer that from the data.' or 'I could not show what the data holds.'), when the "
-    "message asks for that question again or only makes sense together with it: that question is then asked "
-    "again, with the message. A new question that stands on its own is still "
-    '"follow": false there, and a '
-    "'how do I' question is still 'chat'.\n\n"
-    "A context line may come at the very end of these instructions. It says "
-    "whether a flow is open and how many tables are in the chat's context. It "
+    "<<always>>"
+    "APP NOTE. A note from the app may come just before the user's most recent message. It starts with '[App note]'. "
+    "The person did not write it and it is no turn of the conversation: never classify it, and read a message after it "
+    "as coming right after the turn before it. What it says holds for that message. The note may hold a context line. "
+    "It says whether a flow is open and how many tables are in the chat's context. It "
     "never names a table or a column.\n\n"
+    "Only the rules that can apply are given here. A rule that another rule names but that is not given does not "
+    "apply.\n\n"
     "Data examples:\n\n"
     "(context: no flow is open; tables in the chat's context: 1)\n"
     "user: \"How much sales did we make last year?\"\n"
@@ -339,29 +365,14 @@ _LLM_SYSTEM_PROMPT = (
     "user: \"how do I add a filter in Flowfile?\"\n"
     "→ {\"kind\": \"chat\", \"confidence\": 0.9, \"follow\": false,\n"
     "   \"reason\": \"a how-do-I question about Flowfile, not about the data\"}\n\n"
-    "user: \"How much sales did we make last year?\"\n"
-    "A: \"Total sales in 2025 were 1,204,330, read from sales.orders.\" "
-    "(an earlier answer may be left out)\n"
-    "user: \"and by region?\"\n"
-    "→ {\"kind\": \"data\", \"confidence\": 0.85, \"follow\": true,\n"
-    "   \"reason\": \"changes the data answer just given: the same total split by region\"}\n\n"
-    "user: \"How much sales did we make last year?\"\n"
-    "A: \"Total sales in 2025 were 1,204,330, read from sales.orders.\"\n"
-    "user: \"how many customers do we have?\"\n"
-    "→ {\"kind\": \"data\", \"confidence\": 0.85, \"follow\": false,\n"
-    "   \"reason\": \"a new question for the data, not a change to the last answer\"}\n\n"
-    'user: "Which product sold best in May?"\n'
-    'A: "I could not answer that from the data."\n'
-    'user: "could you have another go?"\n'
-    '→ {"kind": "data", "confidence": 0.85, "follow": true,\n'
-    '   "reason": "asks for the data question before it again, which could not be answered"}\n\n'
+    "<<always>>"
     "The full reply shape is: "
     '{"kind": "build" | "chat" | "ambiguous" | "data", '
     '"confidence": <float in [0, 1]>, '
     '"follow": <true | false>, '
     '"reason": "<one-sentence rationale, plain text, no quoting issues>"}\n'
     "No prose outside the JSON.\n\n"
-    "PAGE LINE. A page line may come last, after the context line. It says "
+    "PAGE LINE. A page line may come after the context line, in the same note. It says "
     "which page of Flowfile the person is on (the catalog, the Designer, a "
     "dashboard, the home page) and how many things of each kind are in view "
     "there: catalog tables, catalogs or schemas, registered flows, schedules, "
@@ -425,11 +436,13 @@ _LLM_SYSTEM_PROMPT = (
     "user: \"describe this table\"\n"
     "→ {\"kind\": \"data\", \"confidence\": 0.9, \"follow\": false, \"profile\": true,\n"
     "   \"reason\": \"asks what the table in view holds as a whole\"}\n\n"
+    "<<page>>"
     "(context: no flow is open; tables in the chat's context: 0)\n"
     "(page: a dashboard; in view: 1 dashboard)\n"
     "user: \"what is this?\"\n"
     "→ {\"kind\": \"chat\", \"confidence\": 0.85, \"follow\": false, \"profile\": false,\n"
     "   \"reason\": \"'this' is the dashboard in view; the chat reads its charts and the tables they read\"}\n\n"
+    "<<flow>>"
     "(context: a flow is open; tables in the chat's context: 0)\n"
     "(page: the Designer; in view: no catalog item)\n"
     "user: \"what is this?\"\n"
@@ -440,6 +453,7 @@ _LLM_SYSTEM_PROMPT = (
     "user: \"why is this empty?\"\n"
     "→ {\"kind\": \"chat\", \"confidence\": 0.85, \"follow\": false, \"profile\": false,\n"
     "   \"reason\": \"asks why a node of the open flow has no output\"}\n\n"
+    "<<page>>"
     "(context: no flow is open; tables in the chat's context: 0)\n"
     "(page: a dashboard; in view: 1 dashboard)\n"
     "user: \"why is this empty?\"\n"
@@ -475,6 +489,7 @@ _LLM_SYSTEM_PROMPT = (
     "user: \"what was the revenue last month?\"\n"
     "→ {\"kind\": \"data\", \"confidence\": 0.9, \"follow\": false, \"profile\": false,\n"
     "   \"reason\": \"a number worked out from a table; one near the dashboard can be found\"}\n\n"
+    "<<flow>>"
     "(context: a flow is open; tables in the chat's context: 0)\n"
     "(page: the Designer; in view: no catalog item)\n"
     "user: \"filter op 2024\"\n"
@@ -489,17 +504,13 @@ _LLM_SYSTEM_PROMPT = (
     "user: \"drop the email column\"\n"
     "→ {\"kind\": \"build\", \"confidence\": 0.85, \"follow\": false, \"profile\": false,\n"
     "   \"reason\": \"a bare order to change the open flow\"}\n\n"
-    "(context: a flow is open; tables in the chat's context: 1)\n"
-    "user: \"orders per region last year\"\n"
-    "A: \"I answered that from the data.\"\n"
-    "user: \"sorteer op aantal\"\n"
-    "→ {\"kind\": \"data\", \"confidence\": 0.85, \"follow\": true, \"profile\": false,\n"
-    "   \"reason\": \"changes the data answer just given: the same rows sorted\"}\n\n"
+    "<<page>>"
     "(context: no flow is open; tables in the chat's context: 1)\n"
     "(page: the catalog; in view: 1 catalog table)\n"
     "user: \"filter op 2024\"\n"
     "→ {\"kind\": \"data\", \"confidence\": 0.8, \"follow\": false, \"profile\": false,\n"
     "   \"reason\": \"no flow to change; asks for the 2024 rows of the table in view\"}\n\n"
+    "<<always>>"
     "The full reply shape, with profile, is: "
     '{"kind": "build" | "chat" | "ambiguous" | "data", '
     '"confidence": <float in [0, 1]>, '
@@ -507,13 +518,7 @@ _LLM_SYSTEM_PROMPT = (
     '"profile": <true | false>, '
     '"reason": "<one-sentence rationale, plain text, no quoting issues>"}\n'
     "No prose outside the JSON.\n\n"
-    "SELECTED NODES. In the Designer the page line may also say how many "
-    "nodes of the open flow are selected, as in '(page: the Designer, 2 nodes "
-    "selected; in view: no catalog item)'. It never names one. 'this', 'it' "
-    "and 'these' then mean the selected nodes: a question about them, their "
-    "settings, their columns or their output is 'chat', and an order for them "
-    "is 'build'. A number, a list or rows worked out from the data is still "
-    "'data'.\n\n"
+    "<<flow>>"
     "RESULT PHRASE RULE. In the Designer with a flow open, a short phrase "
     "that only names a result (a total, a count, a top 10, a list) and gives "
     "no order to change the flow is 'data': 'top 10 customers', 'total per "
@@ -525,12 +530,15 @@ _LLM_SYSTEM_PROMPT = (
     "it the top 5'). Right after the assistant changed the flow, a short "
     "message that changes that step again is 'build'; right after a data "
     "answer, one that changes it is 'data' with \"follow\": true.\n\n"
+    "<<page>>"
     "SCHEMA PAGE RULE. On the catalog with a catalog or schema in view, a "
     "question for a number, a list or rows worked out from the data ('totaal "
     "per regio', 'revenue per month', 'top 10 customers') is 'data': a table "
     "in that schema can be found. Only a question about the schema itself, "
     "such as which tables it holds or how many, stays 'chat'.\n\n"
+    "<<always>>"
     "Examples for these rules:\n\n"
+    "<<flow>>"
     "(context: a flow is open; tables in the chat's context: 0)\n"
     "(page: the Designer; in view: no catalog item)\n"
     "user: \"top 10 customers\"\n"
@@ -546,22 +554,15 @@ _LLM_SYSTEM_PROMPT = (
     "user: \"add total per region\"\n"
     "→ {\"kind\": \"build\", \"confidence\": 0.9, \"follow\": false, \"profile\": false,\n"
     "   \"reason\": \"an order to add a step to the open flow\"}\n\n"
-    "(context: a flow is open; tables in the chat's context: 0)\n"
-    "(page: the Designer, 1 node selected; in view: no catalog item)\n"
-    "user: \"what does this do?\"\n"
-    "→ {\"kind\": \"chat\", \"confidence\": 0.85, \"follow\": false, \"profile\": false,\n"
-    "   \"reason\": \"asks about the selected node of the open flow\"}\n\n"
-    "(context: a flow is open; tables in the chat's context: 0)\n"
-    "(page: the Designer, 2 nodes selected; in view: no catalog item)\n"
-    "user: \"join these on customer_id\"\n"
-    "→ {\"kind\": \"build\", \"confidence\": 0.9, \"follow\": false, \"profile\": false,\n"
-    "   \"reason\": \"an order for the two selected nodes of the open flow\"}\n\n"
+    "<<page>>"
     "(context: no flow is open; tables in the chat's context: 0)\n"
     "(page: the catalog; in view: 1 catalog or schema)\n"
     "user: \"totaal per regio\"\n"
     "→ {\"kind\": \"data\", \"confidence\": 0.85, \"follow\": false, \"profile\": false,\n"
     "   \"reason\": \"a total per region, in Dutch, worked out from a table in the schema in view\"}\n\n"
+    "<<always>>"
     "Reply with the full reply shape, with profile. No prose outside the JSON.\n\n"
+    "<<flow>>"
     "FLOW CHANGE RULE. With a flow open, a message that says what the flow, its output or one of its "
     "steps should hold, keep or leave out is 'build', also with no order verb and no step named: 'it "
     "should be EUR not USD', 'we don't need the amount column', 'the output should have one row per "
@@ -576,11 +577,13 @@ _LLM_SYSTEM_PROMPT = (
     "'the output' or 'this data', or names a step: steps that work it out can be added to the flow. A "
     "question about what the steps are or do, their settings, which columns a step makes, which step "
     "reads a table, or why a step failed or is empty, stays 'chat'.\n\n"
+    "<<always>>"
     "TEXT RULE. A request for code, a formula, SQL, a regular expression or an explanation to read or "
     "copy is 'chat', also with a flow open and also when it says 'here' or 'add': 'write the python code "
     "I can copy paste', 'what would the SQL look like', 'give me the formula'. The person wants words to "
     "read, not a change to the flow.\n\n"
-    "Examples for these three rules:\n\n"
+    "Examples for these rules:\n\n"
+    "<<flow>>"
     "(context: a flow is open; tables in the chat's context: 0)\n"
     "(page: the Designer; in view: no catalog item)\n"
     "user: \"it should be 2025, not 2024\"\n"
@@ -596,12 +599,7 @@ _LLM_SYSTEM_PROMPT = (
     "user: \"GBP too\"\n"
     "→ {\"kind\": \"build\", \"confidence\": 0.8, \"follow\": false, \"profile\": false,\n"
     "   \"reason\": \"says what the open flow should also keep\"}\n\n"
-    "(context: a flow is open; tables in the chat's context: 0)\n"
-    "user: \"What does this flow do?\"\n"
-    "A: \"It reads the orders table and keeps the rows where region is EU.\"\n"
-    "user: \"no, all regions\"\n"
-    "→ {\"kind\": \"build\", \"confidence\": 0.85, \"follow\": false, \"profile\": false,\n"
-    "   \"reason\": \"corrects the step the assistant just described\"}\n\n"
+    "<<flow>>"
     "(context: a flow is open; tables in the chat's context: 0)\n"
     "(page: the Designer; in view: no catalog item)\n"
     "user: \"how many rows are in the source?\"\n"
@@ -617,12 +615,14 @@ _LLM_SYSTEM_PROMPT = (
     "user: \"which step drops the empty rows?\"\n"
     "→ {\"kind\": \"chat\", \"confidence\": 0.9, \"follow\": false, \"profile\": false,\n"
     "   \"reason\": \"asks what a step of the open flow does\"}\n\n"
+    "<<always>>"
     "(context: a flow is open; tables in the chat's context: 0)\n"
     "(page: the Designer; in view: no catalog item)\n"
     "user: \"write the SQL here so I can paste it in my database tool\"\n"
     "→ {\"kind\": \"chat\", \"confidence\": 0.9, \"follow\": false, \"profile\": false,\n"
     "   \"reason\": \"asks for code to copy, not a change to the flow\"}\n\n"
     "Reply with the full reply shape, with profile. No prose outside the JSON.\n\n"
+    "<<flow>>"
     "STEP ORDER RULE. This rule wins over the TEXT RULE. With a flow open, an order to add, insert, put in, "
     "use or apply a step, a node or a kind of step is 'build', also when the kind of step has 'code', "
     "'formula' or 'SQL' in its name and also right after the assistant showed that code or described that "
@@ -650,14 +650,7 @@ _LLM_SYSTEM_PROMPT = (
     "→ {\"kind\": \"chat\", \"confidence\": 0.9, \"follow\": false, \"profile\": false,\n"
     "   \"reason\": \"asks to see code, not to add a step\"}\n\n"
     "Reply with the full reply shape, with profile. No prose outside the JSON.\n\n"
-    "STEPS RULE. This rule is only for a question, never for an order to change the flow, and only when "
-    "the context line says that steps cannot be added to the flow here: then a question that names one "
-    "step or the flow's output or result and asks what that step or the flow produces (a count, a total "
-    "or the values of that result) is 'chat', because the chat names the step that would work it out, "
-    "while a question that names no step and no output or result, or that names the input, the source "
-    "table or the data the flow reads, stays 'data'; when the context line says nothing about steps, or "
-    "says that steps can be added, every rule above holds exactly as written."
-    "\n\n"
+    "<<always>>"
     "CATALOG RULE. This rule wins over the DATA RULE's \"a list\", over \"schema info\" in the 'chat' line and over "
     "the "
     "SCHEMA PAGE RULE, except where it says below. Return 'catalog' when the person asks which data there is: which "
@@ -756,20 +749,7 @@ _LLM_SYSTEM_PROMPT = (
     "user: \"plot weekly sales as a line chart\"\n"
     "→ {\"kind\": \"data\", \"confidence\": 0.85, \"follow\": false, \"profile\": false,\n"
     "   \"reason\": \"one chart, not a dashboard\"}\n\n"
-    "SELECTED STEP RULE. It wins over the SELECTED NODES line on the selected nodes' output. With a node selected "
-    "and the context line saying that steps can be added, a question about what 'this step' puts out (its rows, a "
-    "total, the values left) is 'data', though it names a step. Where steps cannot be "
-    "added, a question about a step ('this step' too) or the output is 'chat'; one naming neither, or the input, stays "
-    "'data'. A rejected change is no data answer and asks for no written one, so a question right after it is no "
-    "follow-up.\n\n"
-    "Example for this rule:\n\n"
-    "(context: a flow is open; tables in the chat's context: 0; steps can be added to the flow)\n"
-    "(page: the Designer, 1 node selected; in view: no catalog item)\n"
-    "A: \"I staged a change to the flow.\"\n"
-    "user: \"[Rejected]\"\n"
-    "user: \"how many orders does this step keep?\"\n"
-    "→ {\"kind\": \"data\", \"confidence\": 0.85, \"follow\": false, \"profile\": false,\n"
-    "   \"reason\": \"a count of the selected step's output\"}\n\n"
+    "<<always>>"
     "NODE RULE. Flowfile has a Node Designer, where a person builds a custom node: a new kind of step, written "
     "once and then offered in the Designer's palette beside the built-in ones. Return 'node' only when the person "
     "plainly asks for such a custom node to be created, designed or written, or asks whether or how one can be "
@@ -803,6 +783,144 @@ _LLM_SYSTEM_PROMPT = (
     "user: \"add a node that sorts by date\"\n"
     "→ {\"kind\": \"build\", \"confidence\": 0.85, \"follow\": false, \"profile\": false,\n"
     "   \"reason\": \"adds a step to the open flow; a node on the canvas is a step, not a custom node\"}\n\n"
+    "<<always>>"
+    "The full reply shape is: {\"kind\": \"build\" | \"chat\" | \"ambiguous\" | \"data\" "
+    "| \"catalog\" | \"dashboard\" | \"node\", \"confidence\": <float in [0, 1]>, \"follow\": <true | false>, "
+    "\"profile\": <true "
+    "| false>, \"reason\": \"<one-sentence rationale, plain text, no quoting issues>\"}\n"
+    "No prose outside the JSON."
+    "\n\n"
+    "<<flow>>"
+    "FIX RULE. With a flow open and steps addable, a short order to make a fix ('implement', 'fix it', 'fix this "
+    "issue', 'do it', 'apply the fix', 'fix all of them') right after a reply of the assistant that explains why a "
+    "step failed and names what to change (a corrected formula, a setting to change, a function to use instead, a "
+    "step to add) is 'build': the person wants that fix made in the flow, not explained again. It wins over the "
+    "BARE CONFIRMATION line's 'ambiguous'. A message that is itself the corrected text of a formula or a setting, "
+    "sent right after such a reply or after a step failed ('to_float(replace([Cost], \"$\", \"\"))'), is 'build' "
+    "too: the person wants it put into the step. A question about the fix ('why does that work?', 'is replace a "
+    "real function?') stays 'chat'.\n\n"
+    "<<flow>>"
+    "Reply with the full reply shape, with profile. No prose outside the JSON.\n\n"
+    "STATEMENT RULE. A message that only says what a word means or how to name things from now on, and asks for no "
+    "change now, is 'chat': it stays in the chat for the requests that follow. It is 'build' when the message itself "
+    "also asks for a step or a change ('from now on it is five days, change the filter too'), or when it answers a "
+    "question the assistant just asked about a change it is making. When it corrects what the flow does now ('it "
+    "should be five days, not seven'), the FLOW CHANGE RULE holds.\n\n"
+    "Examples for this rule:\n\n"
+    "(context: a flow is open; tables in the chat's context: 0; steps can be added to the flow)\n"
+    "user: \"for us a late delivery is one that takes more than five days\"\n"
+    "→ {\"kind\": \"chat\", \"confidence\": 0.9, \"follow\": false, \"profile\": false,\n"
+    "   \"reason\": \"says what a word means, asks for no change\"}\n\n"
+    "(context: a flow is open; tables in the chat's context: 0; steps can be added to the flow)\n"
+    "user: \"mark deliveries that took more than five days as late\"\n"
+    "→ {\"kind\": \"build\", \"confidence\": 0.9, \"follow\": false, \"profile\": false,\n"
+    "   \"reason\": \"orders a column that marks the deliveries\"}\n\n"
+    "UNDO RULE. With a flow open, return 'undo' when the person asks to take back the last change of the flow as a "
+    "whole: 'undo', 'undo that', 'undo the last change', 'take that back', 'go back to how it was before', 'put it "
+    "back', 'maak dat ongedaan', in any language. The app then offers its own Undo, and no model changes the flow. It "
+    "wins over the BARE ORDER and FLOW CHANGE rules. It is not 'undo' but 'build' when the person names what to take "
+    "out or change ('remove the filter', 'undo the rename in step 3', 'go back to grouping by month'), names a change "
+    "from before the last one, or asks for something else in its place ('undo that and sort by date instead'). A "
+    "question how undo works is 'chat'. With no flow open it is never 'undo'. \"follow\" and \"profile\" are false "
+    "with 'undo'.\n\n"
+    "Examples for this rule:\n\n"
+    "(context: a flow is open; tables in the chat's context: 0; steps can be added to the flow)\n"
+    "user: \"oops, revert the last change\"\n"
+    "→ {\"kind\": \"undo\", \"confidence\": 0.95, \"follow\": false, \"profile\": false,\n"
+    "   \"reason\": \"asks to take back the last change\"}\n\n"
+    "(context: a flow is open; tables in the chat's context: 0; steps can be added to the flow)\n"
+    "user: \"never mind, put it back the way it was\"\n"
+    "→ {\"kind\": \"undo\", \"confidence\": 0.9, \"follow\": false, \"profile\": false,\n"
+    "   \"reason\": \"asks to take back the last change\"}\n\n"
+    "(context: a flow is open; tables in the chat's context: 0; steps can be added to the flow)\n"
+    "user: \"undo the join I asked for this morning\"\n"
+    "→ {\"kind\": \"build\", \"confidence\": 0.85, \"follow\": false, \"profile\": false,\n"
+    "   \"reason\": \"names one step to take out, not the last change as a whole\"}\n\n"
+    "<<no_flow>>"
+    "UNDO. With no flow open a message is never 'undo'. A question how undo works is 'chat'.\n\n"
+    "<<flow>>"
+    "SAVE RULE. With a flow open and steps addable, an order to save, store, keep or publish the flow's result as a "
+    "table in the catalog ('store this as stock_per_warehouse', 'put the result in the catalog', 'bewaar dit als "
+    "tabel in de catalogus') is 'build': it adds the step that makes the table. It wins over the lines about "
+    "'catalog', which are for questions about what the catalog holds. Asking how to save something is 'chat'.\n\n"
+    "Example for this rule:\n\n"
+    "(context: a flow is open; tables in the chat's context: 0; steps can be added to the flow)\n"
+    "user: \"keep this as a catalog table called returns_per_week\"\n"
+    "→ {\"kind\": \"build\", \"confidence\": 0.95, \"follow\": false, \"profile\": false,\n"
+    "   \"reason\": \"orders the step that saves the result as a table\"}\n\n"
+)
+"""What every message gets, a first message too; ``"<<when>>"`` starts a part that is sent only then."""
+
+
+_AFTER_A_CHAT = (
+    "<<chat>>"
+    "Short-imperative rule. When the user's MOST RECENT message is one of:\n"
+    "  'do', 'do it', 'do this', 'just do it', 'implement', 'implement it',\n"
+    "  'implement that', 'apply', 'apply it', 'yes', 'yes please',\n"
+    "  'yes do it', 'go', 'go ahead', 'execute', 'make it so'\n"
+    "AND the prior assistant turn contains build-shaped content — any of:\n"
+    "  - tool-call-shaped pseudocode like `add_<node_type>(...)`\n"
+    "  - JSON node settings like `{\"id\": ..., \"type\": ..., \"settings\": {...}}`\n"
+    "  - first-person action prose like \"I'll add\", \"Let me add\",\n"
+    "    \"Here's the new node:\", \"I'll place it ...\"\n"
+    "THEN return {\"kind\": \"build\", \"confidence\": 0.9, ...}. Do NOT return\n"
+    "'ambiguous' for these — the imperative is the user confirming the prior\n"
+    "build-shaped suggestion.\n\n"
+    "Examples for this rule:\n\n"
+    "A: \"I'll add a manual_input. add_manual_input(node_id=5, ...)\"\n"
+    "user: \"do it\"\n"
+    "→ {\"kind\": \"build\", \"confidence\": 0.9,\n"
+    "   \"reason\": \"imperative confirms prior add_manual_input suggestion\"}\n\n"
+    "A: \"You'd add a Sort node from the sidebar.\"\n"
+    "user: \"do it\"\n"
+    "→ {\"kind\": \"build\", \"confidence\": 0.85,\n"
+    "   \"reason\": \"imperative escalates explanation to actual build\"}\n\n"
+    "A: \"What columns does node 3 produce?\" (no build-shaped content)\n"
+    "user: \"do it\"\n"
+    "→ {\"kind\": \"ambiguous\", \"confidence\": 0.4,\n"
+    "   \"reason\": \"imperative without prior build-shaped suggestion\"}\n\n"
+    "\"follow\" is also true with 'data' right after the app's line that the data question before it could not "
+    "be answered ('I could not answer that from the data.' or 'I could not show what the data holds.'), when the "
+    "message asks for that question again or only makes sense together with it: that question is then asked "
+    "again, with the message. A new question that stands on its own is still "
+    '"follow": false there, and a '
+    "'how do I' question is still 'chat'.\n\n"
+    "Data examples:\n\n"
+    "user: \"How much sales did we make last year?\"\n"
+    "A: \"Total sales in 2025 were 1,204,330, read from sales.orders.\" "
+    "(an earlier answer may be left out)\n"
+    "user: \"and by region?\"\n"
+    "→ {\"kind\": \"data\", \"confidence\": 0.85, \"follow\": true,\n"
+    "   \"reason\": \"changes the data answer just given: the same total split by region\"}\n\n"
+    "user: \"How much sales did we make last year?\"\n"
+    "A: \"Total sales in 2025 were 1,204,330, read from sales.orders.\"\n"
+    "user: \"how many customers do we have?\"\n"
+    "→ {\"kind\": \"data\", \"confidence\": 0.85, \"follow\": false,\n"
+    "   \"reason\": \"a new question for the data, not a change to the last answer\"}\n\n"
+    'user: "Which product sold best in May?"\n'
+    'A: "I could not answer that from the data."\n'
+    'user: "could you have another go?"\n'
+    '→ {"kind": "data", "confidence": 0.85, "follow": true,\n'
+    '   "reason": "asks for the data question before it again, which could not be answered"}\n\n'
+    "Example for the BARE ORDER RULE:\n\n"
+    "(context: a flow is open; tables in the chat's context: 1)\n"
+    "user: \"orders per region last year\"\n"
+    "A: \"I answered that from the data.\"\n"
+    "user: \"sorteer op aantal\"\n"
+    "→ {\"kind\": \"data\", \"confidence\": 0.85, \"follow\": true, \"profile\": false,\n"
+    "   \"reason\": \"changes the data answer just given: the same rows sorted\"}\n\n"
+    "<<flow_chat>>"
+    "Example for the FLOW CHANGE RULE:\n\n"
+    "(context: a flow is open; tables in the chat's context: 0)\n"
+    "user: \"What does this flow do?\"\n"
+    "A: \"It reads the orders table and keeps the rows where region is EU.\"\n"
+    "user: \"no, all regions\"\n"
+    "→ {\"kind\": \"build\", \"confidence\": 0.85, \"follow\": false, \"profile\": false,\n"
+    "   \"reason\": \"corrects the step the assistant just described\"}\n\n"
+    "<<chat>>"
+    "A rejected change is no data answer and asks for no written one, so a question right after it is no "
+    "follow-up.\n\n"
+    "Examples for the NODE RULE:\n\n"
     "(context: no flow is open; tables in the chat's context: 0)\n"
     "A: \"I asked whether to build this as a custom node.\"\n"
     "user: \"yes please\"\n"
@@ -813,24 +931,22 @@ _LLM_SYSTEM_PROMPT = (
     "user: \"actually, make it a custom node that turns text into upper case\"\n"
     "→ {\"kind\": \"node\", \"confidence\": 0.9, \"follow\": false, \"profile\": false,\n"
     "   \"reason\": \"asks for a custom node of its own, not a yes to the app's question\"}\n\n"
-    "The full reply shape is: {\"kind\": \"build\" | \"chat\" | \"ambiguous\" | \"data\" "
-    "| \"catalog\" | \"dashboard\" | \"node\", \"confidence\": <float in [0, 1]>, \"follow\": <true | false>, "
-    "\"profile\": <true "
-    "| false>, \"reason\": \"<one-sentence rationale, plain text, no quoting issues>\"}\n"
-    "No prose outside the JSON."
-    "\n\n"
+    "<<no_flow_or_chat>>"
     "CONVERSATION RULE. The earlier turns come before the message. A written reply of the assistant may be left "
     "out; the person's earlier messages then say what the conversation was about. These lines are for the message "
     "right after a written reply (not one of the app's lines) that named or described particular tables, or described "
     "what to do with them (such as how to join, filter or add them up):\n"
+    "<<no_flow_chat>>"
     "  (a) With no flow open, a short message that asks to see, show, run or try what that reply described doing "
     "with the data ('can you show this?', 'run it for me', 'show me') is 'data' with \"follow\": true: the tables "
     "of that reply are read again. It wins over the PAGE LINE's reading of 'this' as what is in view.\n"
+    "<<chat>>"
     "  (b) \"follow\" is also true with 'data' when the message is a question for a number, a list or rows that "
     "points back at the table(s) the reply just named or described, or only makes sense with that conversation "
     "('how many rows does this table have?', 'show me the top 10 from it', 'how many records join' after a reply on "
     "joining two tables), also when no table is in view on the page. A new question that stands on its own stays "
     "\"follow\": false there.\n"
+    "<<no_flow>>"
     "  (c) With no flow open, a request to build, implement or do what the reply described ('implement it in a "
     "flow', 'you do it', 'do it', 'build it'), to add or use the table the conversation was about in a flow ('add "
     "this table to a flow', 'put it in a flow'), or to clean, fix, convert, prepare or transform the data the "
@@ -842,8 +958,10 @@ _LLM_SYSTEM_PROMPT = (
     "built rather than a quick row lookup, and over the line that \"follow\" is true only with 'data'. A build "
     "request that says itself what to build and from which tables ('build a flow that counts customers per country "
     "from the customers table') is 'build' with \"follow\": false, also right after a reply about other tables: the "
-    "app builds it from the tables it names.\n\n"
-    "Examples for this rule:\n\n"
+    "app builds it from the tables it names.\n"
+    "<<no_flow_or_chat>>"
+    "\nExamples for this rule:\n\n"
+    "<<no_flow_chat>>"
     "(context: no flow is open; tables in the chat's context: 0)\n"
     "(page: the catalog; in view: 1 catalog or schema)\n"
     "user: \"How do I join sales to the regions?\"\n"
@@ -852,6 +970,7 @@ _LLM_SYSTEM_PROMPT = (
     "user: \"can you show this?\"\n"
     "→ {\"kind\": \"data\", \"confidence\": 0.85, \"follow\": true, \"profile\": false,\n"
     "   \"reason\": \"asks to see the join the reply just described\"}\n\n"
+    "<<chat>>"
     "(context: no flow is open; tables in the chat's context: 0)\n"
     "user: \"How do I join sales to the regions?\"\n"
     "user: \"how many records join\"\n"
@@ -863,11 +982,13 @@ _LLM_SYSTEM_PROMPT = (
     "user: \"how many customers do we have?\"\n"
     "→ {\"kind\": \"data\", \"confidence\": 0.85, \"follow\": false, \"profile\": false,\n"
     "   \"reason\": \"a new question that stands on its own\"}\n\n"
+    "<<no_flow_chat>>"
     "(context: no flow is open; tables in the chat's context: 0)\n"
     "user: \"How do I join sales to the regions?\"\n"
     "user: \"Implement it in a flow\"\n"
     "→ {\"kind\": \"build\", \"confidence\": 0.85, \"follow\": true, \"profile\": false,\n"
     "   \"reason\": \"asks to build what the chat described; the app builds it as a new flow\"}\n\n"
+    "<<no_flow>>"
     "(context: no flow is open; tables in the chat's context: 0)\n"
     "(page: a dashboard; in view: 1 dashboard)\n"
     "user: \"I think we first have to clean the data. Can you do this?\"\n"
@@ -878,12 +999,14 @@ _LLM_SYSTEM_PROMPT = (
     "user: \"can you fix these issues (date is not a date)?\"\n"
     "→ {\"kind\": \"build\", \"confidence\": 0.85, \"follow\": true, \"profile\": false,\n"
     "   \"reason\": \"asks to fix column type issues in the table; the app opens a cleaning flow\"}\n\n"
+    "<<chat>>"
     "(context: no flow is open; tables in the chat's context: 0)\n"
     "user: \"Can you read top_orders?\"\n"
     "A: \"Yes. Samples.sales.top_orders is a virtual table with columns City and total_sales.\"\n"
     "user: \"How many rows does this table have?\"\n"
     "→ {\"kind\": \"data\", \"confidence\": 0.9, \"follow\": true, \"profile\": false,\n"
     "   \"reason\": \"asks for the row count of the table the reply just named\"}\n\n"
+    "<<no_flow_chat>>"
     "(context: no flow is open; tables in the chat's context: 0)\n"
     "user: \"Can you read top_orders?\"\n"
     "A: \"Yes. Samples.sales.top_orders is a virtual table with columns City and total_sales.\"\n"
@@ -896,15 +1019,8 @@ _LLM_SYSTEM_PROMPT = (
     "user: \"Build a flow that counts customers per country from the customers table\"\n"
     "→ {\"kind\": \"build\", \"confidence\": 0.9, \"follow\": false, \"profile\": false,\n"
     "   \"reason\": \"a build request that names its own table, not the ones the chat was about\"}\n\n"
-    "FIX RULE. With a flow open and steps addable, a short order to make a fix ('implement', 'fix it', 'fix this "
-    "issue', 'do it', 'apply the fix', 'fix all of them') right after a reply of the assistant that explains why a "
-    "step failed and names what to change (a corrected formula, a setting to change, a function to use instead, a "
-    "step to add) is 'build': the person wants that fix made in the flow, not explained again. It wins over the "
-    "BARE CONFIRMATION line's 'ambiguous'. A message that is itself the corrected text of a formula or a setting, "
-    "sent right after such a reply or after a step failed ('to_float(replace([Cost], \"$\", \"\"))'), is 'build' "
-    "too: the person wants it put into the step. A question about the fix ('why does that work?', 'is replace a "
-    "real function?') stays 'chat'.\n\n"
-    "Examples for this rule:\n\n"
+    "<<flow_chat>>"
+    "Examples for the FIX RULE:\n\n"
     "(context: a flow is open; tables in the chat's context: 0; steps can be added to the flow)\n"
     "A: \"The second formula calls to_int64, which is not a formula function. Use to_integer([Bottle Volume (ml)]) "
     "instead.\"\n"
@@ -928,63 +1044,8 @@ _LLM_SYSTEM_PROMPT = (
     "user: \"is to_integer a real function?\"\n"
     "→ {\"kind\": \"chat\", \"confidence\": 0.9, \"follow\": false, \"profile\": false,\n"
     "   \"reason\": \"a question about the fix, not an order to make it\"}\n\n"
-    "Reply with the full reply shape, with profile. No prose outside the JSON.\n\n"
-    "STATEMENT RULE. A message that only states something for later is 'chat', also with a flow open and steps "
-    "addable: what a word means ('an active customer has three or more orders'), how to name things ('Naming rule: "
-    "money columns end in _eur'), what to leave out from now on, a decision ('Decision: a high-value order is 300 or "
-    "more, not 500') or who does what. It orders no step; the chat keeps it for the requests that follow. It is "
-    "'build' only when the message itself also asks for a step or a change ('from now on it is 300, change the filter "
-    "too'), or when it answers a question the assistant just asked about a change it is making.\n\n"
-    "Examples for this rule:\n\n"
-    "(context: a flow is open; tables in the chat's context: 0; steps can be added to the flow)\n"
-    "user: \"Naming rule: money columns end in _eur\"\n"
-    "→ {\"kind\": \"chat\", \"confidence\": 0.9, \"follow\": false, \"profile\": false,\n"
-    "   \"reason\": \"states a naming rule for later, asks for no step\"}\n\n"
-    "(context: a flow is open; tables in the chat's context: 0; steps can be added to the flow)\n"
-    "user: \"Decision: a high-value order is an order of 300 or more\"\n"
-    "→ {\"kind\": \"chat\", \"confidence\": 0.9, \"follow\": false, \"profile\": false,\n"
-    "   \"reason\": \"states a definition, asks for no step\"}\n\n"
-    "(context: a flow is open; tables in the chat's context: 0; steps can be added to the flow)\n"
-    "user: \"mark orders of 300 or more as high-value\"\n"
-    "→ {\"kind\": \"build\", \"confidence\": 0.9, \"follow\": false, \"profile\": false,\n"
-    "   \"reason\": \"orders a column that marks the orders\"}\n\n"
-    "FILE PATH RULE. When the message itself names a file by its path ('/data/products.csv', "
-    "'C:\\\\files\\\\sales.xlsx', '~/orders.parquet') and asks to read or load it, with or without something to work "
-    "out from it, it is 'build': the steps that read that file have to be made. The tables and attached files the "
-    "context line counts are other data, so such a message is never a 'data' question about them. It wins over the "
-    "DATA RULE and over the line about attached files, also with no flow open.\n\n"
-    "Example for this rule:\n\n"
-    "(context: a flow is open; tables in the chat's context: 2; steps can be added to the flow)\n"
-    "user: \"read /data/products.csv and count the products per category\"\n"
-    "→ {\"kind\": \"build\", \"confidence\": 0.9, \"follow\": false, \"profile\": false,\n"
-    "   \"reason\": \"asks to read a file it names itself and count from it\"}\n\n"
-    "UNDO RULE. With a flow open, return 'undo' when the person asks to take back the last change of the flow as a "
-    "whole: 'undo', 'undo that', 'undo the last change', 'take that back', 'go back to how it was before', 'put it "
-    "back', 'maak dat ongedaan', in any language. The app then offers its own Undo, and no model changes the flow. It "
-    "wins over the BARE ORDER and FLOW CHANGE rules. It is not 'undo' but 'build' when the person names what to take "
-    "out or change ('remove the filter', 'undo the rename in step 3', 'go back to grouping by month'), names a change "
-    "from before the last one, or asks for something else in its place ('undo that and sort by date instead'). A "
-    "question how undo works is 'chat'. With no flow open it is never 'undo'. \"follow\" and \"profile\" are false "
-    "with 'undo'.\n\n"
-    "Examples for this rule:\n\n"
-    "(context: a flow is open; tables in the chat's context: 0; steps can be added to the flow)\n"
-    "user: \"undo that, go back to how it was before\"\n"
-    "→ {\"kind\": \"undo\", \"confidence\": 0.95, \"follow\": false, \"profile\": false,\n"
-    "   \"reason\": \"asks to take back the last change\"}\n\n"
-    "(context: a flow is open; tables in the chat's context: 0; steps can be added to the flow)\n"
-    "user: \"take that back\"\n"
-    "→ {\"kind\": \"undo\", \"confidence\": 0.9, \"follow\": false, \"profile\": false,\n"
-    "   \"reason\": \"asks to take back the last change\"}\n\n"
-    "(context: a flow is open; tables in the chat's context: 0; steps can be added to the flow)\n"
-    "user: \"undo the join I asked for this morning\"\n"
-    "→ {\"kind\": \"build\", \"confidence\": 0.85, \"follow\": false, \"profile\": false,\n"
-    "   \"reason\": \"names one step to take out, not the last change as a whole\"}\n\n"
-    "(context: a flow is open; tables in the chat's context: 0; steps can be added to the flow)\n"
-    "user: \"ok then undo that broken step, back to how it was before\"\n"
-    "→ {\"kind\": \"undo\", \"confidence\": 0.9, \"follow\": false, \"profile\": false,\n"
-    "   \"reason\": \"'that step' is the last change, and they want the flow as it was before it\"}\n\n"
     "PICKED IDEA RULE. When an assistant turn anywhere in the conversation offered things to make, in a list or in "
-    "one sentence ('you could filter the open orders out, total the amount per region or count them per status'), a "
+    "one sentence ('you could split the names, flag the late deliveries or count the returns per week'), a "
     "message that picks one ('do the second one', 'build the third idea', 'the first one please', 'go with number 2') "
     "is 'build' with a flow open, also when other questions were asked and answered since: the offer still stands. "
     "Asking to explain an idea ('tell me more about the first one') stays 'chat'.\n\n"
@@ -993,25 +1054,113 @@ _LLM_SYSTEM_PROMPT = (
     "assistant: \"You could remove the empty rows, average the price per product or count the shops per city.\"\n"
     "user: \"where do I find the logs?\"\n"
     "assistant: \"Under Logs, below the canvas.\"\n"
-    "user: \"do the second one\"\n"
+    "user: \"let's go with the third\"\n"
     "→ {\"kind\": \"build\", \"confidence\": 0.9, \"follow\": false, \"profile\": false,\n"
-    "   \"reason\": \"picks the second thing the assistant offered\"}\n\n"
-    "SAVE RULE. With a flow open and steps addable, an order to save, store, keep or publish the flow's result as a "
-    "table in the catalog ('save this as sales_per_month', 'put the result in the catalog', 'zet dit in de "
-    "catalogus') is 'build': it adds the step that makes the table. It wins over the lines about 'catalog', which are "
-    "for questions about what the catalog holds. Asking how to save something is 'chat'.\n\n"
-    "Example for this rule:\n\n"
-    "(context: a flow is open; tables in the chat's context: 0; steps can be added to the flow)\n"
-    "user: \"save this in the catalog as sales_per_month\"\n"
-    "→ {\"kind\": \"build\", \"confidence\": 0.95, \"follow\": false, \"profile\": false,\n"
-    "   \"reason\": \"orders the step that saves the result as a table\"}\n\n"
-    "EARLIER CHAT. A line that says how many earlier messages are left out may come after the context line: a message "
-    "that points at something you cannot see was then about one of them. An order to build it is still 'build'.\n\n"
+    "   \"reason\": \"picks the third thing the assistant offered\"}\n\n"
+)
+"""The parts that need a chat before the message, and the conversation rule, which a first message gets one part
+of with no flow open. They come after everything a first message gets, so the next message's instructions start
+with the first message's and a provider reuses what it has read (:func:`system_prompt`)."""
+
+
+_REPLY_SHAPE = (
     "The full reply shape, with every kind, is: {\"kind\": \"build\" | \"chat\" | \"ambiguous\" | \"data\" "
     "| \"catalog\" | \"dashboard\" | \"node\" | \"undo\", \"confidence\": <float in [0, 1]>, \"follow\": <true | "
     "false>, \"profile\": <true | false>, \"reason\": \"<one-sentence rationale, plain text, no quoting issues>\"}\n"
     "No prose outside the JSON."
 )
+"""The reply shape with every kind: the last thing the model reads, with or without a chat."""
+
+
+STEPS_RULE: str = (
+    "STEPS RULE. This rule is only for a question, never for an order to change the flow, and only when "
+    "the context line says that steps cannot be added to the flow here: then a question that names one "
+    "step or the flow's output or result and asks what that step or the flow produces (a count, a total "
+    "or the values of that result) is 'chat', because the chat names the step that would work it out, "
+    "while a question that names no step and no output or result, or that names the input, the source "
+    "table or the data the flow reads, stays 'data'; when the context line says nothing about steps, or "
+    "says that steps can be added, every rule above holds exactly as written."
+    "\n\n"
+).strip()
+"""Sent in the note under a context line that says steps cannot be added (:func:`_context_line`), and under no
+other: the rule is about that line."""
+
+
+SELECTED_NODES_RULE: str = (
+    "SELECTED NODES. In the Designer the page line may also say how many "
+    "nodes of the open flow are selected, as in '(page: the Designer, 2 nodes "
+    "selected; in view: no catalog item)'. It never names one. 'this', 'it' "
+    "and 'these' then mean the selected nodes: a question about them, their "
+    "settings, their columns or their output is 'chat', and an order for them "
+    "is 'build'. A number, a list or rows worked out from the data is still "
+    "'data'.\n\n"
+    "Examples for this rule:\n\n"
+    "(context: a flow is open; tables in the chat's context: 0)\n"
+    "(page: the Designer, 1 node selected; in view: no catalog item)\n"
+    "user: \"what does this do?\"\n"
+    "→ {\"kind\": \"chat\", \"confidence\": 0.85, \"follow\": false, \"profile\": false,\n"
+    "   \"reason\": \"asks about the selected node of the open flow\"}\n\n"
+    "(context: a flow is open; tables in the chat's context: 0)\n"
+    "(page: the Designer, 2 nodes selected; in view: no catalog item)\n"
+    "user: \"join these on customer_id\"\n"
+    "→ {\"kind\": \"build\", \"confidence\": 0.9, \"follow\": false, \"profile\": false,\n"
+    "   \"reason\": \"an order for the two selected nodes of the open flow\"}\n\n"
+).strip() + "\n"
+"""Sent in the note under a page line that says nodes are selected (:func:`page_line`), and under no other. It ends
+with a line break, so a blank line parts its examples from what follows in the note."""
+
+
+SELECTED_STEP_RULE: str = (
+    "SELECTED STEP RULE. It wins over the SELECTED NODES line on the selected nodes' output. With a node selected "
+    "and the context line saying that steps can be added, a question about what 'this step' puts out (its rows, a "
+    "total, the values left) is 'data', though it names a step. Where steps cannot be "
+    "added, a question about a step ('this step' too) or the output is 'chat'; one naming neither, or the input, stays "
+    "'data'.\n\n"
+    "Example for the SELECTED STEP RULE:\n\n"
+    "(context: a flow is open; tables in the chat's context: 0; steps can be added to the flow)\n"
+    "(page: the Designer, 1 node selected; in view: no catalog item)\n"
+    "A: \"(The person rejected this change; it is not in the flow.) I staged a change to the flow.\"\n"
+    "user: \"how many orders does this step keep?\"\n"
+    "→ {\"kind\": \"data\", \"confidence\": 0.85, \"follow\": false, \"profile\": false,\n"
+    "   \"reason\": \"a count of the selected step's output\"}\n\n"
+).strip() + "\n"
+"""Sent with :data:`SELECTED_NODES_RULE` unless the browser says no flow is open."""
+
+
+_PARTS: list[str] = re.split(r"<<(\w+)>>", f"<<always>>{_RULES}{_AFTER_A_CHAT}<<always>>{_REPLY_SHAPE}")[1:]
+
+
+def system_prompt(
+    has_flow: bool | None = None, page_name: str | None = None, page_kinds: Sequence[str] = (), chat: bool = True
+) -> str:
+    """The router's instructions, with only the rules and examples that can apply to the message.
+
+    What is left out is chosen by three facts that hold while a person works on one flow: whether a flow is open,
+    whether anything but the open flow can be on the page, and whether the message has a ``chat`` before it. A fact
+    not said sends the part. The conversation rule's part (c) goes without a chat too: it makes "clean this table" with
+    no flow open a build, not the rows of the table in view.
+
+    A provider reuses its cache for the start of a request that is the same as an earlier one. So there are few system
+    messages, and the parts a chat adds (:data:`_AFTER_A_CHAT`) come after everything a first message gets: with a
+    flow open the first message's instructions, less the closing reply shape, are the start of the next message's, and
+    with no flow open all of it but the conversation rule's own part is. Anything that changes per message (the
+    selection, what is attached, whether steps can be added) is in the note before the message instead
+    (:func:`_app_note`). So is a rule about one such fact, sent only while the note states that fact:
+    :data:`FILE_PATH_RULE` or :data:`MAYBE_FILE_PATH_RULE`, :data:`STEPS_RULE`, :data:`SELECTED_NODES_RULE` with
+    :data:`SELECTED_STEP_RULE`, and what a cut chat means (:func:`_earlier_chat_line`).
+    """
+    flow, no_flow = has_flow is not False, has_flow is not True
+    holds = {
+        "always": True,
+        "flow": flow,
+        "no_flow": no_flow,
+        "page": no_flow or page_name != "designer" or bool(page_kinds),
+        "chat": chat,
+        "no_flow_or_chat": no_flow or chat,
+        "flow_chat": flow and chat,
+        "no_flow_chat": no_flow and chat,
+    }
+    return "".join(text for when, text in zip(_PARTS[::2], _PARTS[1::2], strict=True) if holds[when])
 
 
 _KIND_WORDS: dict[str, tuple[str, str]] = {
@@ -1053,6 +1202,46 @@ def page_line(page_name: str | None, page_kinds: Sequence[str], selected_nodes: 
     return f"Page: {words or 'not named'}; in view: {in_view or 'no catalog item'}."
 
 
+def _rules_for(
+    has_flow: bool | None, page_name: str | None, selected_nodes: int, steps_addable: bool | None
+) -> list[str]:
+    """The rules that are about a fact the note states for this message, each only under the line that states it:
+    :data:`STEPS_RULE` when the context line says steps cannot be added, :data:`SELECTED_NODES_RULE` when the page
+    line says nodes are selected, and with it :data:`SELECTED_STEP_RULE` unless no flow is open. Each rule is about
+    what its line says, so with the line not written (a browser that does not say, another page) it cannot apply."""
+    rules = [STEPS_RULE] if has_flow and steps_addable is False else []
+    if page_name == "designer" and selected_nodes > 0:
+        rules.append(SELECTED_NODES_RULE)
+        if has_flow is not False:
+            rules.append(SELECTED_STEP_RULE)
+    return rules
+
+
+def _earlier_chat_line(memory: Memory) -> str:
+    """What the router is told when part of the chat is not shown: how many earlier messages are left out, or that
+    some are cut short, and that an order pointing at that part is still a build. Empty when the chat goes whole."""
+    if memory.whole:
+        return ""
+    if memory.left_out:
+        missing, about = left_out_line(memory.left_out)[1:-1], "one of them"
+    else:
+        missing, about = "Some earlier messages are cut short.", "what was cut"
+    return (
+        f"({missing} A message that points at something not shown here was about {about}; an order to build it is "
+        "still 'build'.)"
+    )
+
+
+def _app_note(lines: Iterable[str]) -> list[Message]:
+    """What the app says about this one message, as a turn of its own just before it; none when there is nothing to say.
+
+    A ``user`` turn, marked as the app's in its first line: a local model's chat template may refuse a system message
+    that is not the first, while two user turns in a row already go when the reply between them is held back.
+    """
+    said = [line for line in lines if line]
+    return [Message(role="user", content="\n".join([APP_NOTE, *said]).rstrip("\n"))] if said else []
+
+
 def time_limit(provider: Provider) -> float:
     """How long the router waits for ``provider``: the on-device model's limit; else a cold start's until this
     provider has answered once in this process, then the default."""
@@ -1061,16 +1250,31 @@ def time_limit(provider: Provider) -> float:
     return DEFAULT_TIMEOUT_SECONDS if getattr(provider, "name", None) in _answered else COLD_START_TIMEOUT_SECONDS
 
 
-def _remembered(history: Iterable[Any] | None, provider: Any = None) -> Memory:
-    room = LOCAL_HISTORY_CHARS if is_on_device(provider) else HISTORY_CHARS
-    return remember(history or (), room, HISTORY_TURN_CHARS)
+def _window_left(beside: int, max_tokens: int) -> int:
+    """How many characters the on-device model's window has left beside ``beside`` of them and room for the reply, as
+    :func:`flowfile_core.ai.chat_routes._chat_that_fits` counts it."""
+    from flowfile_core.ai.local_model.manager import get_ctx_size
+
+    return (get_ctx_size() - max_tokens) * LOCAL_CHARS_PER_TOKEN - beside
 
 
-def history_sent(history: Iterable[Any] | None, provider: Any = None) -> list[Turn]:
-    """The earlier turns the model reads of ``history`` (:func:`flowfile_core.ai.memory.remember`): the whole chat in
-    :data:`HISTORY_CHARS` (:data:`LOCAL_HISTORY_CHARS` for the on-device model), so a message can point at anything
-    said in it. System messages are dropped, since the classifier has its own."""
-    return _remembered(history, provider).turns
+def _message_that_fits(message: str, provider: Any, beside: int, max_tokens: int) -> str:
+    """``message``, for the on-device model without its middle when it is longer than the window has left beside
+    ``beside`` characters: a request over the window is refused whole, and the message then reads as a chat. At least
+    :data:`LOCAL_MESSAGE_CHARS` of it go."""
+    if not is_on_device(provider):
+        return message
+    return without_middle(message, max(_window_left(beside, max_tokens), LOCAL_MESSAGE_CHARS))
+
+
+def _history_room(provider: Any, beside: int, max_tokens: int) -> int:
+    """How many characters of the chat go beside the ``beside`` characters of instructions, notes and message:
+    :data:`HISTORY_CHARS`, and for the on-device model what its window has left (:func:`_window_left`), at most
+    :data:`LOCAL_HISTORY_CHARS`. The last turn keeps an old reply's length even then: a bare "yes" says nothing
+    without it."""
+    if not is_on_device(provider):
+        return HISTORY_CHARS
+    return max(min(_window_left(beside, max_tokens), LOCAL_HISTORY_CHARS), OLD_REPLY_CHARS)
 
 
 def _coerce_kind(raw: object) -> ClassifiedKind | None:
@@ -1141,14 +1345,21 @@ async def classify_intent(
     page_kinds: Sequence[str] = (),
     selected_nodes: int = 0,
     steps_addable: bool | None = None,
+    chat_before: bool = False,
+    sent: list[Turn] | None = None,
+    message_sent: list[str] | None = None,
 ) -> IntentClassification:
     """Classify ``message`` as ``build`` / ``chat`` / ``ambiguous`` / ``data`` / ``catalog`` / ``dashboard`` /
     ``node`` / ``undo``; a model call is counted in ``usage``.
 
     ``has_flow``, ``sources_in_context`` and ``steps_addable`` go to the model as one context line, and ``page_name``
     with the kinds in view and the Designer's count of ``selected_nodes`` as the page line (:func:`page_line`);
-    nothing else about the page. A call the provider answered, even with an answer that does not read, counts for
-    :func:`time_limit`.
+    nothing else about the page. Both are in the note before the message (:func:`_app_note`), followed by the
+    rules that are about what it says (:func:`_rules_for`), and the instructions are those that can apply there
+    (:func:`system_prompt`). ``chat_before`` says the message has a chat before it of which
+    no turn may be in ``history``. A call the provider answered, even with an answer that does not read, counts for
+    :func:`time_limit`. ``sent`` receives the earlier turns the model was given and ``message_sent`` the message as
+    it was given it, for the record.
 
     The contract is *fail-quiet*: any provider failure / timeout / parse
     error returns ``IntentClassification(kind="chat", confidence=0.0,
@@ -1158,10 +1369,14 @@ async def classify_intent(
     via :func:`verdict_for`.
 
     ``history`` carries the chat before the message, oldest first
-    (:func:`history_sent` cuts it to a size, and the model is told how
-    many messages that left out). Conversation context is decisive for
+    (:func:`_history_room` says to what size it is cut, and the model is told how
+    many messages that left out, or that some are cut short, with what
+    that means for a message that points at them: :func:`_earlier_chat_line`).
+    A message that names a file by its path gets :data:`FILE_PATH_RULE` in
+    the same note, one that may name one :data:`MAYBE_FILE_PATH_RULE`. Conversation context is decisive for
     short follow-ups like *"can you implement?"* — the LLM's verdict
-    flips with the prior assistant turn.
+    flips with the prior assistant turn. For the on-device model a message its window cannot hold goes without its
+    middle (:func:`_message_that_fits`).
 
     When ``provider`` is ``None`` the LLM is skipped entirely and the
     caller gets a chat fallback so the chat drawer keeps working when
@@ -1181,33 +1396,45 @@ async def classify_intent(
             reason="no provider available for classifier; defaulting to chat",
         )
 
-    lines = (
+    history = list(history or ())
+    lines = [
         _context_line(has_flow, sources_in_context, steps_addable),
         page_line(page_name, page_kinds, selected_nodes),
-    )
-    context = "\n".join(line for line in lines if line)
-    if has_flow and flow_output_available and not sources_in_context:
-        context += (
-            "\nThe assistant can read the selected step or final flow output directly. This overrides the STEPS RULE. "
-            "Choose 'data' for questions about those rows, values or counts, even when steps cannot be added. "
-            "A follow-up changing a previous calculation is 'data' with follow true. "
-            "Only choose 'build' when the user asks to change the flow."
-        )
+    ]
     if files_in_context:
-        context += (
-            f"\nOf those sources, {files_in_context} are attached files. Only 'data' can read their schemas. "
+        lines.append(
+            f"Of those sources, {files_in_context} are attached files. Only 'data' can read their schemas. "
             "For a question about the columns, names or types of an attached file, including "
             "'What columns does this file have?', choose 'data' with profile false. "
             "For an overview of the whole file keep the profile rule. General how-to questions stay 'chat'."
         )
+    lines += _rules_for(has_flow, page_name, selected_nodes, steps_addable)
+    if has_flow and flow_output_available and not sources_in_context:
+        lines.append(
+            "The assistant can read the selected step or final flow output directly. This overrides the STEPS RULE. "
+            "Choose 'data' for questions about those rows, values or counts, even when steps cannot be added. "
+            "A follow-up changing a previous calculation is 'data' with follow true. "
+            "Only choose 'build' when the user asks to change the flow."
+        )
     if _names_path(message):
-        context += "\nThe message names a file by its path, so the FILE PATH RULE applies when it asks to read it."
-    memory = _remembered(history, provider)
-    if memory.left_out:
-        context += f"\n{left_out_line(memory.left_out)}"
+        lines.append(FILE_PATH_RULE)
+    elif _may_name_path(message):
+        lines.append(MAYBE_FILE_PATH_RULE)
+    said = any(turn.role in ("user", "assistant") and (turn.content or "").strip() for turn in history)
+    chat = said or chat_before
+    system = system_prompt(has_flow, page_name, page_kinds, chat)
+    beside = len(system) + sum(map(len, lines)) + EARLIER_CHAT_LINE_CHARS
+    message = _message_that_fits(message, provider, beside + (OLD_REPLY_CHARS if said else 0), max_tokens)
+    memory = remember(history, _history_room(provider, beside + len(message), max_tokens), HISTORY_TURN_CHARS)
+    lines.append(_earlier_chat_line(memory))
+    if sent is not None:
+        sent.extend(memory.turns)
+    if message_sent is not None:
+        message_sent.append(message)
     llm_messages: list[Message] = [
-        Message(role="system", content=f"{_LLM_SYSTEM_PROMPT}\n\n{context}" if context else _LLM_SYSTEM_PROMPT),
+        Message(role="system", content=system),
         *[Message(role=turn.role, content=turn.content) for turn in memory.turns],
+        *_app_note(lines),
         Message(role="user", content=message),
     ]
 
@@ -1355,6 +1582,7 @@ __all__ = [
     "message_preview",
     "now_ms",
     "page_line",
+    "system_prompt",
     "time_limit",
     "verdict_for",
 ]

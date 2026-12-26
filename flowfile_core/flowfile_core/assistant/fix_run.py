@@ -5,7 +5,8 @@ asks for, the same messages in one model call (:func:`model.call`) under the ass
 (:func:`model.wall_seconds`); a call that outlasts it abstains with ``timeout``. The answer carries the body that starts
 the staged agent on that node, so the fix ends in the diff preview for the person to accept or reject. Each request is
 a ``fix_run`` task: the node in its state, the model's words as ``model_said``, the error as its result detail (kept 24
-hours), and the person's verdict on it like on an answer.
+hours), and the person's verdict on it like on an answer. As for ``/ai/explain_run_failure``, the node reference holds
+one line for every node type and the whole entry only for the node types the call sends (``reference_for_flow``).
 
 What is sent follows the data rule the ask follows. The flow's structure always goes; where
 :func:`flowfile_core.ai.data_rule.may_send_values` says no (the person's switch off for a cloud model, or the server's
@@ -22,17 +23,23 @@ column is kept back, else only its Polars exception class does, to the model and
 text went whole.
 
 The chat the fix is asked in (``history``) goes with it, so the fix keeps what the person asked for: to the model that
-explains it as ``## The chat so far``, under the data rule and cut to :data:`CHAT_CHARS`, and to the staged agent as the
+explains it as ``## The chat so far``, under the data rule, the older replies short and cut to :data:`CHAT_CHARS`
+(``memory.remember(short_replies=True)``), and to the staged agent as the
 ``history`` of its start body, which ``/ai/agent/start`` puts through the same rule. The paths of the files attached in
 the chat go to both; a Read step whose file is not there gets the attached file of the same name named as its repair
 (:func:`missing_files`).
+
+How a formula reads dates is said to the model that explains only when the failure is about a date
+(:func:`date_advice`), in the formula check's own words. The staged agent is not told here: it gets that advice with
+the formula functions when it fills a Formula step, or changes a step of a flow that holds formula text.
 """
 
 from __future__ import annotations
 
 import asyncio
 import os
-from collections.abc import Sequence
+import re
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -41,10 +48,11 @@ from fastapi import HTTPException
 from flowfile_core.ai import data_rule, record
 from flowfile_core.ai.assist_stream import node_source
 from flowfile_core.ai.context import render_prompt_context
-from flowfile_core.ai.context.builder import CONTEXT_SAMPLE_ROWS
+from flowfile_core.ai.context.builder import CONTEXT_SAMPLE_ROWS, writes_formula
 from flowfile_core.ai.memory import ChatTurn, remember
 from flowfile_core.ai.providers import LOCAL_PROVIDER_ID, Message
 from flowfile_core.ai.run_failure_routes import _compose_failure_user_message, _resolve_error_message
+from flowfile_core.ai.tools.formula_check import FORMULA_PITFALLS, formula_advice
 from flowfile_core.assistant import ask, model, tasks
 from flowfile_core.fileExplorer import workspace
 from shared.path_utils import is_cloud_path, is_url
@@ -60,14 +68,15 @@ LOCAL_CHAT_CHARS = 3000
 CHAT_TURN_CHARS = 1000
 MAX_FILES = 10
 KEEP_REQUEST = (
-    "Keep what the person asked for in the chat: repair the way this step does it. Never go back to a version they "
-    "complained about, corrected or rejected, and never drop the part of the request that fails."
+    "The fix must still do what the person asked for in the chat. Do not go back to a version they corrected or "
+    "rejected, and do not leave out the part that fails."
 )
-DATE_FORMATS = (
-    "In a Flowfile formula, to_date([c]) and to_date([c], format) give a missing value, with no error, for text that "
-    "does not fit the format. When a column mixes formats, try them one after the other: "
-    "coalesce(to_date([c]), to_date([c], '%d/%m/%Y')). Say so when some values fit none."
+UNREAD_DATES = "Say so when some values fit none of the formats."
+_ABOUT_A_DATE = re.compile(
+    r"(?<![A-Za-z])(?i:date)|(?<=[a-z])Date|(?i:strptime|\b(?:year|month|day|week|quarter)\b|\.dt\.|%[dmyhs])"
 )
+"""The formula check's own date pattern, with ``date`` only where a word starts or a capital starts it inside a name:
+``order_date``, ``to_date``, ``Datetime`` and ``OrderDate`` are about a date, ``update`` and ``validate`` are not."""
 NEXT_STEP = "Accept or reject the fix the assistant stages."
 
 REASONS: dict[str, tuple[str, str]] = {
@@ -149,6 +158,34 @@ def _files_text(files: Sequence[str], missing: Sequence[tuple[int, str, str]]) -
     return "\n\n".join(parts)
 
 
+def _texts(value: Any) -> Iterator[str]:
+    """The text values in a step's settings, whatever they are nested in; never a field's name."""
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, dict):
+        for inner in value.values():
+            yield from _texts(inner)
+    elif isinstance(value, list | tuple):
+        for inner in value:
+            yield from _texts(inner)
+
+
+def date_advice(node: Any, error: str) -> str:
+    """How a Flowfile formula reads dates, for the model that explains a failure, in the formula check's own words:
+    only when that check picks its date advice for the run's ``error`` or the text in the failing step's settings, and
+    one of the two names a date as a word (:data:`_ABOUT_A_DATE`), so the letters of ``update`` or ``validate`` send
+    nothing. Empty for any other failure, and for a step that holds formula text, whose prompt already lists the
+    advice with the formula functions. ``error`` is read here and not sent."""
+    if writes_formula(node):
+        return ""
+    settings = getattr(node, "setting_input", None)
+    held = " ".join(_texts(settings.model_dump())) if hasattr(settings, "model_dump") else ""
+    picked, on_dates = formula_advice(error, held), formula_advice("to_date")
+    if picked == FORMULA_PITFALLS or on_dates not in picked or not _ABOUT_A_DATE.search(f"{error} {held}"):
+        return ""
+    return f"In a Flowfile formula: {on_dates} {UNREAD_DATES}"
+
+
 def failed_node(flow: Any, node_id: int | None) -> int | None:
     """The first node that failed in the flow's last run, or ``node_id`` when it failed there; ``None`` otherwise."""
     run = flow.latest_run_info
@@ -189,15 +226,20 @@ def prepare(
         send_values=share,
         kept_columns=set(kept),
         user_id=user_id,
+        reference_for_flow=True,
     )
     label = getattr(node, "name", None) or getattr(node, "node_type", None) or f"node-{node_id}"
     error_sent = data_rule.without_names(data_rule.error_for_model(error, share, kept), kept)
     chat = remember(
-        data_rule.turns_that_may_go(history, share, kept), LOCAL_CHAT_CHARS if local else CHAT_CHARS, CHAT_TURN_CHARS
+        data_rule.turns_that_may_go(history, share, kept),
+        LOCAL_CHAT_CHARS if local else CHAT_CHARS,
+        CHAT_TURN_CHARS,
+        short_replies=True,
     )
     files = attached_files(files, user_id)
     missing = missing_files(flow, files, user_id)
-    told = [ask.chat_so_far(chat), KEEP_REQUEST if chat.turns else "", _files_text(files, missing), DATE_FORMATS]
+    dates = date_advice(node, error)
+    told = [ask.chat_so_far(chat), KEEP_REQUEST if chat.turns else "", _files_text(files, missing), dates]
     before = "\n\n".join([data_rule.without_names(ctx.user, kept), *(text for text in told if text)])
     user = _compose_failure_user_message(rendered_user=before, node_label=label, node_id=node_id, error_text=error_sent)
     messages = [Message(role="system", content=ctx.system), Message(role="user", content=user)]
@@ -247,7 +289,6 @@ def agent_prompt(failure: Failure, explanation: str) -> str:
     closing = [
         *([files] if files else []),
         *([KEEP_REQUEST] if failure.history else []),
-        DATE_FORMATS,
         "Change only what the error needs, so the flow runs.",
     ]
     said = "What went wrong, as explained to the user:\n\n"

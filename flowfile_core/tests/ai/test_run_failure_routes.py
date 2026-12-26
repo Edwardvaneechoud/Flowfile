@@ -508,6 +508,9 @@ def test_explain_run_failure_local_provider_takes_on_device_prompt(
         assert "- Filter data (Transformations):" in system
         assert "### filter" not in system
     else:
-        assert "auto-switch to agent mode" in system
+        assert "auto-switch to agent mode" not in system
         assert "### filter" in system
         assert "Simple build" not in system
+        # the whole entry of the node types the call sends, one line for every other
+        assert "### manual_input" in system and "### sort" not in system and "### join" not in system
+        assert "- Sort data (Transformations):" in system and "- Join (Combine Operations):" in system

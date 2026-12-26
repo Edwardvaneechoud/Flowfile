@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+import itertools
 import json
 import re
 from collections.abc import Callable, Iterator
@@ -15,6 +16,7 @@ from fastapi.testclient import TestClient
 from flowfile_core import flow_file_handler, main
 from flowfile_core.ai import agent_routes, diff, diff_checks, record, sessions
 from flowfile_core.ai.agents import one_call
+from flowfile_core.ai.context import catalog_targets
 from flowfile_core.ai.local_model import code_build
 from flowfile_core.ai.providers.base import ChatResponse, ToolCall, Usage
 from flowfile_core.auth.jwt import get_current_active_user
@@ -57,7 +59,7 @@ def _editing(edit: Callable[[str], str]) -> Callable[[list[Any]], str]:
     """A reply that sends back the canvas block it was shown, changed by ``edit``."""
 
     def reply(messages: list[Any]) -> str:
-        block = _BLOCK.search(messages[-1].content)
+        block = _BLOCK.search(messages[-1].content.rpartition(f"{one_call.REQUEST_HEADING}\n")[2])
         return f"```python\n# Changed as asked.\n{edit(block.group(1) if block else '')}\n```"
 
     return reply
@@ -163,8 +165,13 @@ def _staged(events: list[tuple[str, dict[str, Any]]]) -> dict[str, Any]:
     return complete["diff_payload"]
 
 
+def _is_one_call(messages: list[Any]) -> bool:
+    """Whether a call's system message is the one-call path's, whichever of its sections it carries."""
+    return messages[0].content.startswith(one_call.prompt_sections()[0][1])
+
+
 def _uses_one_call(provider: _Scripted) -> bool:
-    return any(messages[0].content == one_call.system_prompt() for messages, _ in provider.calls)
+    return any(_is_one_call(messages) for messages, _ in provider.calls)
 
 
 def test_an_edited_line_changes_that_node_and_the_canvas_only_on_accept(client, opened, monkeypatch):
@@ -336,7 +343,7 @@ def test_a_new_catalog_read_in_the_reply_is_refused_and_the_run_takes_the_stages
 
     assert _closing(events)["fallback_reason"] == one_call.DID_NOT_BUILD
     repair = provider.calls[1][0][-1].content
-    assert repair.startswith("Your script failed") and one_call.CATALOG_READ_REASON in repair
+    assert repair.rpartition("\n\n")[2].startswith("Your script failed") and one_call.CATALOG_READ_REASON in repair
 
 
 def test_a_catalog_read_is_taken_only_as_the_canvas_has_it():
@@ -464,7 +471,7 @@ def test_with_values_off_the_repair_round_quotes_no_line_of_a_file(client, opene
     _start(client, monkeypatch, provider, skip_plan=True)
 
     repair = provider.calls[1][0][-1].content
-    assert repair.startswith("Your script failed")
+    assert repair.rpartition("\n\n")[2].startswith("Your script failed")
     assert "HEADERCANARY" not in repair and "left out" in repair
 
 
@@ -506,7 +513,7 @@ def test_a_follow_up_of_a_one_call_run_stays_on_the_one_call_path(client, opened
     assert "## Request\nsort the other way\n" in f"{asked}\n"
     assert _closing(typed)["path"] == "one_call"
     assert len(provider.calls) == 3
-    assert all(messages[0].content == one_call.system_prompt() for messages, _ in provider.calls)
+    assert all(_is_one_call(messages) for messages, _ in provider.calls)
 
 
 def _named_canvas() -> FlowGraph:
@@ -615,16 +622,16 @@ def test_a_request_the_calls_cannot_do_goes_on_with_the_agent_that_sees_every_st
     flow = opened(_plain_canvas())
 
     def reply(messages: list[Any]) -> str:
-        if messages[0].content != one_call.system_prompt():
+        if not _is_one_call(messages):
             return "Which step should I add?"
         if not asked_twice:
-            return '```json\n{"needs_other_steps": "Puts two tables under each other."}\n```'
+            return '```json\n{"needs_other_steps": "Puts two tables under each other.", "steps": ["union"]}\n```'
         return _unchanged(messages)
 
     provider = _Scripted(_STRONG, reply)
     closing = _closing(_start(client, monkeypatch, provider, send_values=True, skip_plan=True))
 
-    asked = [messages for messages, _ in provider.calls if messages[0].content == one_call.system_prompt()]
+    asked = [messages for messages, _ in provider.calls if _is_one_call(messages)]
     assert len(asked) == (2 if asked_twice else 1)
     assert closing["path"] == "staged" and closing["fallback_reason"] == one_call.OTHER_STEPS
     session = sessions.get_session(closing["session_id"])
@@ -952,7 +959,7 @@ def test_a_follow_up_of_a_session_that_keeps_its_messages_gets_what_was_said_sin
     opened(_plain_canvas())
 
     def reply(messages: list[Any]) -> str:
-        if messages[0].content == one_call.system_prompt():
+        if _is_one_call(messages):
             return '```json\n{"needs_other_steps": "Puts two tables under each other."}\n```'
         return "Which step should I add?"
 
@@ -1167,7 +1174,7 @@ def test_a_script_that_cannot_be_fixed_may_hand_the_request_over_in_its_repair_r
     opened(_plain_canvas())
 
     def reply(messages: list[Any]) -> str:
-        if messages[0].content != one_call.system_prompt():
+        if not _is_one_call(messages):
             return "Which step should I add?"
         if one_call.CANNOT_FIX in messages[-1].content:
             return '```json\n{"needs_other_steps": "Groups by the month of a date."}\n```'
@@ -1328,16 +1335,22 @@ def test_a_run_the_quick_path_cannot_serve_goes_to_the_agent_that_sees_every_ste
 
 _EXAMPLE_DATA = {
     "orders": {
-        "order_id": [1, 2], "shop_id": [1, 2], "customer_id": [1, 2], "city": ["A", "B"], "status": ["paid", "open"],
-        "amount": [1.5, 2.0], "order_date": ["2026-01-02 10:00:00", "2026-02-03 11:00:00"], "sku": ["P1", "P2"],
-        "price": [12.0, 75.0], "reduction": [5, 25],
+        "order_id": [1, 2], "shop_id": [1, 2], "city": ["A", "B"], "status": ["paid", "open"], "amount": [1.5, 2.0],
+        "order_date": ["2026-01-02 10:00:00", "2026-02-03 11:00:00"],
     },
-    "products": {"sku": ["P1", "P1"], "category": ["Furniture", None]},
-    "customers": {"id": [1, 2], "country": ["NL", None], "segment": ["x", "y"]},
-    "bank": {"booked": ["2026-01-03", "05/01/2026"], "amount": ["1.632,36", "93,57"], "direction": ["in", "out"]},
+    "rides": {
+        "started": ["2024-03-01 06:12:00", "2025-08-30 21:40:00"], "station": ["ST-A", "ST-B"], "fare": [2.4, 18.0],
+        "concession": [0, 20],
+    },
+    "stations": {"station": ["ST-A", "ST-A"], "district": ["Harbour", None]},
+    "tickets": {"id": [1, 2], "team": ["Supp", None], "channel": ["x", "y"]},
+    "bills": {
+        "sent": ["2025-11-28", "25/11/2025"], "billed": ["2.480,00", "316,75"], "document": ["invoice", "credit note"],
+    },
     "visits": {"visit_id": [1], "page": ["p"], "seconds": [3]},
     "pages": {"page": ["p"], "section": ["s"]},
 }  # fmt: skip
+_SEMICOLON_FILES = {"rides", "bills"}
 
 
 def _prompt_examples() -> list[str]:
@@ -1349,7 +1362,7 @@ def _prompt_examples() -> list[str]:
 @pytest.mark.parametrize("script", _prompt_examples(), ids=lambda s: s.splitlines()[0][2:60])
 def test_every_example_of_the_prompt_builds_as_listed_steps(script, opened, tmp_path):
     for name, columns in _EXAMPLE_DATA.items():
-        separator = ";" if name == "bank" or 'orders.csv", separator=";"' in script and name == "orders" else ","
+        separator = ";" if name in _SEMICOLON_FILES else ","
         pl.DataFrame(columns).write_csv(tmp_path / f"{name}.csv", separator=separator)
     script = re.sub(r'"(?:/data/)?(\w+)\.csv"', lambda m: json.dumps(str(tmp_path / f"{m.group(1)}.csv")), script)
     flow = opened(FlowGraph(flow_settings=_settings(), name="empty"))
@@ -1366,6 +1379,11 @@ def test_every_example_of_the_prompt_builds_as_listed_steps(script, opened, tmp_
     outcome = one_call._read_reply(f"```python\n{script}```", "stop", flow=flow, session=session, prepared=prepared)
     assert outcome.graph_diff.additions
     assert not {a.node_type for a in outcome.graph_diff.additions} & {"polars_code", "sql_query"}
+
+
+def test_the_examples_read_the_files_the_test_writes_for_them():
+    read = {name for script in _prompt_examples() for name in re.findall(r'"(?:/data/)?(\w+)\.csv"', script)}
+    assert read == set(_EXAMPLE_DATA)
 
 
 def test_a_chained_when_and_a_formula_without_a_type_are_rewritten_in_place():
@@ -1543,6 +1561,37 @@ def test_the_summary_names_no_value_when_values_may_not_go(opened, tmp_path):
     assert diff_checks.summary(change, flow, values=False) == "Changes 1 step: Filter data."
 
 
+@pytest.mark.parametrize(
+    ("rule", "said"),
+    [
+        ({}, "Removes 1 step: Sort data (Sort by amount desc)."),
+        ({"send_values": False}, "Removes 1 step: Sort data."),
+        ({"kept_columns": ["amount"]}, "Removes 1 step: Sort data."),
+    ],
+)
+def test_a_one_call_change_quotes_settings_only_while_values_may_go_and_nothing_is_kept_back(opened, rule, said):
+    """The rationale goes back to a model as chat history, so the rule is asked again when the change is closed."""
+    flow = opened(_plain_canvas())
+    session = sessions.AgentSession(
+        flow_id=_FLOW_ID,
+        user_id=1,
+        user_prompt="drop the sort",
+        provider_name="openai",
+        snapshot=sessions.GraphSnapshot(flow_id=_FLOW_ID, node_ids=(1, 2, 3)),
+        send_values=True,
+    )
+    prepared = one_call.prepare(flow, session)
+    for name, value in rule.items():
+        setattr(session, name, value)
+    script = next(iter(prepared.cells)).code.replace('.sort(["amount"], descending=[True])', "")
+    reply = f"```python\n# Leaves out the sort.\n# removes: ordered_3\nimport flowfile as ff\n{script}\n```"
+
+    change = one_call._read_reply(reply, "stop", flow=flow, session=session, prepared=prepared).graph_diff
+
+    assert change.summary == said and change.model_note == "Leaves out the sort."
+    assert change.rationale == f"{said}\nThe model's note: Leaves out the sort."
+
+
 def test_the_record_names_the_flows_own_file_whose_values_went(client, opened, monkeypatch, tmp_path):
     opened(_file_canvas(_amounts(tmp_path)))
     provider = _Scripted(_STRONG, _editing(lambda block: block.replace("> 1", "> 2")))
@@ -1586,3 +1635,687 @@ def test_whether_a_bare_name_is_a_file_of_the_server_changes_nothing(monkeypatch
     script = 'n = ff.read_csv("notes.csv")'
     flow = FlowGraph(flow_settings=_settings(), name="empty")
     assert one_call._with_whole_paths(script, flow, prepared) == 'n = ff.read_csv("/home/me/notes.csv")'
+
+
+def _prepared(flow: FlowGraph, prompt: str = "x", **given: Any) -> one_call.Prepared:
+    session = sessions.AgentSession(
+        user_id=_USER.id,
+        flow_id=_FLOW_ID,
+        user_prompt=prompt,
+        provider_name="openai",
+        snapshot=sessions.capture_graph_snapshot(flow),
+        **{"send_values": True, **given},
+    )
+    return one_call.prepare(flow, session)
+
+
+def _reads(*paths: str) -> FlowGraph:
+    graph = FlowGraph(flow_settings=_settings(), name="reads")
+    for node_id, path in enumerate(paths, 1):
+        received = input_schema.ReceivedTable.create_from_path(path, "csv")
+        graph.add_read(input_schema.NodeRead(flow_id=_FLOW_ID, node_id=node_id, received_file=received))
+    return graph
+
+
+def test_the_sections_of_the_prompt_are_those_the_code_chooses_from():
+    marks = {when for when, _ in one_call.prompt_sections()}
+    every = one_call.applying(None)
+    whole = one_call.Prepared(
+        fingerprint="",
+        imports="",
+        block="x",
+        menu="(String)",
+        fixed={"x": "x"},
+        facts="x",
+        values_shown=True,
+        schemas=["General.default"],
+        provenance={"a": [("read", 1), ("catalog_writer", 2)]},
+    )
+    assert every == marks == one_call.applying(whole) | {"save"}
+    assert "<!--" not in one_call.system_prompt()
+    assert _marks(one_call.system_prompt()) == marks
+    first, second = one_call.system_prompt(whole), one_call.of_the_message(whole)
+    assert _marks(first) | _marks(second) == marks - {"save"} and _marks(second) == {"menu", "facts", "values"}
+    assert not _marks(first) & _marks(second) and second.startswith(f"{one_call.MORE_HEADING}\nThese apply because")
+    assert "\n\nIt is read from the sources themselves" in second and "\n- Leave the section out" in second
+    assert not one_call._OF_THE_DATA - marks and one_call._unsent_rules(whole) == ""
+
+
+def _marks(text: str) -> set[str]:
+    """The conditions of the prompt whose parts ``text`` holds."""
+    return {when for when, part in one_call.prompt_sections() if part.strip("\n") in text}
+
+
+def test_no_section_of_the_prompt_is_empty():
+    """A marker with no text under it is a condition that decides nothing."""
+    assert all(part.strip() for _, part in one_call.prompt_sections())
+
+
+_OF_AN_EMPTY_CANVAS = {"dates", "look_up", "typed_text"}
+"""What an empty canvas gets beside the general rules: what it will read cannot be told, since its request may name a
+file without the whole path, type its tables or name a kind of file that is not read."""
+
+
+def test_an_empty_canvas_gets_no_rules_for_a_flow_and_keeps_the_general_ones(opened):
+    prepared = _prepared(opened(FlowGraph(flow_settings=_settings(), name="empty")))
+    assert one_call.applying(prepared) == {"always", *_OF_AN_EMPTY_CANVAS}
+    assert one_call.of_the_message(prepared) == ""
+    text = one_call.system_prompt(prepared)
+    for general in (
+        "in the language the request is written in",
+        "To count the rows of a step",
+        "skips missing values",
+        "gives 0 for the group where it is missing",
+        "A join does not keep the order of the rows",
+        "gives 1 to 12, the same in every year",
+        'write_mode="error"',
+        "`<name>` is the last step that holds what was asked",
+        '"steps": ["union"]',
+        "does not say how a rate is written",
+        'priced.join(stations, left_on="station", right_on="station", how="left")',
+        "coalesce(to_date([sent]), to_date([sent], '%d/%m/%Y'))",
+    ):
+        assert general in text, general
+    for of_a_flow in ("`# removes: name`", "ff.fixed_step(", "**Undo** in the toolbar"):
+        assert of_a_flow not in text, of_a_flow
+    for of_shown_data in ("It is read from the sources themselves", "Read a rate's values here", "put the spellings"):
+        assert of_shown_data not in text, of_shown_data
+
+
+def test_no_language_and_none_of_three_removed_sentences_is_named():
+    text = one_call.system_prompt()
+    for gone in ("Dutch", "catalogus", "a period without rows", "$1,200.50", "The first and the last of two words"):
+        assert gone not in text, gone
+    assert "- .rename(" in text
+
+
+@pytest.mark.parametrize(
+    ("columns", "applies"),
+    [
+        ({"id": [1, 2], "amount": [1.5, 2.5]}, set()),
+        ({"id": [1, 2], "city": ["Utrecht", "Delft"]}, {"spelling"}),
+        ({"id": [1, 2], "item": ["K1", "K2"]}, {"spelling", "dates"}),
+        ({"id": [1, 2], "paid": ["$1,200", "$3"]}, {"spelling", "dates", "typed_text"}),
+        ({"id": [1, 2], "price": ["12 EUR", "7 EUR"]}, {"spelling", "dates", "typed_text"}),
+        ({"id": [1, 2], "seen": ["3 Jan 2026", "4 Jan 2026"]}, {"spelling", "dates", "typed_text"}),
+        ({"id": [1, 2], "seen": ["Jan 3, 2026", "Feb 4, 2026"]}, {"spelling", "dates", "typed_text"}),
+        ({"id": [1, 2], "seen": ["March 2026", "April 2026"]}, {"spelling", "dates", "typed_text"}),
+        ({"id": [1, 2], "price": ["EUR 12", "USD 1200"]}, {"spelling", "dates", "typed_text"}),
+        ({"id": [1, 2], "price": ["kr 100", "kr 7"]}, {"spelling", "dates", "typed_text"}),
+        ({"id": [1, 2], "room": ["ST-12", "A4"]}, {"spelling", "dates"}),
+        ({"id": [1, 2], "gone": [None, None], "city": ["a", "b"]}, {"spelling", "dates", "typed_text"}),
+    ],
+)
+def test_the_examples_follow_what_the_sources_hold(opened, tmp_path, columns, applies):
+    path = tmp_path / "one.csv"
+    pl.DataFrame(columns).write_csv(path)
+    prepared = _prepared(opened(_reads(str(path))))
+    assert one_call.applying(prepared) == {"always", "canvas", "facts", "values", *applies}
+    assert _marks(one_call.system_prompt(prepared)) == one_call.applying(prepared)
+    assert one_call.of_the_message(prepared) == ""
+
+    both = _prepared(opened(_reads(str(path), str(path))))
+    assert one_call.applying(both) == {"always", "canvas", "facts", "values", "look_up", *applies}
+    assert "look_up" in _marks(one_call.system_prompt(both)) and one_call.of_the_message(both) == ""
+
+
+def test_a_date_column_brings_what_a_month_number_is_and_no_example_on_text(opened, tmp_path):
+    import datetime
+
+    path = tmp_path / "days.parquet"
+    days = [datetime.date(2025, 1, 2), datetime.date(2026, 1, 3)]
+    pl.DataFrame({"day": days, "amount": [1.5, 2.5]}).write_parquet(path)
+    graph = FlowGraph(flow_settings=_settings(), name="days")
+    received = input_schema.ReceivedTable.create_from_path(str(path), "parquet")
+    graph.add_read(input_schema.NodeRead(flow_id=_FLOW_ID, node_id=1, received_file=received))
+    prepared = _prepared(opened(graph))
+    assert one_call.applying(prepared) == {"always", "canvas", "facts", "values", "dates"}
+    text = one_call.system_prompt(prepared)
+    assert "gives 1 to 12, the same in every year" in text
+    assert not _EXAMPLES & _marks(text)
+
+
+def test_how_to_read_the_data_goes_only_with_the_data(opened, tmp_path):
+    path = tmp_path / "one.csv"
+    pl.DataFrame({"id": [1, 2], "amount": [1.5, 2.5]}).write_csv(path)
+    flow = opened(_reads(str(path)))
+    told = _prepared(flow)
+    assert told.facts and "facts" in one_call.applying(told)
+    for said in ("It is read from the sources themselves", "the key of a join repeats", "Read a rate's values here"):
+        assert said in one_call.system_prompt(told), said
+    assert "**Undo** in the toolbar" in one_call.system_prompt(told)
+    with pytest.MonkeyPatch.context() as patched:
+        patched.setattr(one_call.source_facts, "facts_of", lambda *_a, **_kw: {})
+        untold = _prepared(flow)
+    assert not untold.facts and "facts" not in one_call.applying(untold)
+    assert "It is read from the sources themselves" not in one_call.system_prompt(untold)
+    assert "Leave the section out of your reply." not in one_call.system_prompt(untold)
+
+
+_EXAMPLES = {"look_up", "spelling", "typed_text"}
+_MAY_NEED = _EXAMPLES | {"dates"}
+
+
+def test_a_source_that_is_not_told_of_sends_the_examples_it_may_need(opened, tmp_path, monkeypatch):
+    path = tmp_path / "one.csv"
+    pl.DataFrame({"id": [1, 2]}).write_csv(path)
+    flow = opened(_reads(str(path)))
+    assert not _MAY_NEED & one_call.applying(_prepared(flow))
+    monkeypatch.setattr(one_call.source_facts, "facts_of", lambda *_a, **_kw: {})
+    assert _MAY_NEED <= one_call.applying(_prepared(flow))
+    monkeypatch.undo()
+    monkeypatch.setattr(one_call.source_facts, "MAX_COLUMNS", 1)
+    assert _MAY_NEED <= one_call.applying(_prepared(flow))
+
+
+def test_a_named_file_that_cannot_be_read_sends_the_examples_it_may_need(opened, tmp_path):
+    path = tmp_path / "one.csv"
+    pl.DataFrame({"id": [1, 2]}).write_csv(path)
+    prepared = _prepared(opened(_reads(str(path))), f"join {tmp_path / 'gone.csv'} to it")
+    assert not prepared.files
+    assert _MAY_NEED <= one_call.applying(prepared)
+
+
+def test_a_writer_at_the_end_hides_no_data_and_a_code_step_does(opened, tmp_path):
+    path = tmp_path / "amounts.csv"
+    pl.DataFrame({"id": [1, 2], "amount": [1.5, 2.5]}).write_csv(path)
+    written = _prepared(opened(_file_canvas(str(path), writer=str(tmp_path))))
+    assert written.fixed and not written.hidden and written.all_told
+    assert one_call.applying(written) == {"always", "canvas", "steps", "fixed", "facts", "values"}
+
+    coded = _prepared(opened(_with_code_step()))
+    assert coded.fixed and coded.hidden and not coded.all_told
+    assert _MAY_NEED <= one_call.applying(coded)
+
+
+def test_every_choice_of_sections_reads_as_one_document(monkeypatch):
+    marks = sorted({when for when, _ in one_call.prompt_sections()} - {"always"})
+    monkeypatch.setattr(one_call, "other_steps", lambda: "`union`.")
+    monkeypatch.setattr(one_call, "available_calls", lambda _saves=True: "calls")
+    for size in range(len(marks) + 1):
+        for some in itertools.combinations(marks, size):
+            if ("fixed" in some and "canvas" not in some) or ("values" in some and "facts" not in some):
+                continue
+            monkeypatch.setattr(one_call, "applying", lambda _p, some=some: {"always", *some})
+            text = one_call.system_prompt()
+            assert text.count("```") % 2 == 0, some
+            assert not re.search(r"[^\n]\n(?:## (?!Current|Request|What|Catalog)|User:)", text), some
+            assert not re.search(r"\n\n\n", text), some
+
+
+def test_the_sections_do_not_tell_of_values_that_may_not_go(opened, tmp_path):
+    chosen = []
+    for name, held in (("plain", "Utrecht"), ("dated", "2026-01-02")):
+        path = tmp_path / f"{name}.csv"
+        path.write_text(f"id,seen\n1,x{held}\n")
+        flow = opened(FlowGraph(flow_settings=_settings(), name="empty"))
+        prepared = _prepared(flow, f"read {path}", send_values=False)
+        chosen.append(one_call.applying(prepared))
+        assert "Leave the section out of your reply." in one_call.of_the_message(prepared)
+        sent = one_call.system_prompt(prepared) + one_call.of_the_message(prepared)
+        assert "Trust it over the name of a column" not in sent and "Read a rate's values here" not in sent
+    assert chosen[0] == chosen[1] == {"always", "facts", *_MAY_NEED}
+
+
+def test_an_empty_canvas_gets_one_system_message_whatever_its_request_names(opened, tmp_path):
+    numbers, texts = tmp_path / "one.csv", tmp_path / "two.csv"
+    pl.DataFrame({"id": [1, 2], "paid": [1.5, 2.5]}).write_csv(numbers)
+    pl.DataFrame({"id": [1, 2], "seen": ["25/11/2025", "2025-11-28"]}).write_csv(texts)
+    flow = opened(FlowGraph(flow_settings=_settings(), name="empty"))
+    typed = _prepared(flow, "make a table of two depots: Gouda 4, Venlo 7")
+    assert not typed.facts and one_call.applying(typed) == {"always", *_OF_AN_EMPTY_CANVAS}
+    bare = _prepared(flow, "read one.csv and orders.xlsx and add the city to each order")
+    assert not bare.facts and one_call.applying(bare) == {"always", *_MAY_NEED}
+    named = _prepared(flow, f"read {numbers} and total paid")
+    assert named.facts and one_call.applying(named) == {"always", "facts", "values", *_OF_AN_EMPTY_CANVAS}
+    dated = _prepared(flow, f"read {texts} and count per month")
+    assert one_call.applying(dated) == {"always", "facts", "values", *_MAY_NEED}
+    gone = _prepared(flow, f"read {tmp_path / 'gone.csv'} and total paid")
+    assert not gone.facts and one_call.applying(gone) == {"always", *_MAY_NEED}
+
+    asked = (typed, bare, named, dated, gone)
+    assert len({one_call.system_prompt(prepared) for prepared in asked}) == 1
+    assert _marks(one_call.system_prompt(typed)) == {"always", *_OF_AN_EMPTY_CANVAS}
+    brought = [_marks(one_call.of_the_message(prepared)) for prepared in asked]
+    assert brought == [set(), {"spelling"}, {"facts", "values"}, {"facts", "values", "spelling"}, {"spelling"}]
+
+
+def _offered(flow: FlowGraph, prompt: str = "x") -> one_call.Prepared:
+    table = {"id": 5, "name": "supplier", "schema": "Samples.tpch", "columns": [("s_key", "Int64"), ("s_day", "Date")]}
+    return _prepared(flow, prompt, catalog_offered=[table])
+
+
+def test_what_only_the_message_brings_leaves_the_system_message_as_the_flow_makes_it(opened, tmp_path):
+    numbers, looked_up = tmp_path / "one.csv", tmp_path / "two.csv"
+    pl.DataFrame({"id": [1, 2], "paid": [1.5, 2.5]}).write_csv(numbers)
+    pl.DataFrame({"id": [1, 2], "city": ["Utrecht", "Delft"]}).write_csv(looked_up)
+    flow = opened(_reads(str(numbers)))
+    plain = _prepared(flow, "total paid")
+    of_the_flow = {"always", "canvas", "facts", "values"}
+    assert one_call.applying(plain) == of_the_flow and one_call.of_the_message(plain) == ""
+
+    named = _prepared(flow, f"add the city from {looked_up}")
+    assert one_call.applying(named) == {*of_the_flow, "look_up", "spelling"}
+    gone = _prepared(flow, f"add the city from {tmp_path / 'gone.csv'}")
+    assert one_call.applying(gone) == {*of_the_flow, *_MAY_NEED}
+    listed = _offered(flow, "join with supplier")
+    assert listed.menu and one_call.applying(listed) == {*of_the_flow, "menu", "look_up", "dates"}
+
+    asked = ((named, {"look_up", "spelling"}), (gone, _MAY_NEED), (listed, {"menu", "look_up", "dates"}))
+    for prepared, brought in asked:
+        assert one_call.system_prompt(prepared) == one_call.system_prompt(plain)
+        more = one_call.of_the_message(prepared)
+        assert _marks(more) == brought and more.startswith(f"{one_call.MORE_HEADING}\nThese apply because of a file")
+        assert "is an example of another flow with its reply, not this request." in more.splitlines()[1]
+        assert more.count("```") % 2 == 0 and "\n\n\n" not in more and "<!--" not in more
+    assert "`## Catalog tables you may read` section" in one_call.of_the_message(listed)
+    assert "`## Catalog tables you may read` section" not in one_call.system_prompt(listed)
+
+    both = _prepared(opened(_reads(str(numbers), str(looked_up))), f"add the city from {looked_up}")
+    assert {"look_up", "spelling"} <= _marks(one_call.system_prompt(both)) and one_call.of_the_message(both) == ""
+
+
+@pytest.mark.parametrize(
+    ("formula", "made"),
+    [
+        ([], False),
+        ([("total", "[amount] * 2")], False),
+        ([("letter", "left([code], 1)")], True),
+        ([("code", "concat([code], '-', to_string([amount]))")], True),
+    ],
+)
+def test_text_a_step_makes_sends_what_is_about_text(opened, tmp_path, formula, made):
+    prepared = _prepared(opened(_file_canvas(_amounts(tmp_path), formula=formula)))
+    about_text = {"dates", "typed_text"}
+    assert prepared.made_text is made and prepared.all_told
+    assert one_call.applying(prepared) == {"always", "canvas", "steps", "facts", "values", "spelling"} | (
+        about_text if made else set()
+    )
+    assert ("coalesce(to_date([sent])" in one_call.system_prompt(prepared)) is made
+    assert one_call.of_the_message(prepared) == ""
+
+
+@pytest.mark.parametrize(("new_name", "cast", "made"), [("id", True, True), ("team", True, True), ("id", False, False)])
+def test_a_number_cast_to_text_counts_as_made_also_under_a_name_a_source_holds_as_text(
+    opened, tmp_path, new_name, cast, made
+):
+    left, right = tmp_path / "a.csv", tmp_path / "b.csv"
+    left.write_text("id,team\nab,x\ncd,y\n")
+    right.write_text("id,team\n20260103,x\n20260104,y\n")
+    flow = _reads(str(left), str(right))
+    kept = transform_schema.SelectInput(old_name="team", new_name="team", keep=new_name != "team")
+    typed = {"data_type": "String", "data_type_change": True} if cast else {}
+    number = transform_schema.SelectInput(old_name="id", new_name=new_name, **typed)
+    flow.add_select(input_schema.NodeSelect(flow_id=_FLOW_ID, node_id=3, depending_on_id=2, select_input=[kept, number]))
+    add_connection(flow, input_schema.NodeConnection.create_from_simple_input(2, 3))
+    prepared = _prepared(opened(flow))
+    assert prepared.all_told and prepared.made_text is made
+    assert ({"dates", "typed_text"} <= one_call.applying(prepared)) is made
+
+
+def test_a_step_whose_columns_are_not_known_sends_what_is_about_text(opened, tmp_path, monkeypatch):
+    from flowfile_core.notebook import push
+
+    flow = opened(_file_canvas(_amounts(tmp_path)))
+    assert not {"dates", "typed_text"} & one_call.applying(_prepared(flow))
+    known = push.node_schemas
+    monkeypatch.setattr(push, "node_schemas", lambda node: {} if node.node_type == "filter" else known(node))
+    unknown = _prepared(flow)
+    assert unknown.made_text and {"dates", "spelling", "typed_text"} <= one_call.applying(unknown)
+
+
+def test_two_requests_on_one_flow_share_one_system_message(client, opened, monkeypatch, tmp_path):
+    opened(_file_canvas(_amounts(tmp_path)))
+    looked_up = tmp_path / "names.csv"
+    looked_up.write_text("code,name\nab,Utrecht\ncd,Delft\n")
+    provider = _Scripted(_STRONG, _editing(lambda block: block.replace("> 1", "> 2")))
+    prompts = ("only above 2", "zet dit in de catalogus en tel de rijen per maand", f"add the name from {looked_up}")
+    for prompt in prompts:
+        _staged(_start(client, monkeypatch, provider, prompt=prompt, send_values=True))
+    first, second, third = (messages for messages, _ in provider.calls)
+    assert first[0].content == second[0].content == third[0].content
+    assert [m.role for m in first] == [m.role for m in third] == ["system", "user"]
+    assert "look_up" not in _marks(first[0].content) and one_call.MORE_HEADING not in first[1].content
+    more, asked = third[1].content.split(f"\n\n{one_call.REQUEST_HEADING}\n")
+    assert asked.startswith("## Current flow\n") and "name (String)" in asked and catalog_targets.HEADING in asked
+    assert _marks(more) == {"look_up"} and more.startswith(f"{one_call.MORE_HEADING}\n") and not _marks(asked)
+    assert more.endswith("```") and f"under `{one_call.REQUEST_HEADING}`." in more.splitlines()[1]
+    assert prompts[2] in asked and one_call.REQUEST_HEADING not in first[1].content + first[0].content
+    assert "drop the column selection" in first[0].content and "`ff.fixed_step" not in first[0].content
+    assert catalog_targets.HEADING in first[1].content and one_call.NO_SCHEMA_HEADING not in first[1].content
+    assert f"- .{one_call.SAVE_CALL}\n" in first[0].content
+
+
+@pytest.mark.parametrize(
+    ("asked", "told"),
+    [
+        ("add the fee from trips.csv", False),
+        ("add the fee from my trips.csv", False),
+        ("add the fee from data/trips.csv", False),
+        ("add the fee from {folder}/trips.xlsx", False),
+        ("add the fee from {folder}/two words/my trips.XLSX", False),
+        ("add the fee from trips.jsonl", False),
+        ("add the fee from https://example.com/amounts.csv", False),
+        ("add the fee from {folder}/other/amounts.csv", False),
+        ("add the fee from old_amounts.csv", False),
+        ("add the fee from amounts.csv.gz", False),
+        ("only the rows of amounts.csv above 2", True),
+        ("only the rows of (Amounts.csv). And above 2", True),
+        ("only the rows of {folder}/amounts.csv above 2", True),
+        ("only the rows above 2, to save as .csv later", True),
+        ("only the rows above 2", True),
+    ],
+)
+def test_a_file_the_facts_do_not_tell_of_sends_what_it_may_need_and_leaves_the_system_message(
+    opened, tmp_path, asked, told
+):
+    flow = opened(_file_canvas(_numbers(tmp_path)))
+    plain = _prepared(flow, "only the rows above 2")
+    prepared = _prepared(flow, asked.format(folder=tmp_path))
+    assert prepared.all_told is told and prepared.own_told
+    assert one_call.system_prompt(prepared) == one_call.system_prompt(plain)
+    if told:
+        assert not (one_call._OF_THE_DATA - {"look_up"}) & one_call.applying(prepared)
+    else:
+        assert _marks(one_call.of_the_message(prepared)) == _MAY_NEED
+
+
+def _numbers(tmp_path) -> str:
+    path = tmp_path / "amounts.csv"
+    path.write_text("id,amount\n1,1\n2,2\n3,3\n")
+    return str(path)
+
+
+def test_a_file_named_earlier_in_the_chat_does_not_count_as_named_now(opened, tmp_path):
+    from flowfile_core.ai.memory import ChatTurn, agent_prompt
+
+    flow = opened(_file_canvas(_numbers(tmp_path)))
+    prompt = agent_prompt("only the rows above 2", [ChatTurn(role="user", content="join trips.xlsx")])
+    assert "trips.xlsx" in prompt and _prepared(flow, prompt).all_told
+
+
+def test_the_kinds_of_file_counted_are_those_the_app_reads():
+    from flowfile_core.ai.context import source_facts
+    from flowfile_core.routes.file_manager import ALLOWED_EXTENSIONS
+
+    for ending in (*ALLOWED_EXTENSIONS, "xlsm", *(e[1:] for e in source_facts._FILE_TYPES)):
+        assert source_facts.names_a_file(f"read orders.{ending} now"), ending
+    for no_file in ("save it as .csv", "read orders.docx", "read orders.csvx", "use json", "folder/.csv", ".csv", ""):
+        assert not source_facts.names_a_file(no_file), no_file
+
+
+def test_a_refused_script_brings_the_parts_that_were_not_sent_once_and_before_what_failed(
+    client, opened, monkeypatch, tmp_path
+):
+    opened(_file_canvas(_numbers(tmp_path)))
+
+    def reply(messages: list[Any]) -> str:
+        block = _BLOCK.search(messages[1].content).group(1)
+        return f"```python\n# Adds the fee.\n{block}\nprint({_last_name(block)})\n```"
+
+    provider = _Scripted(_STRONG, reply)
+    prompt = "add the fee of each id: 1 costs 4, 2 costs 7"
+    _start(client, monkeypatch, provider, prompt=prompt, send_values=True, skip_plan=True)
+    first, second = (messages for messages, _ in provider.calls[:2])
+    assert not _marks(first[0].content + first[1].content) & _MAY_NEED
+    assert second[0].content == first[0].content and second[1].content == first[1].content
+    brought, failed = second[-1].content.split("\n\nYour script failed")
+    assert _marks(brought) == _MAY_NEED and brought.startswith(f"{one_call.UNSENT_HEADING}\n")
+    assert "is an example of another flow with its reply, not this request." in brought.splitlines()[1]
+    assert failed.endswith(one_call.CANNOT_FIX) and not _marks(failed)
+
+
+def test_a_refused_script_brings_only_what_the_first_call_left_out(opened, tmp_path):
+    texts = tmp_path / "two.csv"
+    pl.DataFrame({"id": [1, 2], "city": ["Utrecht", "Delft"]}).write_csv(texts)
+    some = _prepared(opened(_reads(str(texts))))
+    assert _marks(one_call._unsent_rules(some)) == _MAY_NEED - {"spelling"}
+    every = _prepared(opened(_reads(str(texts))), "join trips.xlsx")
+    assert one_call._unsent_rules(every) == ""
+
+
+def test_the_calls_listed_are_the_ones_this_path_takes():
+    simple = code_build.render_dialect_block().splitlines()
+    saving, reading = (one_call.available_calls(saves).splitlines() for saves in (True, False))
+    assert "ff.len" in simple[0] and "ff.len" not in saving[0] and "ff.when" in saving[0]
+    formula, save = f"- .{one_call.FORMULA_CALL}", f"- .{one_call.SAVE_CALL}"
+    assert saving[saving.index('- .with_columns(<expr>.alias("name"), ...)') + 1] == formula
+    assert save in saving and save not in reading and formula in reading
+    assert saving[saving.index(save) + 1].startswith("Expression methods")
+    assert reading[-1] == simple[-1] == code_build.REFUSED_CALLS_LINE
+    assert saving[-1] == (
+        "Nothing else exists. ff.concat, collect(), every other write_* and sink_*, polars_code, sql and database or "
+        "cloud readers are refused."
+    )
+    assert set(simple) - {simple[0]} <= set(reading)
+
+    writes = one_call.Prepared(fingerprint="", imports="", schemas=["General.default"])
+    assert one_call.system_prompt(writes).endswith(f"{one_call.available_calls(True)}\n")
+    assert one_call.system_prompt(one_call.Prepared(fingerprint="", imports="")).endswith(f"{chr(10).join(reading)}\n")
+
+
+def test_a_person_with_no_schema_to_write_to_is_told_under_a_heading_of_its_own(client, opened, monkeypatch):
+    from flowfile_core.catalog import table_sources
+
+    monkeypatch.setattr(table_sources, "local_catalog_offered", lambda *_a: False)
+    opened(_plain_canvas())
+    provider = _Scripted(_STRONG, _editing(lambda block: block.replace("> 1", "> 2")))
+    _start(client, monkeypatch, provider, send_values=True)
+    system, asked = (message.content for message in provider.calls[0][0])
+    assert asked.endswith(f"\n{one_call.NO_SCHEMA_HEADING}\n{catalog_targets.KEPT_ON_A_HUB}")
+    assert catalog_targets.HEADING not in asked and one_call.NO_SCHEMA_HEADING != catalog_targets.HEADING
+    assert "When the message has no such section, send the `answer` block and say why: the message tells it" in system
+    assert one_call.SAVE_CALL not in system.split("## Available calls")[1]
+
+
+_SAVE_HEADING = "## When the request asks to save the result in the catalog"
+
+
+@pytest.mark.parametrize(
+    ("line", "sent"),
+    [
+        ('saved = {name}.write_catalog_table("x", namespace_full_name="No.where")', True),
+        ('saved = {name}.write_parquet("x.parquet")', False),
+        ("print({name})", False),
+    ],
+)
+def test_a_refused_save_brings_the_whole_section_on_saving(client, opened, monkeypatch, line, sent):
+    opened(_plain_canvas())
+
+    def reply(messages: list[Any]) -> str:
+        block = _BLOCK.search(messages[1].content).group(1)
+        return f"```python\n# Saves it.\n{block}\n{line.format(name=_last_name(block))}\n```"
+
+    provider = _Scripted(_STRONG, reply)
+    _start(client, monkeypatch, provider, send_values=True, skip_plan=True)
+    first, second = (messages for messages, _ in provider.calls[:2])
+    assert _SAVE_HEADING not in first[0].content and "Saving a result in the catalog" in first[0].content
+    assert second[0].content == first[0].content
+    assert (_SAVE_HEADING in second[-1].content) is sent
+    assert ("Finance.reports" in second[-1].content) is sent
+    assert one_call.CANNOT_FIX in second[-1].content and second[-1].content.count("Keep the same steps.") == 1
+    assert "Output only one" not in second[-1].content
+    assert second[-1].content.startswith("Your script failed")
+
+
+def test_a_flow_that_saves_a_table_gets_the_whole_section_on_saving_only_after_a_refused_save():
+    prepared = one_call.Prepared(fingerprint="", imports="", provenance={"a": [("catalog_writer", 1)]})
+    assert "save" not in one_call.applying(prepared)
+    system = one_call.system_prompt(prepared)
+    assert _SAVE_HEADING not in system and "## Saving a result in the catalog" in system
+    assert _SAVE_HEADING in one_call._save_rules('saved = a.write_catalog_table("x")')
+    assert one_call._save_rules('saved = a.write_csv("x.csv")') == ""
+
+
+@pytest.fixture
+def custom() -> Iterator[str]:
+    from flowfile_core.configs import node_store
+    from flowfile_core.flowfile.node_designer.custom_node import CustomNodeBase
+
+    class QuickShout(CustomNodeBase):
+        node_name: str = "Quick Shout"
+
+        def process(self, *inputs):
+            return inputs[0]
+
+    node_type = QuickShout().item
+    node_store.add_to_custom_node_store(QuickShout)
+    try:
+        yield node_type
+    finally:
+        node_store.remove_from_custom_node_store(node_type)
+
+
+def test_the_steps_without_a_call_are_listed_and_a_reply_may_name_them(custom):
+    from flowfile_core.ai.tools.meta_ops import PICKABLE_NODE_TYPES
+
+    listed = one_call.other_steps()
+    offered = {t for t in PICKABLE_NODE_TYPES if t not in ("user_defined", "external_source")}
+    assert one_call._HAS_A_CALL <= offered and one_call._STEP_WORDS.keys() <= offered - one_call._HAS_A_CALL
+    named = set(re.findall(r"`(\w+)`", listed))
+    assert named == offered - one_call._HAS_A_CALL | {custom} | (named & one_call._custom_nodes().keys())
+    assert f"`{custom}` (Quick Shout)" in listed and f"`{custom}` (Quick Shout)" in one_call.system_prompt()
+
+    def steps(given: Any) -> tuple[str, ...]:
+        return one_call._steps_named(json.dumps({"needs_other_steps": "x", "steps": given}))
+
+    assert steps(["union", "Union data", "quick shout", "`Fuzzy_Match`"]) == ("union", custom, "fuzzy_match")
+    assert steps("window_functions") == ("window_functions",)
+    assert steps(["teleport", 3, None, "output", "python_script"]) == () == steps(None) == steps({"a": 1})
+
+
+def test_no_more_than_so_many_custom_nodes_are_listed(monkeypatch):
+    many = {f"n{i}": "t" for i in range(one_call.CUSTOM_NODES_LISTED + 2)}
+    monkeypatch.setattr(one_call, "_custom_nodes", lambda: many)
+    assert one_call.other_steps().count("(t)") == one_call.CUSTOM_NODES_LISTED
+    assert "and 2 more" in one_call.other_steps()
+
+
+def test_every_call_of_the_script_makes_a_step_that_is_not_listed_as_missing():
+    makes = {
+        "filter": "filter", "select": "select", "rename": "select", "drop": "select", "with_columns": "formula",
+        "group_by": "group_by", "sort": "sort", "unique": "unique", "head": "sample", "sample": "sample",
+        "join": "join", "pivot": "pivot", "unpivot": "unpivot", "text_to_rows": "text_to_rows",
+        "with_row_index": "record_id", "data_cleansing": "data_cleansing",
+    }  # fmt: skip
+    readers = {"read", "manual_input", "catalog_reader", "catalog_writer"}
+    assert makes.keys() == code_build._FRAME_SIGNATURES.keys()
+    assert {*makes.values(), *readers} == one_call._HAS_A_CALL
+
+
+def test_a_reply_that_needs_other_steps_hands_their_names_on_and_a_failed_repair_none(client, opened, monkeypatch):
+    raised: list[one_call.FallBack] = []
+    kept = one_call.FallBack.__init__
+
+    def noted(self, *args: Any, **kwargs: Any) -> None:
+        kept(self, *args, **kwargs)
+        raised.append(self)
+
+    monkeypatch.setattr(one_call.FallBack, "__init__", noted)
+    for content in (
+        '```json\n{"needs_other_steps": "Stacks them.", "steps": ["union", "teleport"]}\n```',
+        "```python\n# Prints.\nimport flowfile as ff\nprint(1)\n```",
+    ):
+        opened(_plain_canvas())
+        reply = lambda m, content=content: content if _is_one_call(m) else "Which?"  # noqa: E731
+        _start(client, monkeypatch, _Scripted(_STRONG, reply), send_values=True, skip_plan=True)
+    assert [(f.reason, f.steps) for f in raised] == [(one_call.OTHER_STEPS, ("union",)), (one_call.DID_NOT_BUILD, ())]
+
+
+def test_a_hand_over_takes_what_was_read_of_the_sources_named_by_their_step(client, opened, monkeypatch, tmp_path):
+    raised: list[one_call.FallBack] = []
+    kept = one_call.FallBack.__init__
+
+    def noted(self, *args: Any, **kwargs: Any) -> None:
+        kept(self, *args, **kwargs)
+        raised.append(self)
+
+    monkeypatch.setattr(one_call.FallBack, "__init__", noted)
+    opened(_file_canvas(_amounts(tmp_path)))
+    names = tmp_path / "names.csv"
+    names.write_text("code;name\nab;Utrecht\ncd;Delft\n")
+    needs = '```json\n{"needs_other_steps": "Stacks them.", "steps": ["union"]}\n```'
+    provider = _Scripted(_STRONG, lambda m: needs if _is_one_call(m) else "Which?")
+    body = {"prompt": f"put {names} under it", "send_values": True, "skip_plan": True}
+    closing = _closing(_start(client, monkeypatch, provider, **body))
+
+    assert closing["path"] == "staged" and [f.reason for f in raised] == [one_call.OTHER_STEPS]
+    handed = raised[0].facts
+    assert handed.splitlines()[:2] == [one_call.FACTS_HEADING, one_call._FACTS_INTRO]
+    assert f'- the file `{names}`, separator=";": 2 rows' in handed and "- amounts.csv (id=1): 3 rows" in handed
+    assert '  - code (String): only "ab", "cd", "ef"; no value repeats' in handed and "ff.read_csv" not in handed
+    asked = provider.calls[0][0][-1].content
+    name = '  - name (String): only "Utrecht", "Delft"; no value repeats'
+    assert name in asked and name in handed and "(id=1)" not in asked
+    session = sessions.get_session(closing["session_id"])
+    assert session.source_facts_text == handed and session.needed_steps == ["union", "read"]
+
+    _follow_up(client, closing["session_id"], action="user_message", message="and now?", send_values=False)
+    assert sessions.get_session(closing["session_id"]).source_facts_text == ""
+
+
+def test_a_run_that_could_not_be_prepared_hands_over_no_facts(client, opened, monkeypatch):
+    opened(_plain_canvas())
+
+    def refuse(*_a: Any) -> None:
+        raise one_call.FallBack(one_call.CANNOT_REWRITE)
+
+    monkeypatch.setattr(one_call, "prepare", refuse)
+    closing = _closing(_start(client, monkeypatch, _Scripted(_STRONG, lambda _m: "Which?"), skip_plan=True))
+    assert closing["path"] == "staged" and sessions.get_session(closing["session_id"]).source_facts_text == ""
+
+
+def test_with_values_off_the_facts_handed_over_name_columns_only(opened, tmp_path):
+    path = tmp_path / "customers.csv"
+    path.write_text("id,segment\n1,Enterprise\n2,SMB\n")
+    flow = opened(FlowGraph(flow_settings=_settings(), name="empty"))
+    prepared = _prepared(flow, f"read {path}", send_values=False)
+    assert prepared.facts_by_step.splitlines() == [
+        one_call.FACTS_HEADING, one_call._NAMES_INTRO, f"- the file `{path}`", "  - id (Int64)", "  - segment (String)"
+    ]  # fmt: skip
+    assert _prepared(flow, "read customers.csv").facts_by_step == ""
+
+
+def test_a_section_the_prompt_points_at_goes_with_the_part_that_points_at_it(opened):
+    whole = one_call.system_prompt()
+    headings = set(re.findall(r"^## (.+)$", whole, re.MULTILINE))
+    least = one_call.system_prompt(_prepared(opened(FlowGraph(flow_settings=_settings(), name="empty"))))
+    pointed = {quoted for quoted in re.findall(r'"([^"\n]+)"', whole) if quoted in headings}
+    assert pointed == {
+        "Available calls",
+        "Saving a result in the catalog",
+        "Steps the calls have no way to make",
+        "Text, dates and numbers written as text",
+    }
+    for heading in pointed:
+        assert f"\n## {heading}\n" in least, heading
+    named = set(re.findall(r"`(## [^`]+)`", whole))
+    assert named <= {one_call.FACTS_HEADING, one_call.OFFERED_HEADING, catalog_targets.HEADING, "## Current flow"}
+    assert code_build.user_message("x", code_build.CanvasContext(block="y")).startswith("## Current flow\n")
+
+
+_OF_THE_TEST_FILES = ("discount_pct", "93,57", "483,94", "rebate", "(String), kind (String)", "Old town")
+"""Column names and values of the files the paid test runs read, which the prompt's examples once held. A match on
+text: it stops these from coming back and cannot tell that a new example holds none of the test data."""
+
+
+def test_the_examples_hold_none_of_the_test_files_data():
+    text = one_call._PROMPT_PATH.read_text(encoding="utf-8")
+    for held in _OF_THE_TEST_FILES:
+        assert held not in text, held
+
+
+def test_the_prompts_own_blocks_name_steps_there_are():
+    blocks = re.findall(r'^(\{"needs_other_steps".*\})$', one_call.system_prompt(), re.MULTILINE)
+    assert [json.loads(b)["steps"] for b in blocks] == [["<step>"], ["union"]]
+    assert one_call._steps_named(blocks[1]) == ("union",)
+
+
+def test_a_wide_source_shows_the_column_the_request_names(opened, tmp_path):
+    path = tmp_path / "wide.csv"
+    pl.DataFrame({f"col_{i}": [i, i + 1] for i in range(1, 151)}).write_csv(path)
+    prepared = _prepared(opened(_file_canvas(str(path))), "what is the total of col_120?", send_values=True)
+
+    shown = re.findall(r"(?m)^  - (col_\d+) ", prepared.facts)
+    assert len(shown) == 40 and shown[0] == "col_120" and "col_40" not in shown
+    assert "  - 110 more columns are not shown" in prepared.facts and not prepared.all_told

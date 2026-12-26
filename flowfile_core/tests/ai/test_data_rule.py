@@ -944,3 +944,37 @@ def test_kept_columns_covers_a_virtual_table_from_its_upstream_sources_and_local
                 db.query(FlowRegistration).filter(FlowRegistration.id == producer_id).delete()
             db.commit()
         drop_world(world)
+
+
+def test_names_a_step_gives_to_a_kept_column_or_works_out_from_it_are_kept_too():
+    """A window function's, a split column's and a bulk rename's names, also ones without an ``_`` before the name."""
+    from flowfile_core.flowfile.flow_graph import FlowGraph, add_connection
+    from flowfile_core.schemas import input_schema, schemas
+
+    flow = FlowGraph(flow_settings=schemas.FlowSettings(flow_id=9833, execution_location="local"), name="derives")
+    columns = [input_schema.MinimalFieldInfo(name=n, data_type="String") for n in ("region", "taxno")]
+    raw = input_schema.RawData(columns=columns, data=[["EU"], ["1"]])
+    flow.add_manual_input(input_schema.NodeManualInput(flow_id=9833, node_id=1, raw_data_format=raw))
+    window = {"column": "taxno", "function": "count", "new_column_name": "seen"}
+    order = [{"column": "region", "how": "asc"}]
+    bodies = {
+        "dynamic_rename": {"dynamic_rename_input": {"rename_mode": "suffix", "suffix": "x"}},
+        "multi_field_formula": {
+            "multi_field_formula_input": {
+                "formula": "[_CurrentField_]", "output_mode": "new", "output_prefix": "new",
+                "selection_mode": "list", "selected_columns": ["region", "taxno"],
+            }
+        },
+        "window_functions": {"window_input": {"order_by": order, "window_functions": [window]}},
+        "text_to_rows": {"text_to_rows_input": {"column_to_split": "taxno", "output_column_name": "part"}},
+    }  # fmt: skip
+    for node_id, (node_type, body) in enumerate(bodies.items(), start=2):
+        settings = {"flow_id": 9833, "node_id": node_id, "depending_on_id": 1, **body}
+        made = schemas.get_settings_class_for_node_type(node_type).model_validate(settings)
+        getattr(flow, f"add_{node_type}")(made)
+        add_connection(flow, input_schema.NodeConnection.create_from_simple_input(1, node_id))
+        assert flow.get_node(node_id).get_predicted_schema()
+
+    kept = data_rule.with_derived(flow, {"taxno"})
+
+    assert kept == {"taxno", "taxnox", "newtaxno", "seen", "part"}

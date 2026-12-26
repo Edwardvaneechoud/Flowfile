@@ -6,7 +6,8 @@
    A table kept from AI as a whole abstains (``kept_from_ai``) before anything is read.
 2. Each source is read once in the sandbox, for its column types and, when ``may_send_values`` allows it (the person's
    switch, left out meaning no, and ``send_data_allowed()``; the on-device model needs no yes from the person), up to
-   :data:`SAMPLE_ROWS` sample rows (masked, each cell cut to :data:`SAMPLE_CHARS` characters). A source the sandbox
+   :data:`SAMPLE_ROWS` sample rows (masked, each cell cut to :data:`SAMPLE_CHARS` characters; a column of numbers or
+   dates as one line with its lowest and highest value in those rows, :func:`_sample_text`). A source the sandbox
    cannot read abstains (``source_unreadable``), one its clock stops abstains with ``timeout``, and one it cannot read
    because the compute backend cannot be reached (``SandboxResult.unreachable``) with ``worker_unreachable``. A
    virtual table is never read (``SandboxResult.virtual``): the ask abstains with ``virtual_table``, as it does when
@@ -110,7 +111,12 @@ The chat's settled turns before the question (``AskRequest.turns``, the whole ch
 each turn at most :data:`TURN_CHARS`, a list a reply offers kept whole; :data:`LOCAL_TURNS_CHARS` for the on-device
 model) go to the ask's model as ``## The chat so far`` just before ``Today:`` and the
 question, and to the table finder before its question, one line each (:func:`chat_so_far`), so the model reads what
-"this" and "it" mean and what was just proposed. Which go is :func:`turns_to_send`: all of them where
+"this" and "it" mean and what was just proposed. The assistant's replies before the newest turns go short from the
+start, a reply that offers a list aside (``memory.remember(short_replies=True)``): the section is part of one message
+that no later call reuses, and most of a long chat was those replies. Only the ask, and only when part of that chat is
+left out, cut short or kept back by the data rule, is told under it not to guess what the question points at
+(:func:`not_shown_note`). Which go is
+:func:`turns_to_send`: all of them where
 ``may_send_values`` holds for the provider, else the person's own and the app's fixed card lines
 (``data_rule.turns_that_may_go``, the router's rule), and for every model no assistant turn naming a column kept from
 AI in a source (for the finder, in any candidate, and so for the ask that follows it too). The finder also searches the
@@ -147,7 +153,7 @@ import logging
 import math
 import re
 from collections import Counter, deque
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import date, time, timedelta
 from decimal import Decimal
@@ -198,6 +204,10 @@ LOCAL_TURNS_CHARS = 6000
 KEPT_NAMED = 8
 """How many columns kept from AI an ask that found no table names."""
 TURN_CHARS = 1000
+NOT_SHOWN = (
+    'When the `## Question` points at something you cannot see here, such as "the last option" or "as I said '
+    'before", do not guess it: reply with the `{"answer": ...}` block and say what you cannot see.'
+)
 EARLIER_SEARCHED = 12
 FILTER_LINES = 6
 FILTER_VALUES = 5
@@ -661,7 +671,7 @@ async def _answer(provider: Any, request: AskRequest, user: Any, o: Outcome) -> 
         o.sent.facts["examples"] = len(examples)
     turns = turns_to_send(request.turns, share, [*kept, *menu_kept], provider)
     o.sent.turns = max(o.sent.turns, (1 if request.follows is not None else 0) + len(turns.turns))
-    chat = chat_so_far(turns)
+    chat = "\n".join(part for part in (chat_so_far(turns), not_shown_note(turns)) if part)
     message = _user_message(request.question, block, sources, about, share, before, examples, chat)
     messages = [Message(role="system", content=system_prompt()), Message(role="user", content=message)]
     defs = about.metric_defs
@@ -3400,12 +3410,12 @@ _SPEAKERS = {"user": "The person", "assistant": "The assistant"}
 
 def turns_to_send(turns: Sequence[ChatTurn], values: bool, kept: Sequence[str], provider: Any = None) -> Memory:
     """The chat's turns a model may read, in :data:`TURNS_CHARS` (:data:`LOCAL_TURNS_CHARS` for the on-device model;
-    :func:`flowfile_core.ai.memory.remember`), and how many that left out: those
-    :func:`data_rule.turns_that_may_go` lets go for ``values``, less, whatever the model, an assistant turn that names
-    a column of ``kept`` (kept from AI)."""
+    :func:`flowfile_core.ai.memory.remember`, the older replies short from the start), and how many that left out:
+    those :func:`data_rule.turns_that_may_go` lets go for ``values``, less, whatever the model, an assistant turn that
+    names a column of ``kept`` (kept from AI). ``held_back`` on the answer says that rule kept a turn back."""
     shown = turns_that_may_go(turns, values, kept)
     room = LOCAL_TURNS_CHARS if is_on_device(provider) else TURNS_CHARS
-    return remember(shown, room, TURN_CHARS)
+    return remember(shown, room, TURN_CHARS, short_replies=True)._replace(held_back=len(shown) < len(turns))
 
 
 def chat_so_far(memory: Memory) -> str:
@@ -3417,6 +3427,14 @@ def chat_so_far(memory: Memory) -> str:
     if memory.left_out:
         lines.insert(0, left_out_line(memory.left_out))
     return "## The chat so far\n" + "\n".join(lines)
+
+
+def not_shown_note(memory: Memory) -> str:
+    """The line under the ask's ``## The chat so far`` when a message of that chat is left out or cut short, or the
+    data rule kept a turn of it back (then also with no turn left to show): not to guess what the question points at.
+    Empty for a chat that goes whole. It is the ask's own and not part of :func:`chat_so_far`: the table finder and
+    the model that explains a failed run read that section too, and their callers read no ``{"answer": ...}`` block."""
+    return NOT_SHOWN if memory.held_back or (memory.turns and not memory.whole) else ""
 
 
 def _earlier_text(e: Earlier, share: bool, kept: list[str]) -> str:
@@ -3621,14 +3639,41 @@ def _column_names(node: ast.expr) -> list[str] | None:
 
 
 def _sample_text(s: _Source) -> str:
-    """The one place sample text is made: masked cells, each one line of at most :data:`SAMPLE_CHARS` characters."""
+    """The one place sample text is made: masked cells, each one line of at most :data:`SAMPLE_CHARS` characters.
+
+    A column of numbers, or of dates or times, goes as one line (:func:`_range_line`): its lowest and highest value
+    in the sample rows, how many different values they hold and how many are empty. That keeps what the rows are
+    there for, how a value is written (``0.05`` or ``5``, a date or a moment) and whether a key repeats; twenty cells
+    of each such column were most of the section. Every other column goes row by row, as text is read for its case
+    and spelling. The values are taken from the rows the sandbox gave back, so nothing more is read."""
 
     def cell(value: Any) -> str:
         return "null" if value is None else masked(value, SAMPLE_CHARS)
 
-    rows = [" | ".join(one_line(c, NAME_CHARS) for c in s.sample.columns)]
-    rows += [" | ".join(cell(v) for v in row) for row in s.sample.iter_rows()]
-    return f"### {s.var}\n" + "\n".join(rows)
+    frame = s.sample
+    ranged = [name for name, kind in frame.schema.items() if kind.is_numeric() or kind.is_temporal()]
+    lines = [f"### {s.var}"]
+    if ranged:
+        lines.append(f"In these {frame.height} rows:")
+        lines += [_range_line(frame.get_column(name), cell) for name in ranged]
+    by_row = [name for name in frame.columns if name not in ranged]
+    if by_row:
+        lines.append(" | ".join(one_line(c, NAME_CHARS) for c in by_row))
+        lines += [" | ".join(cell(v) for v in row) for row in frame.select(by_row).iter_rows()]
+    return "\n".join(lines)
+
+
+def _range_line(column: pl.Series, cell: Callable[[Any], str]) -> str:
+    """One line for a sampled column of numbers or dates: its lowest and highest value among the rows, how many
+    different values they hold, and how many rows are empty when any is."""
+    name, held = f"- {one_line(column.name, NAME_CHARS)} ({dtype_text(column.dtype)})", column.drop_nulls()
+    empty = column.len() - held.len()
+    if not held.len():
+        return f"{name}: empty in every row"
+    different = held.n_unique()
+    values = "value" if different == 1 else "values"
+    said = f"{name}: lowest {cell(held.min())}, highest {cell(held.max())}; {different} different {values}"
+    return f"{said}, {empty} empty" if empty else said
 
 
 def _stated(part: str) -> list[tuple[str, int, bool]]:
@@ -3677,8 +3722,9 @@ def _option_key(text: str) -> str:
 
 
 def _sample_values(sources: Sequence[_Source]) -> list[str]:
-    """Each cell of the sample rows that went to the model, as it went (:func:`masked`), that holds a letter; numbers
-    are :func:`_shown_said`'s to judge."""
+    """Each cell of the sample rows the model was given, as a cell goes (:func:`masked`), that holds a letter, also of
+    a column that went as its lowest and highest value (:func:`_sample_text`); numbers are :func:`_shown_said`'s to
+    judge."""
     cells = [
         masked(value, SAMPLE_CHARS)
         for s in sources

@@ -1089,13 +1089,17 @@ def test_train_model_publish_settings_allowed_with_manage(
     assert resp.status_code == 200, resp.text
 
 
-def test_an_ai_may_propose_a_new_table_only_where_the_person_may_write(users, alice_ns, team, grant_factory):
+def test_an_ai_may_propose_a_new_table_only_where_the_person_may_write(
+    users, client_for, alice_ns, team, grant_factory
+):
     """C7: the assistant's Write to Catalog step (``ai/context/catalog_targets.py``) names no schema the person may
-    only read or not see, and lists none."""
+    only read, and lists none."""
     from flowfile_core.ai.context import catalog_targets
     from flowfile_core.schemas import input_schema
 
-    grant_factory("namespace", alice_ns["catalog"], team, "use")
+    grant_factory("catalog_namespace", alice_ns["schema"], team, permission="use", granted_by=users["alice"].id)
+    # the grant is a real one: without it Bob sees neither the schema nor its catalog
+    assert "write_schema" in client_for("bob").get("/catalog/namespaces/tree").text
     writer = input_schema.NodeCatalogWriter(
         flow_id=1,
         node_id=1,
@@ -1114,3 +1118,73 @@ def test_an_ai_may_propose_a_new_table_only_where_the_person_may_write(users, al
     with pytest.raises(catalog_targets.NotWritable) as refused:
         catalog_targets.new_table(writer, users["bob"].id)
     assert "WritePrivate.write_schema`." not in str(refused.value).split("They may write to")[1]
+
+
+def _propose_a_save(bob, monkeypatch, tmp_flow_path, stem: str) -> tuple[int, dict]:
+    """Bob's flow of one step and what the assistant staged when its scripted model saves it as a new table."""
+    from flowfile_core.ai import agent_routes
+    from flowfile_core.schemas import input_schema
+    from tests.ai import test_agent_one_call as one_call_tests
+
+    flow_id = _own_flow(bob, tmp_flow_path, stem)
+    flow = flow_file_handler._flows[flow_id]
+    data = input_schema.RawData(columns=[input_schema.MinimalFieldInfo(name="a", data_type="Int64")], data=[[1]])
+    flow.add_manual_input(input_schema.NodeManualInput(flow_id=flow_id, node_id=1, raw_data_format=data))
+
+    def save(block: str) -> str:
+        [name] = [line.split(" = ")[0] for line in block.splitlines() if " = " in line and not line.startswith(" ")]
+        return f'{block}\nsaved = {name}.write_catalog_table("ai_new", namespace_full_name="WritePrivate.write_schema")'
+
+    provider = one_call_tests._Scripted(one_call_tests._STRONG, one_call_tests._editing(save))
+    events = one_call_tests._start(bob, monkeypatch, provider, flow_id=flow_id, prompt="save it", send_values=True)
+    assert agent_routes.resolve(None, None) is provider and provider.calls
+    return flow_id, one_call_tests._closing(events)
+
+
+@pytest.fixture
+def scripted_agent(ai_enabled):
+    """The AI routes with the notebook's cell reader, and no session or proposal left from or for another test."""
+    from flowfile_core.ai import diff, sessions
+    from flowfile_core.notebook.runner import install_notebook_runner
+
+    install_notebook_runner()
+    sessions.clear_for_tests()
+    diff.clear_for_tests()
+    yield
+    sessions.clear_for_tests()
+    diff.clear_for_tests()
+
+
+def test_an_ai_lists_and_stages_a_new_table_in_a_schema_the_person_may_manage(
+    users, client_for, alice_ns, team, grant_factory, scripted_agent, monkeypatch, tmp_flow_path,
+    registration_cleanup, flow_session_cleanup,
+):  # fmt: skip
+    from flowfile_core.ai.context import catalog_targets
+
+    grant_factory("catalog_namespace", alice_ns["schema"], team, permission="manage", granted_by=users["alice"].id)
+    with get_db_context() as db:
+        bob_row = db.get(db_models.User, users["bob"].id)
+        assert "WritePrivate.write_schema" in [s.name for s in catalog_targets.writable_schemas(db, bob_row)]
+
+    _, closing = _propose_a_save(client_for("bob"), monkeypatch, tmp_flow_path, "bob_ai_manage")
+
+    [added] = closing["diff_payload"]["additions"]
+    assert added["node_type"] == "catalog_writer"
+    assert added["settings"]["catalog_write_settings"]["namespace_id"] == alice_ns["schema"]
+
+
+def test_a_grant_removed_after_an_ai_proposed_a_new_table_refuses_the_accept(
+    users, client_for, alice_ns, team, grant_factory, scripted_agent, monkeypatch, tmp_flow_path,
+    registration_cleanup, flow_session_cleanup,
+):  # fmt: skip
+    grant_factory("catalog_namespace", alice_ns["schema"], team, permission="manage", granted_by=users["alice"].id)
+    bob = client_for("bob")
+    flow_id, closing = _propose_a_save(bob, monkeypatch, tmp_flow_path, "bob_ai_revoked")
+    with get_db_context() as db:
+        db.query(db_models.ResourceGrant).filter_by(resource_id=alice_ns["schema"], group_id=team).delete()
+        db.commit()
+
+    refused = bob.post(f"/ai/diff/{closing['diff_id']}/accept", json={"flow_id": flow_id})
+
+    assert refused.status_code == 422, refused.text
+    assert [node.node_type for node in flow_file_handler._flows[flow_id].nodes] == ["manual_input"]

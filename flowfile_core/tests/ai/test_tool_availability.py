@@ -14,7 +14,7 @@ from flowfile_core.ai import sessions
 from flowfile_core.ai.agents.planner import flow_state, run_planner_session, turn_tools
 from flowfile_core.ai.agents.planner.loop import _follow_plan_step
 from flowfile_core.ai.agents.planner.messages import _build_initial_messages
-from flowfile_core.ai.context.builder import assemble_system_prompt
+from flowfile_core.ai.context.builder import assemble_system_prompt, catalog_table_rules
 from flowfile_core.ai.providers.base import ChatResponse, ToolCall, Usage
 from flowfile_core.ai.tools import availability
 from flowfile_core.ai.tools.availability import FlowState
@@ -228,7 +228,11 @@ def test_the_system_prompt_describes_the_tools_offered_and_no_other() -> None:
     whole = assemble_system_prompt("agent_complex", formula_reference=True)
     narrowed = assemble_system_prompt("agent_complex", formula_reference=True, offered=offered)
 
-    assert assemble_system_prompt("agent_complex", formula_reference=True, offered=full) == whole
+    # a prompt built for a selection leaves the bullets on a listed table to the message that lists the tables
+    rules = catalog_table_rules().splitlines()
+    every = assemble_system_prompt("agent_complex", formula_reference=True, offered=full)
+    assert every == "".join(line for line in whole.splitlines(keepends=True) if line.rstrip("\n") not in rules)
+    assert len(rules) == 4 and all(rule in whole for rule in rules)
     assert "### flowfile.graph.add_catalog_reader" in narrowed
     for absent in ("### flowfile.graph.add_formula", "### flowfile.graph.connect", "### flowfile.schema.read_"):
         assert absent in whole and absent not in narrowed

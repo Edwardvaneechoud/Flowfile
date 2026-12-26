@@ -36,6 +36,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from flowfile_core import events
 from flowfile_core.ai.diff import AppliedNodeRecord, StagedToolEntry, get_diff_repo
+from flowfile_core.ai.memory import LaterRequest
 from flowfile_core.ai.providers.base import Message
 from flowfile_core.ai.session_store import (
     DiskSessionRepository,
@@ -175,6 +176,10 @@ class AgentSession(BaseModel):
     surface: PlannerSurface = "agent_staged"
     # The path that served the last run; None (an older session, another surface) follows up on the staged agent.
     path: Literal["one_call", "staged"] | None = None
+    # The steps the one-call path said the request needs when it handed the run over; empty when it named none.
+    needed_steps: list[str] = Field(default_factory=list)
+    # What the one-call path read from the sources before it handed the run over, as its message said it; "" when none.
+    source_facts_text: str = ""
     samples_mode: SamplesMode = "off"
     # Whether the flow's context may carry data values; every start, follow-up and resume sets it.
     send_values: bool = False
@@ -212,6 +217,8 @@ class AgentSession(BaseModel):
     # The app's chat line for the rejection the last run answered; None when that run was for a typed message.
     last_rejection: str | None = None
     chat_values: bool = False
+    # Each request of the person's by its place in ``messages``: what the calls after the one that plans get for it.
+    later_requests: dict[int, LaterRequest] = Field(default_factory=dict)
     pinned_node_ids: list[int] = Field(default_factory=list)
     stage: PlannerStage = "plan"
     picked_op_kind: PlannerOpKind | None = None
@@ -238,6 +245,8 @@ class AgentSession(BaseModel):
     # What the flow's context sent (``assist_stream.flow_sent``'s sources) and Live's rows shown since; for the record.
     context_sources: list[dict[str, Any]] | None = None
     rows_observed: int = 0
+    # What the replies on the staged source steps told of each source, as entries of ``Sent.sources``.
+    staged_sources: dict[str, dict[str, Any]] = Field(default_factory=dict)
     created_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
     updated_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
 

@@ -26,10 +26,12 @@ from flowfile_core.ai.tools import step_menu
 from flowfile_core.ai.tools.classification import classify_node_type
 from flowfile_core.ai.tools.dry_run import DryRunCache, dry_run_code
 from flowfile_core.ai.tools.predictor import (
+    ZeroRowBudget,
     _resolve_upstream_schemas,
     collect_column_refs,
     predict_schema_checked,
     schema_to_dict_list,
+    with_steps_below,
 )
 from flowfile_core.flowfile.flow_graph import add_connection, delete_connection, validate_connection
 from flowfile_core.flowfile.flow_node.flow_node import SETTINGS_DIGEST_EXCLUDE
@@ -45,9 +47,16 @@ from .._internal import (
     _reject_and_audit,
     _resolve_output_names,
 )
-from ..coercions import _coerce_to_int_or_none
-from ..refusals import COLUMNS_KNOWN_ONCE_RUN, HIDDEN_VALUE_FOR_PERSON, _format_settings_validation_refusal
+from ..coercions import _coerce_catalog_write, _coerce_to_int_or_none
+from ..refusals import (
+    COLUMNS_KNOWN_ONCE_RUN,
+    HIDDEN_VALUE_FOR_PERSON,
+    _detect_sink_upstreams,
+    _format_settings_validation_refusal,
+    _format_sink_upstream_refusal,
+)
 from .add import (
+    _diff_warnings,
     _first_mark,
     _place_step,
     _polars_code_column_warnings,
@@ -230,7 +239,7 @@ def _handle_update_node_settings(
             refusal_detail_short=for_model,
         )
 
-    if not send_values:
+    if kept_places and (not send_values or data_rule.flow_kept_columns(flow, user_id)):
         # A form value the call did not give was never shown, so the reply marks it too.
         marked += [(place, data_rule.LEFT_OUT_MARK) for place in kept_places]
     settings_payload = keep_unsent_fields(settings_payload, old_settings_dict)
@@ -351,18 +360,24 @@ def _handle_update_node_settings(
         except (TypeError, ValueError, AttributeError):
             continue
     reconnect_from = _new_primary_input(
-        current_settings, getattr(new_settings, "depending_on_id", None), main_input_ids, node_id
+        getattr(current_settings, "depending_on_id", None),
+        getattr(new_settings, "depending_on_id", None),
+        main_input_ids,
+        node_id,
     )
     if reconnect_from is not None:
         # Live never removes a connection at once: the change goes into the diff the user reviews.
         mode = "stage"
         from_node = flow.get_node(reconnect_from)
         refusal = None
-        if from_node is None and reconnect_from not in (extra_upstream_schemas or {}):
+        sinks = _detect_sink_upstreams(flow, [reconnect_from], staged_steps)
+        if from_node is None and not sinks and reconnect_from not in (extra_upstream_schemas or {}):
             refusal = (
                 f"depending_on_id {reconnect_from} names no node on the canvas and no node staged in this session; "
                 f"to re-connect node {node_id}, set it to the id of the node whose columns it should read."
             )
+        elif sinks:
+            refusal = _format_sink_upstream_refusal(flow, sinks, staged_steps)
         elif from_node is not None:
             problem = validate_connection(from_node, target_node, None, None, staged=True)
             refusal = problem.detail if problem is not None else None
@@ -373,7 +388,7 @@ def _handle_update_node_settings(
                 session_id=session_id,
                 user_id=user_id,
                 flow_id=flow.flow_id,
-                refusal_reason="reconnect_invalid",
+                refusal_reason="upstream_is_sink" if sinks else "reconnect_invalid",
                 refusal_detail=refusal,
             )
         main_input_ids = [reconnect_from]
@@ -388,6 +403,7 @@ def _handle_update_node_settings(
     upstream_ids = list(main_input_ids)
     if right_input_id is not None and right_input_id not in upstream_ids:
         upstream_ids.append(right_input_id)
+    extra_upstream_schemas = with_steps_below(flow, extra_upstream_schemas, upstream_ids)
     upstream_schemas, warnings = _resolve_upstream_schemas(flow, upstream_ids, staged_schemas=extra_upstream_schemas)
 
     formula_rejection = _validate_formula_entries_or_reject(
@@ -438,7 +454,7 @@ def _handle_update_node_settings(
     # --- Predict output schema ---
     node_class = classify_node_type(node_type)
     predicted: list[Any] | None = None
-    diff_warning: dict[str, Any] | None = None
+    diff_warnings: list[dict[str, Any]] = []
     if node_class == "dynamic":
         if code is None:
             warnings.append(f"dynamic node {node_type} has no code-bearing field; output schema cannot be predicted")
@@ -465,6 +481,7 @@ def _handle_update_node_settings(
                 logger.warning("dry-run failed for %s/%s on update: %s", node_type, node_id, exc)
                 warnings.append(f"kernel dry-run failed: {exc}; output schema deferred")
     else:
+        budget = ZeroRowBudget()
         predicted, problem = predict_schema_checked(
             node_type,
             new_settings,
@@ -472,6 +489,7 @@ def _handle_update_node_settings(
             right_input_node_id=right_input_id,
             flow=flow,
             check_types=True,
+            budget=budget,
         )
         weighed = _weigh_problem(
             problem,
@@ -495,7 +513,7 @@ def _handle_update_node_settings(
             )
         if weighed.model_warning is not None:
             warnings.append(weighed.model_warning)
-        diff_warning = weighed.diff_warning
+        diff_warnings = _diff_warnings(weighed, budget, node_id)
 
     # --- Audit annotation: flag database_reader query changes as high-risk ---
     db_query_changed = False
@@ -528,8 +546,8 @@ def _handle_update_node_settings(
             "high_risk": db_query_changed,
             "settings_digest": target_node.settings_digest(),
         }
-        if diff_warning is not None:
-            payload["diff_warnings"] = [diff_warning]
+        if diff_warnings:
+            payload["diff_warnings"] = diff_warnings
         audit_row = _record_event(
             session_id=session_id,
             user_id=user_id,
@@ -621,6 +639,8 @@ def _restage_own_step(
             refusal_reason=None,
             refusal_detail=f"node {node_id} is staged, but its settings cannot be read; add the step again instead.",
         )
+    if node_type == "catalog_writer":
+        settings_payload = _over_staged_write(settings_payload, old_settings)
     new_settings = keep_unsent_fields({**settings_payload, "flow_id": flow.flow_id, "node_id": node_id}, old_settings)
     if new_settings == old_settings:
         return _reject_and_audit(
@@ -687,6 +707,7 @@ def _restage_own_step(
         mode="stage",
         dry_run_cache=dry_run_cache,
         extra_upstream_schemas=own_schema_left_out or None,
+        staged_steps=staged_steps,
     )
     if result.status != "rejected":
         if isinstance(result.staged_node_payload, dict):
@@ -706,6 +727,22 @@ def _restage_own_step(
             )
         result.extra = {**result.extra, "restaged_node_id": node_id, "text": text}
     return result
+
+
+def _over_staged_write(payload: dict[str, Any], staged: dict[str, Any]) -> dict[str, Any]:
+    """``payload`` for a staged Write to Catalog step with what it does not give taken from the ``staged`` settings,
+    so a new name alone keeps the table in the schema the person was shown. A schema it names, by name or by id,
+    replaces the staged one whole; an empty name is none."""
+    payload = _coerce_catalog_write(payload)
+    given = payload.get("catalog_write_settings")
+    if given is not None and not isinstance(given, dict):
+        return payload
+    empty = {"namespace_full_name": ("", None)}
+    given = {key: value for key, value in (given or {}).items() if value not in empty.get(key, (None,))}
+    kept = dict(staged.get("catalog_write_settings") or {})
+    if "namespace_full_name" in given or "namespace_id" in given:
+        kept = {key: value for key, value in kept.items() if key not in ("namespace_full_name", "namespace_id")}
+    return {**payload, "catalog_write_settings": {**kept, **given}}
 
 
 def _inputs_of(node_id: int, staged_steps: dict[int, dict[str, Any]]) -> set[int]:
@@ -842,7 +879,7 @@ def _settings_equal(current_settings: Any, new_settings: BaseModel) -> bool:
     return getattr(current_settings, "description", None) == getattr(new_settings, "description", None)
 
 
-def _new_primary_input(current_settings: Any, new_input: Any, main_input_ids: list[int], node_id: int) -> int | None:
+def _new_primary_input(old_input: Any, new_input: Any, main_input_ids: list[int], node_id: int) -> int | None:
     """The node a change re-connects a single-input node to, else ``None``.
 
     Only a ``depending_on_id`` the model changed, away from both the old settings' value and the live input, counts:
@@ -852,9 +889,7 @@ def _new_primary_input(current_settings: Any, new_input: Any, main_input_ids: li
         return None
     if len(main_input_ids) > 1 or new_input in main_input_ids:
         return None
-    if new_input == getattr(current_settings, "depending_on_id", None):
-        return None
-    return new_input
+    return None if new_input == old_input else new_input
 
 
 def _primary_connection(from_id: int, to_id: int, output_handle: str = "output-0") -> input_schema.NodeConnection:
@@ -882,7 +917,10 @@ def _apply_update_node_settings(flow, node_type: str, settings: BaseModel) -> No
     main_input_ids = [int(n.node_id) for n in (node.node_inputs.main_inputs or [])] if node is not None else []
     old_settings = getattr(node, "setting_input", None)
     new_input = _new_primary_input(
-        old_settings, getattr(settings, "depending_on_id", None), main_input_ids, settings.node_id
+        getattr(old_settings, "depending_on_id", None),
+        getattr(settings, "depending_on_id", None),
+        main_input_ids,
+        settings.node_id,
     )
     _place_step(flow, node_type, settings)
     if new_input is None:

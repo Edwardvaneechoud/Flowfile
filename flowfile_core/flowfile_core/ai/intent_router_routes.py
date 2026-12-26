@@ -18,7 +18,8 @@ the data answer just given or only makes sense with the conversation just before
 it. Both hold in every mode. The model is
 told whether a flow is open and how many tables are in context and, when the
 request says (``steps_addable``), whether steps can be added to that flow there,
-nothing else.
+nothing else; these facts go in the app's note just before the message, and the instructions are those that can apply
+there (``intent_router.system_prompt``).
 With ``page`` (the page's route name and up to eight references, a kind and an
 id each) it is also told the page and how many things of each kind are in view,
 never a name or an id; on the Designer's page, ``selected_nodes`` (a count) says how
@@ -42,7 +43,9 @@ filtering and future model tuning treat the two as independent.
 
 Each request writes one AI record (``ai/record.py``, kind ``intent``) once
 the answer has gone, as the cron route does, and answers its id as
-``record_id``. Unless ``send_values`` and the server allow data values
+``record_id``. It keeps the message as the model was given it: one too long for
+the on-device model's window goes without its middle and says so in its own text
+(``memory.without_middle``). Unless ``send_values`` and the server allow data values
 (``data_rule.may_send_values``), only the person's own earlier turns go,
 with the app's own fixed lines for a card (``data_rule.APP_LINES``, which carry
 no value; ``data_rule.turns_that_may_go``, the rule the assistant's ask applies
@@ -67,23 +70,24 @@ mode for post-launch tuning.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from dataclasses import replace
+from typing import Annotated
 
 from fastapi import APIRouter, BackgroundTasks, Depends
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, BeforeValidator, Field
 from sqlalchemy.orm import Session
 
 from flowfile_core.ai import audit, record
 from flowfile_core.ai.call import resolve
 from flowfile_core.ai.context.page import PageContext
-from flowfile_core.ai.data_rule import holds_values, may_send_values, turns_that_may_go
+from flowfile_core.ai.data_rule import holds_values, kept_in_open_flows, may_send_values, turns_that_may_go
 from flowfile_core.ai.intent_router import (
     SURFACE,
     IntentClassification,
     RouteVerdict,
     classify_intent,
-    history_sent,
     is_catalog_question,
     is_dashboard_question,
     is_data_question,
@@ -95,7 +99,7 @@ from flowfile_core.ai.intent_router import (
     time_limit,
     verdict_for,
 )
-from flowfile_core.ai.memory import ChatTurn
+from flowfile_core.ai.memory import ChatTurn, Turn, newest_turns
 from flowfile_core.ai.place_record import write_after
 from flowfile_core.auth.jwt import get_current_active_user
 from flowfile_core.database.connection import get_db
@@ -135,7 +139,7 @@ class RouteRequest(BaseModel):
     message: str = Field(min_length=1, max_length=10_000)
     provider: str | None = Field(default=None, min_length=1)  # None → first configured, else on-device
     model: str | None = None
-    history: list[ChatHistoryEntry] | None = None
+    history: Annotated[list[ChatHistoryEntry], BeforeValidator(newest_turns)] | None = None
     send_values: bool | None = None
     has_flow: bool | None = None  # None: not said, as before
     sources_in_context: int = Field(default=0, ge=0)
@@ -248,14 +252,18 @@ async def route_message(
 
     provider = resolve(db, current_user.id, provider=body.provider, model=body.model, surface=SURFACE)
 
-    # an earlier reply can quote the values its chat was given; the app's own lines cannot
+    # an earlier reply can quote the values its chat was given, or name a kept column; the app's own lines cannot
     values = may_send_values(body.send_values, provider)
     turns = turns_that_may_go(body.history or [], values)
+    if any(turn.role == "assistant" for turn in turns):
+        turns = turns_that_may_go(turns, values, await asyncio.to_thread(kept_in_open_flows, current_user.id))
 
     page = body.page or PageContext()
     page_kinds = [kind for kind, _id in dict.fromkeys((ref.kind, ref.id) for ref in page.refs)]
     started_at = now_ms()
     usage = record.Usage()
+    history: list[Turn] = []
+    message_sent: list[str] = []
     classification = await classify_intent(
         body.message,
         history=turns or None,
@@ -270,7 +278,10 @@ async def route_message(
         page_kinds=page_kinds,
         selected_nodes=body.selected_nodes,
         steps_addable=body.steps_addable,
+        chat_before=bool(body.history),
         timeout=time_limit(provider),
+        sent=history,
+        message_sent=message_sent,
     )
     if classification.kind == "undo" and not (
         is_undo_request(classification, has_flow=body.has_flow) and page.name in (None, "designer")
@@ -294,14 +305,14 @@ async def route_message(
         provider_name=body.provider or provider.name,
         model_name=getattr(provider, "model", None) or body.model,
     )
-    history = history_sent(turns, provider) if usage["calls"] else []
+    history = history if usage["calls"] else []
     replies = sum(1 for turn in history if turn.role == "assistant")
     valued = any(holds_values(turn) for turn in history)
     record_id = write_after(
         background,
         owner_id=current_user.id,
         kind="intent",
-        request={"message": body.message},
+        request={"message": message_sent[0] if usage["calls"] and message_sent else body.message},
         provider=provider,
         sent=record.Sent(
             level="values" if valued else "nothing", calls=["intent"] * usage["calls"], turns=len(history)

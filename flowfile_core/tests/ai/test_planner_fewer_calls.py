@@ -6,6 +6,7 @@ The loop tests drive the real planner loop and executor with a scripted provider
 from __future__ import annotations
 
 import asyncio
+import re
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -17,10 +18,11 @@ from flowfile_core.ai import sessions
 from flowfile_core.ai.agents.planner import PlannerEvent, plan_ledger, run_planner_session
 from flowfile_core.ai.context import builder
 from flowfile_core.ai.providers.base import ChatResponse, ToolCall, Usage
-from flowfile_core.ai.tools import registry
+from flowfile_core.ai.tools import node_docs, registry, step_menu
 from flowfile_core.ai.tools.meta_ops import (
     CLASSIFY_INTENT_TOOL_NAME,
     EMIT_PLAN_TOOL_NAME,
+    PICK_NODE_TYPE_TOOL_NAME,
     PICK_UPSTREAM_TOOL_NAME,
     PICKABLE_NODE_TYPES,
 )
@@ -235,6 +237,77 @@ def test_the_pick_type_prompt_documents_only_the_types_it_can_pick() -> None:
     for tool in registry.build_tool_catalog(surface="agent_complex"):
         if tool.name not in pickable:
             assert f"### {tool.name}\n" not in text and f"### {tool.name} " not in text, tool.name
+
+
+def _classify_add(call_id: str) -> list[ToolCall]:
+    return _call(CLASSIFY_INTENT_TOOL_NAME, {"op_kind": "add", "rationale": "x"}, call_id)
+
+
+def _pick(node_type: str, call_id: str) -> list[ToolCall]:
+    return _call(PICK_NODE_TYPE_TOOL_NAME, {"node_type": node_type, "rationale": "x"}, call_id)
+
+
+def _in_full(system: str) -> set[str]:
+    return set(re.findall(r"(?m)^### flowfile\.graph\.add_\w+  \(node_type: `(\w+)`\)$", system))
+
+
+def _systems(plan: list[ToolCall], *more: list[ToolCall]) -> list[str]:
+    """The system prompt of each call of a run on the one-step flow that plans, classifies an add and goes on."""
+    flow = _make_flow()
+    provider = _ScriptedProvider([plan, _classify_add("c1"), *more, *[_other("done")] * 4])
+    _run(_session(flow), flow, provider)
+    return [call["messages"][0].content for call in provider.calls]
+
+
+def test_the_pick_type_call_gets_one_line_per_type_and_in_full_what_the_flow_holds_or_the_plan_names() -> None:
+    pick, _, fill = _systems(_plan("Total the amount with a group by."), _pick("filter", "p1"), _upstream(1, "u1"))[2:5]
+
+    listed = re.findall(r"(?m)^- `(\w+)`: \S", pick.partition("\n## Tool catalog\n")[2].partition("\n## ")[0])
+    assert sorted(listed) == sorted(PICKABLE_NODE_TYPES)
+    assert _in_full(pick) == {"manual_input", "group_by"}
+    assert "one line per node type" in pick and "every registered Flowfile" not in pick
+    assert "## Important: enum is" in pick and "## Join vs cross_join" in pick and "<!--" not in pick
+    # what choosing left out comes with the stage that fills the settings in
+    said = node_docs.NODE_LONG_DESCRIPTIONS["filter"]
+    assert said.strip() in fill and said.strip() not in pick
+
+
+def test_the_pick_type_call_starts_the_same_for_every_flow_that_holds_a_step() -> None:
+    one, two = (_systems(_plan(words))[2] for words in ("Order the rows.", "Total it with `group_by`."))
+
+    assert _in_full(one) != _in_full(two)
+    assert one.partition(builder._TYPES_IN_FULL_HEADING)[0] == two.partition(builder._TYPES_IN_FULL_HEADING)[0]
+
+
+def test_with_the_switch_off_the_pick_type_call_gets_every_type_in_full(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(step_menu, "PICK_BY_LINE", False)
+
+    pick = _systems(_plan("Total the amount with a group by."))[2]
+
+    assert _in_full(pick) == set(PICKABLE_NODE_TYPES)
+    assert pick == builder.assemble_system_prompt("agent_staged", stage="pick_type")
+    assert "every registered Flowfile" in " ".join(pick.split()) and "one line per node type" not in pick
+
+
+@pytest.mark.parametrize("by_line", [True, False])
+def test_a_type_that_turns_out_wrong_can_be_picked_again(monkeypatch: pytest.MonkeyPatch, by_line: bool) -> None:
+    monkeypatch.setattr(step_menu, "PICK_BY_LINE", by_line)
+    flow = _make_flow()
+    sess = _session(flow)
+    steps = [_plan("Keep the EU orders."), _classify_add("c1"), _pick("sort", "p1"), _pick("filter", "p2")]
+    provider = _ScriptedProvider([*steps, _upstream(1, "u1"), _filter("[region]=='EU'", "f1"), *[_other("done")] * 3])
+
+    _run(sess, flow, provider)
+
+    assert [entry.tool_name for entry in sess.staged_results] == [_ADD_FILTER]
+
+
+def test_no_line_of_the_pick_type_call_is_cut() -> None:
+    pickable = {f"flowfile.graph.add_{node_type}" for node_type in PICKABLE_NODE_TYPES}
+    tools = [tool for tool in registry.build_tool_catalog() if tool.name in pickable]
+
+    assert not [line for line in step_menu.pick_lines(tools) if line.endswith("...")]
+    assert set(step_menu._PICK_ABOUT) <= set(PICKABLE_NODE_TYPES)
 
 
 def test_the_live_only_block_goes_to_live_runs_only() -> None:

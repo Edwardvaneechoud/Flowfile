@@ -1481,6 +1481,8 @@ def test_an_ask_is_told_what_was_done_in_another_flow_what_was_taken_back_and_wh
     assert 'another flow, "Old flow"' in chat and "took it back; it is not in the flow" in chat
     assert "w" * 1500 in chat and len(chat) < ask.TURNS_CHARS + 2_000
     assert 'another flow, "Old flow"' in second and "Ideas:" not in second
+    # messages are left out, so the ask is told under its chat not to guess what the question points at
+    assert chat.splitlines()[-1] == ask.NOT_SHOWN
 
 
 def test_the_period_line_says_when_it_was_asked_and_lists_the_filters_the_code_has(tmp_path):
@@ -1546,6 +1548,8 @@ def test_an_ask_reads_the_chat_so_far_and_with_values_off_only_the_persons_turns
         "- The assistant: I answered that from the data.",
         "- The person: Thanks",
         "- The assistant: You are welcome.",
+        # the long message is cut short, so the ask is told not to guess what it cannot see
+        ask.NOT_SHOWN,
     ]
     assert prompt.index("## The chat so far") < prompt.index("## Question")
     assert task["sent"]["turns"] == 7
@@ -1558,6 +1562,8 @@ def test_an_ask_reads_the_chat_so_far_and_with_values_off_only_the_persons_turns
     assert "- The person: How do I total the sales per city?" in prompt
     assert "- The assistant: I answered that from the data." in prompt
     assert reply not in prompt and "You are welcome." not in prompt
+    # the data rule kept two replies back: the ask is told so
+    assert ask.NOT_SHOWN in prompt
     assert task["sent"]["turns"] == 5
 
 

@@ -23,11 +23,14 @@ from flowfile_core.ai.tools.formula_check import (
     rename_formula_refusal,
 )
 from flowfile_core.ai.tools.predictor import (
+    TYPES_NOT_CHECKED,
     PredictionProblem,
+    ZeroRowBudget,
     _resolve_upstream_schemas,
     collect_column_refs,
     predict_schema_checked,
     schema_to_dict_list,
+    with_steps_below,
 )
 from flowfile_core.flowfile.flow_data_engine.polars_code_parser import polars_code_parser
 from flowfile_core.schemas import input_schema
@@ -288,8 +291,8 @@ def _weigh_problem(
     A step is refused only for what is its own fault for certain, so the model repairs it as it repairs a refused
     formula: SQL that does not parse or calls a function that does not exist, a column that none of its inputs
     has, and, when every input is a step of the canvas whose column types are known, a type that does not fit (a
-    sum over text, a join on a number and a text). A type that does not fit the columns a step staged in this
-    session only predicts is staged with ``will_fail`` on the card. Any other error is a ``note``, and nothing is
+    sum over text, a join on a number and a text). A type that does not fit the columns a step staged or changed in
+    this session only predicts is staged with ``will_fail`` on the card. Any other error is a ``note``, and nothing is
     said when an input's columns are not known: the error may then be about the missing input, not the step.
 
     Settings that still hold a ``${param}`` are not what runs, so an error in how they read is a ``note``, never a
@@ -341,6 +344,14 @@ def _weigh_problem(
     return out
 
 
+def _diff_warnings(weighed: StepProblem, budget: ZeroRowBudget, node_id: int) -> list[dict[str, Any]]:
+    """What the card says of a staged step: its problem, and that its types were not checked when the worker gave the
+    check of them no answer."""
+    unanswered = {"kind": "note", "node_id": node_id, "message": TYPES_NOT_CHECKED}
+    said = [weighed.diff_warning] if weighed.diff_warning is not None else []
+    return said if budget.all_answered else [*said, unanswered]
+
+
 def _first_mark(value: Any, where: str = "settings") -> tuple[str, str] | None:
     """Where ``value`` first holds a mark of the data rule, and the text there; ``None`` when it holds none."""
     if data_rule.holds_mark(value):
@@ -370,6 +381,7 @@ def _handle_add_node(
     staged_offset_index: int = 0,
     extra_upstream_positions: dict[int, tuple[float, float]] | None = None,
     extra_upstream_schemas: dict[int, Any] | None = None,
+    staged_steps: dict[int, dict[str, Any]] | None = None,
 ) -> ToolExecutionResult:
     # Every audit row this function emits piggybacks on tool_args under
     # the namespaced ``__planner_meta__`` key. Rebind ``redacted_args``
@@ -415,8 +427,8 @@ def _handle_add_node(
                 f"node_type {node_type!r} is blocked for AI agent use. "
                 "Writer nodes (output / database_writer / cloud_storage_writer) "
                 "cannot be staged by the agent — the user adds "
-                "these manually. A result can be saved as a new catalog table with "
-                "catalog_writer. Suggest the node to the user instead, or pick "
+                "these manually. Only when the person asked for a catalog table, "
+                "catalog_writer can save a new one. Suggest the node to the user instead, or pick "
                 "a transformation node (filter, sort, group_by, formula, "
                 "polars_code, select, …) for the next step. When you tell the "
                 'person, call the file writer by its palette name, "Write data".'
@@ -623,7 +635,7 @@ def _handle_add_node(
     upstream_check_ids = [uid for uid in (insertion_context.upstream_node_ids or []) if isinstance(uid, int)]
     if isinstance(insertion_context.right_input_node_id, int):
         upstream_check_ids.append(insertion_context.right_input_node_id)
-    sink_upstreams = _detect_sink_upstreams(flow, upstream_check_ids)
+    sink_upstreams = _detect_sink_upstreams(flow, upstream_check_ids, staged_steps)
     if sink_upstreams:
         return _reject_and_audit(
             tool_name=tool_name,
@@ -632,7 +644,7 @@ def _handle_add_node(
             user_id=user_id,
             flow_id=flow.flow_id,
             refusal_reason="upstream_is_sink",
-            refusal_detail=_format_sink_upstream_refusal(flow, sink_upstreams),
+            refusal_detail=_format_sink_upstream_refusal(flow, sink_upstreams, staged_steps),
         )
 
     # --- Refusal stage 1.6: join-shaped wire validation ---
@@ -767,6 +779,7 @@ def _handle_add_node(
     upstream_ids = list(insertion_context.upstream_node_ids)
     if insertion_context.right_input_node_id is not None and insertion_context.right_input_node_id not in upstream_ids:
         upstream_ids.append(insertion_context.right_input_node_id)
+    extra_upstream_schemas = with_steps_below(flow, extra_upstream_schemas, upstream_ids)
     upstream_schemas, warnings = _resolve_upstream_schemas(flow, upstream_ids, staged_schemas=extra_upstream_schemas)
 
     formula_rejection = _validate_formula_entries_or_reject(
@@ -811,7 +824,7 @@ def _handle_add_node(
     # --- Predict output schema ---
     node_class = classify_node_type(node_type)
     predicted: list[Any] | None = None
-    diff_warning: dict[str, Any] | None = None
+    diff_warnings: list[dict[str, Any]] = []
     if node_class == "dynamic":
         if code is None:
             warnings.append(f"dynamic node {node_type} has no code-bearing field; output schema cannot be predicted")
@@ -838,6 +851,7 @@ def _handle_add_node(
                 logger.warning("dry-run failed for %s/%s: %s", node_type, settings.node_id, exc)
                 warnings.append(f"kernel dry-run failed: {exc}; output schema deferred")
     else:
+        budget = ZeroRowBudget()
         predicted, problem = predict_schema_checked(
             node_type,
             settings,
@@ -845,6 +859,7 @@ def _handle_add_node(
             right_input_node_id=insertion_context.right_input_node_id,
             flow=flow,
             check_types=True,
+            budget=budget,
         )
         weighed = _weigh_problem(
             problem,
@@ -867,7 +882,7 @@ def _handle_add_node(
             )
         if weighed.model_warning is not None:
             warnings.append(weighed.model_warning)
-        diff_warning = weighed.diff_warning
+        diff_warnings = _diff_warnings(weighed, budget, settings.node_id)
 
     # --- Apply or stage ---
     if mode == "stage":
@@ -877,8 +892,8 @@ def _handle_add_node(
             "insertion_context": insertion_context.model_dump(),
             "predicted_output_schema": schema_to_dict_list(predicted),
         }
-        if diff_warning is not None:
-            payload["diff_warnings"] = [diff_warning]
+        if diff_warnings:
+            payload["diff_warnings"] = diff_warnings
         audit_row = _record_event(
             session_id=session_id,
             user_id=user_id,

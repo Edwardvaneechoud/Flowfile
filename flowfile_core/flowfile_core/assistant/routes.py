@@ -34,7 +34,7 @@ from flowfile_core.ai.call import resolve
 from flowfile_core.ai.chart_routes import _readable_table
 from flowfile_core.ai.feature_flag import require_ai_enabled
 from flowfile_core.ai.local_model import oneshot
-from flowfile_core.ai.memory import ChatTurn
+from flowfile_core.ai.memory import ChatTurn, History
 from flowfile_core.ai.policy import require_ai_allowed
 from flowfile_core.ai.record_routes import VerdictIn, VerdictOut
 from flowfile_core.assistant import ask, flow_output, profile, sandbox, tasks
@@ -163,7 +163,7 @@ class AskIn(BaseModel):
     follows: str | None = Field(default=None, min_length=1, max_length=64)
     find_tables: bool = False
     near: NearIn | None = None
-    turns: list[ChatTurn] = Field(default_factory=list)
+    turns: History = Field(default_factory=list)
 
     @field_validator("turns")
     @classmethod
@@ -327,10 +327,12 @@ async def ask_route(
 
 
 class ProfileIn(BaseModel):
-    """One file or one catalog table to profile; ``send_values`` as for an ask."""
+    """One file or one catalog table to profile; ``send_values`` as for an ask. ``table_name``: the name the browser
+    kept with ``table_id``, checked as an ask's ``table_names`` is."""
 
     file: str | None = Field(default=None, min_length=1)
     table_id: TableId | None = None
+    table_name: str | None = None
     send_values: bool | None = None
     provider: str | None = Field(default=None, min_length=1)
     model: str | None = None
@@ -340,14 +342,18 @@ def _prepare_profile(user: Any, body: ProfileIn) -> tuple[tasks.Opened, str, Any
     """The source and the provider checked, and the task written, as :func:`_prepare` does for an ask."""
     with get_db_context() as db:
         if body.table_id is not None:
-            request = profile.ProfileRequest(table=_table_source(db, user, body.table_id), send_values=body.send_values)
+            table = (
+                _kept_table(db, user, {"table_id": body.table_id, "name": body.table_name})
+                if body.table_name is not None
+                else _table_source(db, user, body.table_id)
+            )
+            request = profile.ProfileRequest(table=table, send_values=body.send_values)
         else:
             request = profile.ProfileRequest(file=_checked_file(body.file, user.id), send_values=body.send_values)
         provider = resolve(db, user.id, provider=body.provider, model=body.model, surface=profile.SURFACE)
         question = f"What's in {profile.source_name(request)}?"
-        task = tasks.create_for(
-            db, owner_id=user.id, kind="profile", request={**body.model_dump(), "question": question}, provider=provider
-        )
+        request_kept = {**body.model_dump(exclude={"table_name"}), "question": question}
+        task = tasks.create_for(db, owner_id=user.id, kind="profile", request=request_kept, provider=provider)
         return tasks.opened(task), task.task_uuid, provider, request
 
 
@@ -357,8 +363,8 @@ async def profile_route(
 ) -> dict[str, Any]:
     """Start a profile of one file or table; answers ``{id, status}`` and profiles it after the response.
 
-    422 neither or both of ``file`` and ``table_id``, or a file that is not CSV, Excel or Parquet · otherwise as
-    ``POST /ask``.
+    422 neither or both of ``file`` and ``table_id``, or a file that is not CSV, Excel or Parquet · 404 also a remote
+    catalog's ``table_id`` that names another table than ``table_name`` now · otherwise as ``POST /ask``.
     """
     if (body.file is None) == (body.table_id is None):
         raise HTTPException(status_code=422, detail="Name one file or one catalog table to profile.")

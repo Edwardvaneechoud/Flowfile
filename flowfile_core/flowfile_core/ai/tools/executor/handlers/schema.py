@@ -298,17 +298,13 @@ def _file_reader_rows(node: Any, flow: Any, user_id: int, n: int) -> list[dict[s
     Checks URL/network-share exclusion and workspace path permissions first, then reads only ``n`` rows via the
     sanctioned bounded backend helper with a timeout. Never runs any flow step or mutates node settings.
     """
-    import os
-
     import polars as pl
 
     from flowfile_core.ai import node_policy
     from flowfile_core.ai.context.catalog_samples import CATALOG_PREVIEW_TIMEOUT_SECONDS, _executor
-    from flowfile_core.fileExplorer import workspace
+    from flowfile_core.ai.context.source_facts import local_file
     from flowfile_core.flowfile.execution.context import current_context
     from flowfile_core.flowfile.flow_data_engine import bounded
-    from flowfile_core.flowfile.flow_data_engine.create import funcs as create_funcs
-    from shared.path_utils import is_utf8_encoding, refuse_cloud_path
 
     if getattr(node, "node_type", None) != "read" or n <= 0:
         return []
@@ -316,33 +312,13 @@ def _file_reader_rows(node: Any, flow: Any, user_id: int, n: int) -> list[dict[s
     received = getattr(settings, "received_file", None)
     if settings is None or received is None or node_policy._reads_a_url(settings):
         return []
-    if getattr(received, "scan_mode", "file") == "directory":
-        return []
-    file_type = getattr(received, "file_type", None)
-    scanners = {
-        "parquet": create_funcs.create_from_path_parquet,
-        "ipc": create_funcs.create_from_path_ipc,
-        "ndjson": create_funcs.create_from_path_ndjson,
-        "csv": create_funcs.create_from_path_csv,
-    }
-    scanner = scanners.get(file_type)
-    if scanner is None:
-        return []
-    if file_type == "csv":
-        encoding = getattr(getattr(received, "table_settings", None), "encoding", None)
-        if not is_utf8_encoding(encoding):
-            return []
-    rf = received.model_copy(deep=True)
     try:
-        refuse_cloud_path(rf.path, rf.file_type)
-        rf.set_absolute_filepath()
-        if not rf.abs_file_path or not os.path.isfile(rf.abs_file_path):
-            return []
-        workspace.require_data_paths(
-            workspace.running_person(user_id), rf.abs_file_path, expand_glob=False, shown=rf.path
-        )
+        found = local_file(received, user_id)
     except Exception:  # noqa: BLE001
         return []
+    if found is None:
+        return []
+    rf, scanner = found
 
     def _read() -> list[dict[str, Any]]:
         lf = scanner(rf)

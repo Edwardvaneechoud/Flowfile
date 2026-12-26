@@ -259,6 +259,29 @@ def _catalog_row(db: Any, catalog: Any, settings: Any) -> Any:
         return None
 
 
+def catalog_table_name(settings: Any, user_id: int | None) -> str | None:
+    """The full name of the local catalog table a reader's ``settings`` name by id or by name, for the record alone;
+    ``None`` when there is none, ``user_id`` may not use it or the catalog cannot be read. A step whose table keeps a
+    column from AI holds only the id (:func:`catalog_read_check` pins no such table)."""
+    from flowfile_core.auth import sharing
+    from flowfile_core.catalog import CatalogService, SQLAlchemyCatalogRepository
+    from flowfile_core.catalog.validators import format_full_name
+    from flowfile_core.database.connection import get_db_context
+
+    if settings.source != "local":
+        return None
+    try:
+        with get_db_context() as db:
+            catalog = CatalogService(SQLAlchemyCatalogRepository(db))
+            row = _catalog_row(db, catalog, settings)
+            if row is None or not sharing.user_id_can_use(db, user_id, "catalog_table", row.id):
+                return None
+            return format_full_name(catalog.resolve_namespace_full_name(row.namespace_id), row.name)
+    except Exception:  # noqa: BLE001
+        logger.warning("node policy: a catalog table could not be named", exc_info=True)
+        return None
+
+
 def catalog_read_check(settings: Any, user_id: int | None, *, virtual: bool = False) -> Any | None:
     """``settings`` (a ``NodeCatalogReader``) pinned to its table, when it reads one table of this catalog plainly
     (source local, no SQL) that ``user_id`` may use and of which the semantic model keeps nothing from AI

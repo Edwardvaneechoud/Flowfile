@@ -46,8 +46,11 @@ Module also owns:
 
 from __future__ import annotations
 
+import concurrent.futures
 import itertools
 import logging
+import threading
+import time
 from dataclasses import dataclass
 from typing import Any, Literal
 
@@ -177,6 +180,11 @@ _ZERO_ROW_TYPES = frozenset(
     }
 )  # fmt: skip
 ZERO_ROW_TIMEOUT_SECONDS = 5.0
+#: The longest the zero-row checks of one change may take together (:class:`ZeroRowBudget`).
+CHANGE_CHECK_SECONDS = 10.0
+_ZERO_ROW_WORKERS = 2
+#: What the person is told where a check of the types got no answer; the columns were checked all the same.
+TYPES_NOT_CHECKED = "The column types of this change could not be checked before it runs: the worker did not answer."
 _PROBLEM_CHARS = 400
 
 
@@ -185,8 +193,8 @@ class PredictionProblem:
     """Why a step cannot run over the columns its inputs give it, in the words of the error itself.
 
     ``kind`` says whose fault it can be: ``missing_column`` and ``code`` (SQL that does not parse, a function that
-    does not exist) are the step's own whenever the input's column names are known, ``type`` only when their types
-    are too, and ``unknown`` is never held against the step.
+    does not exist, two columns under one name) are the step's own whenever the input's column names are
+    known, ``type`` only when their types are too, and ``unknown`` is never held against the step.
     """
 
     kind: ProblemKind
@@ -202,6 +210,8 @@ def _one_line(error: BaseException) -> str:
 
 
 _SQL_MARKS = ("sql parser error", "sqlsyntax", "sqlinterface", "sql interface", "unsupported function")
+#: Two columns of a step's result under one name, as the select check, a Polars plan and Polars' SQL say it.
+_DUPLICATE_MARKS = ("share the output name", "duplicate output name", "has more than one occurrence")
 _MISSING_MARKS = ("columnnotfound", "unable to find column", "not found: ", "relation '", "column not found")
 _TYPE_MARKS = (
     "invalidoperation", "schemaerror", "schemamismatch", "not supported for dtype", "operation not supported",
@@ -230,6 +240,8 @@ def classify_problem(error: BaseException) -> PredictionProblem | None:
         return None
     if isinstance(error, pl.exceptions.ColumnNotFoundError) or any(mark in low for mark in _MISSING_MARKS):
         return PredictionProblem("missing_column", text)
+    if any(mark in low for mark in _DUPLICATE_MARKS):
+        return PredictionProblem("code", text)
     sql_errors = tuple(
         cls
         for name in ("SQLSyntaxError", "SQLInterfaceError")
@@ -261,14 +273,67 @@ def _record_failures(node: Any, raised: list[BaseException]) -> None:
     node._function = recording
 
 
-def _zero_row_failure(node: Any, mirror: Any, raised: list[BaseException]) -> BaseException | None:
+_ZERO_ROW_LOCK = threading.Lock()
+_ZERO_ROW_EXECUTOR: concurrent.futures.ThreadPoolExecutor | None = None
+
+
+def _zero_row_executor() -> concurrent.futures.ThreadPoolExecutor:
+    """The threads the zero-row checks wait on, a pool of their own: a worker that does not answer holds these, and
+    never the ones other people's catalog previews and source facts are read on."""
+    global _ZERO_ROW_EXECUTOR
+    with _ZERO_ROW_LOCK:
+        if _ZERO_ROW_EXECUTOR is None:
+            _ZERO_ROW_EXECUTOR = concurrent.futures.ThreadPoolExecutor(
+                max_workers=_ZERO_ROW_WORKERS, thread_name_prefix="ai-step-check"
+            )
+        return _ZERO_ROW_EXECUTOR
+
+
+class ZeroRowBudget:
+    """What the zero-row checks of one change may still wait: ``CHANGE_CHECK_SECONDS`` together, and nothing more
+    once one of them got no answer, since the next would wait on the same worker. Every step's columns are still
+    resolved in core when it is spent, so a missing column is found all the same."""
+
+    def __init__(self) -> None:
+        self._ends = time.monotonic() + CHANGE_CHECK_SECONDS
+        self._unanswered = False
+        #: Whether every check so far was answered, so that a step with no error is known to run.
+        self.all_answered = True
+
+    @property
+    def spent(self) -> bool:
+        return self._unanswered or time.monotonic() >= self._ends
+
+    def wait(self) -> float:
+        """The seconds the next check may wait."""
+        return max(0.0, min(ZERO_ROW_TIMEOUT_SECONDS, self._ends - time.monotonic()))
+
+    def no_answer(self) -> None:
+        self._unanswered = True
+        self.all_answered = False
+
+
+def _plan_error(frame: Any) -> BaseException | None:
+    """The error resolving ``frame``'s columns raises, without computing it: a column that is not there, and some of
+    the types that do not fit. What is left to tell of a step when no worker answers."""
+    try:
+        frame.lazy().collect_schema()
+    except Exception as exc:  # noqa: BLE001
+        return exc
+    return None
+
+
+def _zero_row_failure(
+    node: Any, mirror: Any, raised: list[BaseException], budget: ZeroRowBudget
+) -> BaseException | None:
     """The error ``node``'s plan raises when it runs over inputs that have its inputs' columns and no rows.
 
     Resolving a plan's columns does not check every type (``year`` of a text column, a sum of text), and running it
     over no rows does. The plan is read through a bounded read on the mirror's compute backend, with a short wait;
-    ``None`` when it runs, when the backend does not answer in time, or when it cannot be reached.
+    ``None`` when it runs or when the backend cannot be reached. When ``budget`` is spent or the backend does not
+    answer in time, only what resolving the plan's columns finds (:func:`_plan_error`) is answered, and a read that
+    did not start is cancelled.
     """
-    from flowfile_core.ai.context.catalog_samples import _executor
     from flowfile_core.flowfile.execution.context import current_context
     from flowfile_core.flowfile.execution.errors import ComputeError, TaskFailed
     from flowfile_core.flowfile.flow_data_engine import bounded
@@ -280,17 +345,25 @@ def _zero_row_failure(node: Any, mirror: Any, raised: list[BaseException]) -> Ba
     frame = getattr(engine, "data_frame", None)
     if frame is None:
         return None
+    if budget.spent:
+        budget.all_answered = False
+        return _plan_error(frame)
+    future: concurrent.futures.Future | None = None
     try:
         backend = current_context(mirror).backend
-        future = _executor().submit(bounded.head_rows, backend, frame, 1)
-        future.result(timeout=ZERO_ROW_TIMEOUT_SECONDS)
+        future = _zero_row_executor().submit(bounded.head_rows, backend, frame, 1)
+        future.result(timeout=budget.wait())
     except TaskFailed as exc:
         return exc
     except ComputeError:
+        budget.all_answered = False
         return None
     except TimeoutError:
-        logger.debug("zero-row check of node %s did not answer in time", getattr(node, "node_id", None))
-        return None
+        if future is not None:
+            future.cancel()
+        budget.no_answer()
+        logger.warning("zero-row check of node %s got no answer in time", getattr(node, "node_id", None))
+        return _plan_error(frame)
     except Exception as exc:  # noqa: BLE001
         return exc
     return None
@@ -304,6 +377,7 @@ def predict_schema_checked(
     right_input_node_id: int | None = None,
     flow=None,
     check_types: bool = False,
+    budget: ZeroRowBudget | None = None,
 ) -> tuple[list[FlowfileColumn] | None, PredictionProblem | None]:
     """Predict the output schema by dispatching ``add_<node_type>`` on a throwaway
     :class:`FlowGraph` and reading the bound ``schema_callback``; and say why when it cannot be predicted.
@@ -324,6 +398,7 @@ def predict_schema_checked(
     The second answer is the error the prediction raised (:func:`classify_problem`), which ``FlowNode`` itself only
     logs. With ``check_types`` a step of ``_ZERO_ROW_TYPES`` whose columns were predicted is also run over inputs
     with no rows (:func:`_zero_row_failure`), which finds the type errors a column prediction accepts.
+    ``budget`` is what the checks of the whole change share; without it the step gets one of its own.
     """
     if not is_predictable_via_mirror(node_type):
         return None, None
@@ -351,7 +426,7 @@ def predict_schema_checked(
             failed = raised[-1] if raised else getattr(target_node._schema_callback, "_exception", None)
             return None, classify_problem(failed) if failed is not None else None
         if check_types and node_type in _ZERO_ROW_TYPES and upstream_schemas:
-            failed = _zero_row_failure(target_node, mirror, raised)
+            failed = _zero_row_failure(target_node, mirror, raised, budget or ZeroRowBudget())
             problem = classify_problem(failed) if failed is not None else None
             # Only an error that names the step's columns or types counts here: the columns were predicted.
             if problem is not None and problem.kind != "unknown":
@@ -409,6 +484,8 @@ def _resolve_upstream_schemas(
       node N not found in flow"* for each chain step, the LLM reads
       the warning as a failure signal, and tries to "fix" it by
       re-staging with new ids — a runaway loop on smaller models.
+      A changed step of the canvas is there too, with an empty list
+      when its new columns are not known: a warning, no entry.
     * **Tier 0** — ``node.predicted_schema`` already populated. Use it.
     * **Tier 1** — node has a ``schema_callback`` and forcing returns
       a non-empty schema. Covers both static upstreams
@@ -435,7 +512,10 @@ def _resolve_upstream_schemas(
         # planner threaded in via ``staged_schemas``. Skip the
         # live-graph lookup AND the warning entirely.
         if staged_schemas is not None and uid in staged_schemas:
-            resolved[uid] = list(staged_schemas[uid])
+            if staged_schemas[uid]:
+                resolved[uid] = list(staged_schemas[uid])
+            else:
+                warnings.append(f"upstream node {uid}: its columns after the staged change are known once it runs")
             continue
 
         node = flow.get_node(uid)
@@ -474,6 +554,44 @@ def _resolve_upstream_schemas(
         warnings.append(f"upstream node {uid} ({node.node_type}): schema unknown — validation deferred until run")
 
     return resolved, warnings
+
+
+def with_steps_below(
+    flow, staged_schemas: dict[int, list[FlowfileColumn]] | None, node_ids: list[int]
+) -> dict[int, list[FlowfileColumn]] | None:
+    """``staged_schemas`` with the columns of each canvas step in ``node_ids`` that reads, directly or through other
+    steps, from one of its entries: predicted again over the staged columns, and an empty list when they cannot be.
+
+    Without it a step added below such a step is judged by the columns the canvas had before the staged change.
+    """
+    if not staged_schemas:
+        return staged_schemas
+    out = dict(staged_schemas)
+    unmoved: set[int] = set()
+
+    def moved(node_id: int) -> bool:
+        if node_id in out:
+            return True
+        node = flow.get_node(node_id)
+        if node is None or node_id in unmoved:
+            return False
+        unmoved.add(node_id)
+        right = node.node_inputs.right_input.node_id if node.node_inputs.right_input is not None else None
+        ids = [source.node_id for source in node.node_inputs.main_inputs or []] + ([right] if right is not None else [])
+        if not any([moved(uid) for uid in ids]):
+            return False
+        schemas_in, _ = _resolve_upstream_schemas(flow, ids, staged_schemas=out)
+        columns = None
+        if len(schemas_in) == len(set(ids)):
+            columns, _ = predict_schema_checked(
+                node.node_type, node.setting_input, schemas_in, right_input_node_id=right, flow=flow
+            )
+        out[node_id] = columns or []
+        return True
+
+    for node_id in node_ids:
+        moved(node_id)
+    return out
 
 
 def collect_column_refs(node_type: str, settings: BaseModel) -> list[str]:
@@ -597,11 +715,14 @@ def schema_to_dict_list(schema: list[FlowfileColumn] | None) -> list[dict[str, A
 
 __all__ = [
     "PredictionProblem",
+    "TYPES_NOT_CHECKED",
+    "ZeroRowBudget",
     "classify_problem",
     "predict_schema_checked",
     "predict_schema_via_mirror",
     "predict_schema_static",  # backwards-compatible alias
     "_resolve_upstream_schemas",
+    "with_steps_below",
     "collect_column_refs",
     "schema_to_dict_list",
 ]

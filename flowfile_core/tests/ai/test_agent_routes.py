@@ -29,6 +29,7 @@ Cases:
 from __future__ import annotations
 
 import asyncio
+import json
 from collections.abc import AsyncIterator, Iterator
 from pathlib import Path
 from typing import Any
@@ -42,13 +43,14 @@ from flowfile_core.ai import call as call_module
 from flowfile_core.ai import sessions
 from flowfile_core.ai.agents.planner.messages import _build_initial_messages
 from flowfile_core.ai.byok import ProviderNotConfiguredError
+from flowfile_core.ai.memory import ASK_WHEN_MISSING, LATER_CHARS
 from flowfile_core.ai.providers import LOCAL_PROVIDER_ID
 from flowfile_core.ai.providers.base import ChatResponse, Message, ToolCall, Usage
 from flowfile_core.auth.jwt import get_current_active_user
 from flowfile_core.auth.models import User as PydanticUser
 from flowfile_core.configs.settings import FEATURE_FLAG_AI
 from flowfile_core.database.connection import get_db_context
-from flowfile_core.flowfile.flow_graph import FlowGraph
+from flowfile_core.flowfile.flow_graph import FlowGraph, add_connection
 from flowfile_core.schemas import input_schema, schemas
 from tests.ai.fake_providers import ScriptedProvider
 
@@ -529,6 +531,331 @@ def test_a_followup_after_the_switch_goes_off_sends_no_earlier_tool_reply_or_cha
     sent = "\n".join(provider.seen)
     assert "also sort it" in sent and "add a filter" in sent
     assert "LIVECANARY" not in sent and "CHATCANARY" not in sent
+
+
+def test_the_agent_is_told_to_ask_when_the_chat_held_a_reply_it_may_not_read_or_an_answer_shown_on_a_card(
+    authed_client: TestClient, registered_flow: FlowGraph, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def asked(history: list[dict[str, str]], send_values: bool) -> str:
+        provider = _RecordingProvider()
+        monkeypatch.setattr(agent_routes_module, "resolve", lambda *_a, **_kw: provider)
+        body = {"flow_id": 1, "prompt": "sort it", "surface": "agent_complex", "provider": "anthropic"}
+        response = authed_client.post("/ai/agent/start", json={**body, "history": history, "send_values": send_values})
+        assert response.status_code == 200, response.text
+        sessions.clear_for_tests()
+        return "\n".join(provider.seen)
+
+    words = {"role": "user", "content": "what is in here?"}
+    reply = {"role": "assistant", "content": "Orders per region."}
+    card = {"role": "assistant", "content": "I answered that from the data."}
+
+    whole = asked([words, reply], send_values=True)
+    assert "Assistant: Orders per region." in whole and ASK_WHEN_MISSING not in whole
+    kept_back = asked([words, reply], send_values=False)
+    assert "Orders per region." not in kept_back and ASK_WHEN_MISSING in kept_back
+    assert ASK_WHEN_MISSING in asked([words, card], send_values=True)
+
+
+def test_a_followup_is_told_to_ask_when_the_chat_since_its_run_held_a_reply_it_may_not_read(
+    authed_client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    said_since_the_run = [
+        {"role": "user", "content": "sort it"},
+        {"role": "user", "content": "what is in here?"},
+        {"role": "assistant", "content": "Orders per region."},
+    ]
+
+    def asked(send_values: bool) -> str:
+        flow = FlowGraph(flow_settings=_flow_settings(), name="followup_unseen")
+        flow_file_handler._flows[1] = flow
+        flow_file_handler._register_user_session(1, 1)
+        provider = _RecordingProvider()
+        monkeypatch.setattr(agent_routes_module, "resolve", lambda *_a, **_kw: provider)
+        sess = sessions.AgentSession(
+            session_id="followup-unseen",
+            flow_id=1,
+            user_id=1,
+            user_prompt="sort it",
+            own_words="sort it",
+            surface="agent_complex",
+            provider_name="anthropic",
+            send_values=send_values,
+            snapshot=sessions.capture_graph_snapshot(flow),
+            status="completed",
+        )
+        sess.messages = _build_initial_messages(flow, sess)
+        sessions.register_session(sess)
+        body = {"action": "user_message", "message": "also filter it", "send_values": send_values}
+        try:
+            response = authed_client.post(
+                "/ai/agent/followup-unseen/followup", json={**body, "history": said_since_the_run}
+            )
+        finally:
+            flow_file_handler._flows.pop(1, None)
+            sessions.clear_for_tests()
+        assert response.status_code == 200, response.text
+        return "\n".join(provider.seen)
+
+    ask_since = "you cannot see here or above, say so and ask what it was"
+    whole = asked(send_values=True)
+    assert "This was said in the chat since your last run began" in whole
+    assert "Assistant: Orders per region." in whole and ask_since not in whole
+    kept_back = asked(send_values=False)
+    assert "This was said in the chat since your last run began" in kept_back
+    assert "Orders per region." not in kept_back and ask_since in kept_back
+
+
+# The chat of a run of several calls
+
+
+DEFINITION = "Money columns end in _eur."
+
+
+def _long_chat(exchanges: int = 30) -> list[dict[str, str]]:
+    turns = [{"role": "user", "content": DEFINITION}, {"role": "assistant", "content": "Understood. " + "r" * 1_000}]
+    for i in range(1, exchanges):
+        turns.append({"role": "user", "content": f"What does column number {i} hold, and is it ever empty?"})
+        turns.append({"role": "assistant", "content": f"REPLY {i}: " + "r" * 1_000})
+    return turns
+
+
+def _tool(name: str, args: dict[str, Any], call_id: str) -> tuple[None, list[ToolCall]]:
+    return None, [ToolCall(id=call_id, name=name, arguments=args)]
+
+
+def _staged_run() -> list[Any]:
+    """Plan, input, settings, classify, verify and the closing reply: the plan's step needs no classify call."""
+    plan = "## Proposed changes\n\n1. filter \u2014 keep the EU rows\n"
+    return [
+        _tool("flowfile.meta.emit_plan", {"plan": plan, "rationale": "the plan"}, "a"),
+        _tool("flowfile.meta.pick_upstream", {"upstream_node_ids": [1], "rationale": "x"}, "b"),
+        _tool("flowfile.graph.add_filter", _filter_args(), "c"),
+        _tool("flowfile.meta.classify_intent", {"op_kind": "other", "rationale": "All done."}, "d"),
+        _tool("flowfile.meta.verify_completion", {"is_complete": True, "rationale": "All done."}, "e"),
+    ]
+
+
+def _single_shot_run() -> list[Any]:
+    add = {"depending_on_id": 1, **_filter_args()}
+    look = [_tool("flowfile.schema.read_node_preview", {"node_id": 1}, f"l{i}") for i in range(2)]
+    return [*look, _tool("flowfile.graph.add_filter", add, "f"), "Done."]
+
+
+def _requests(client: TestClient, monkeypatch: pytest.MonkeyPatch, replies: list[Any], **body: Any) -> list[str]:
+    """The first user message of every call of a run that answers with ``replies``."""
+    provider = ScriptedProvider(replies)
+    monkeypatch.setattr(agent_routes_module, "resolve", lambda *_a, **_kw: provider)
+    monkeypatch.setattr(agent_routes_module, "_takes_one_call", lambda *_a, **_kw: False)
+    sent = {"flow_id": 1, "prompt": "keep the EU rows", "provider": "openai", "send_values": True, **body}
+    response = client.post("/ai/agent/start", json=sent)
+    assert response.status_code == 200 and "event: complete" in response.text, response.text
+    sessions.clear_for_tests()
+    return [call[1].content for call in provider.calls]
+
+
+@pytest.mark.parametrize(
+    ("surface", "run", "extra"),
+    [
+        ("agent_staged", _staged_run, {"verify_plan_completion": True}),
+        ("agent_complex", _single_shot_run, {}),
+    ],
+)
+def test_only_the_call_that_plans_reads_the_chat_and_the_later_ones_the_persons_words(
+    authed_client: TestClient,
+    registered_flow: FlowGraph,
+    monkeypatch: pytest.MonkeyPatch,
+    surface: str,
+    run: Any,
+    extra: dict[str, Any],
+) -> None:
+    chat = _long_chat()
+    plain = _requests(authed_client, monkeypatch, run(), surface=surface, **extra)
+    after = _requests(authed_client, monkeypatch, run(), surface=surface, history=chat, **extra)
+
+    assert len(plain) == len(after) >= 4
+    assert "REPLY 2: " in after[0] and len(after[0]) > len(plain[0]) + 20_000
+    for alone, with_chat in zip(plain[1:], after[1:], strict=True):
+        assert DEFINITION in with_chat and "keep the EU rows" in with_chat
+        assert len(with_chat) < len(alone) + (3_000 if surface == "agent_staged" else LATER_CHARS + 1_500)
+        assert ("REPLY 29: " in with_chat) is (surface == "agent_complex")
+
+
+def test_a_run_without_a_plan_stage_reads_the_chat_in_its_first_call(
+    authed_client: TestClient, registered_flow: FlowGraph, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    replies = [
+        _tool("flowfile.meta.classify_intent", {"op_kind": "add", "rationale": "x"}, "a"),
+        _tool("flowfile.meta.pick_node_type", {"node_type": "filter", "rationale": "x"}, "b"),
+        *_staged_run()[1:],
+    ]
+    history = _long_chat()
+
+    first, *later = _requests(
+        authed_client, monkeypatch, replies, surface="agent_staged", skip_plan=True, history=history,
+        verify_plan_completion=True,
+    )  # fmt: skip
+
+    assert "REPLY 2: " in first and len(first) > 30_000 and len(later) >= len(replies) - 1
+    # with no plan to say what "yes, do that" meant, the reply it answers goes with every later call, verify included
+    assert all("REPLY 29: " in text and DEFINITION in text and len(text) < LATER_CHARS + 2_500 for text in later)
+    assert all(ASK_WHEN_MISSING in text for text in later) and ASK_WHEN_MISSING not in first
+
+
+_IDEAS = "Three ideas:\n" + "\n".join(f"{i}. IDEA {i}: " + "a total per region " * 9 for i in (1, 2, 3))
+_ORDERS = [
+    {"role": role, "content": content}
+    for i in range(30)
+    for role, content in (
+        ("user", f"Rename column c{i} to amount_{i} and keep only the rows where it is filled in, please."),
+        ("assistant", "I staged a change to the flow. It adds a select and a filter. " + "d" * 150),
+    )
+]
+_LONG_REPLIES = [
+    {"role": role, "content": content}
+    for i in range(12)
+    for role, content in (("user", f"And column {i}, does it look right?"), ("assistant", f"TALK {i}. " + "t" * 900))
+]
+_SHORT_ORDERS = [
+    {"role": role, "content": content}
+    for i in range(8)
+    for role, content in (("user", f"Rename c{i} to amount_{i}."), ("assistant", "I staged a change to the flow."))
+]
+_LISTS = [
+    turn
+    for i in (1, 2)
+    for turn in (
+        {"role": "user", "content": f"What is in table {i}?"},
+        {"role": "assistant", "content": f"TABLE {i} " + "t" * 1_490 + "\n" + "\n".join(f"- T{i} {n} " + "c" * 58 for n in range(50))},
+    )
+]  # fmt: skip
+
+
+@pytest.mark.parametrize(
+    ("surface", "run", "extra"),
+    [("agent_staged", "staged", {"skip_plan": True, "verify_plan_completion": True}), ("agent_complex", "single", {})],
+)
+@pytest.mark.parametrize(
+    ("prompt", "chat", "settled"),
+    [
+        (
+            "apply the margin formula you gave me",
+            [("user", "How do I work out margin?"), ("assistant", "Use ([price]-[cost])*0.8137."), ("user", "Common?"), ("assistant", "Yes.")],
+            "([price]-[cost])*0.8137",
+        ),
+        ("keep the big ones", [("user", "Big means 731 or more."), ("assistant", "Noted."), *_ORDERS], "Big means 731 or more."),
+        ("keep the big ones", [("user", "Big means 731 or more."), ("assistant", "Noted."), *_SHORT_ORDERS, *_LISTS], "Big means 731 or more."),
+        (
+            "build that second idea",
+            [("user", "ideas?"), ("assistant", _IDEAS), ("user", "checks?"), ("assistant", "1. nulls\n2. doubles"), *_LONG_REPLIES],
+            "2. IDEA 2",
+        ),
+    ],
+)  # fmt: skip
+def test_every_call_of_a_run_without_a_plan_reads_what_the_chat_settled_for_the_request(
+    authed_client: TestClient,
+    registered_flow: FlowGraph,
+    monkeypatch: pytest.MonkeyPatch,
+    surface: str,
+    run: str,
+    extra: dict[str, Any],
+    prompt: str,
+    chat: list[Any],
+    settled: str,
+) -> None:
+    """The first call names only the kind of step, so what the request points at has to reach the call that fills in
+    the settings too: a formula two replies back, a word's meaning given first, a list with a newer one after it."""
+    staged = [
+        _tool("flowfile.meta.classify_intent", {"op_kind": "add", "rationale": "x"}, "a"),
+        _tool("flowfile.meta.pick_node_type", {"node_type": "filter", "rationale": "x"}, "b"),
+        *_staged_run()[1:],
+    ]
+    history = [turn if isinstance(turn, dict) else {"role": turn[0], "content": turn[1]} for turn in chat]
+
+    replies = staged if run == "staged" else _single_shot_run()
+    texts = _requests(authed_client, monkeypatch, replies, surface=surface, prompt=prompt, history=history, **extra)
+
+    assert len(texts) >= 4 and all(settled in text for text in texts)
+    assert max(map(len, texts[1:])) < LATER_CHARS + 2_500
+    if run == "staged":
+        [settings] = [text for text in texts if text.startswith("## Your task")]
+        assert settled in settings and "## Upstream node 1 columns" in settings
+
+
+def test_an_early_definition_reaches_the_calls_after_the_plan(
+    authed_client: TestClient, registered_flow: FlowGraph, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    definition = "Big means 731 or more."
+    history = [{"role": "user", "content": definition}, {"role": "assistant", "content": "Noted."}, *_ORDERS]
+
+    texts = _requests(authed_client, monkeypatch, _staged_run(), surface="agent_staged", history=history)
+
+    assert len(texts) >= 4 and all(definition in text for text in texts)
+    assert all("I staged a change" not in text for text in texts[1:])
+
+
+def test_a_follow_up_plans_with_the_whole_chat_and_its_later_calls_do_not_repeat_it(
+    authed_client: TestClient, registered_flow: FlowGraph, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    provider = ScriptedProvider(_single_shot_run())
+    monkeypatch.setattr(agent_routes_module, "resolve", lambda *_a, **_kw: provider)
+    monkeypatch.setattr(agent_routes_module, "_takes_one_call", lambda *_a, **_kw: False)
+    chat = _long_chat()
+    start = {"flow_id": 1, "prompt": "keep the EU rows", "surface": "agent_complex", "provider": "openai"}
+    ids = {"session_id": "chat-once", "send_values": True, "history": chat}
+    assert authed_client.post("/ai/agent/start", json={**start, **ids}).status_code == 200
+    ran = len(provider.calls)
+
+    since = [
+        {"role": "user", "content": "keep the EU rows"},
+        {"role": "assistant", "content": "I staged a change to the flow."},
+        {"role": "user", "content": "Big is 100 or more."},
+        {"role": "assistant", "content": "SINCE: " + "s" * 1_500},
+        {"role": "user", "content": "What else is in here?"},
+        {"role": "assistant", "content": "LAST: " + "s" * 1_500},
+    ]
+    provider.replies = [_tool("flowfile.schema.read_node_preview", {"node_id": 1}, "p"), "Nothing to add."]
+    body = {"action": "user_message", "message": "keep the big ones", "send_values": True, "history": [*chat, *since]}
+    response = authed_client.post("/ai/agent/chat-once/followup", json=body)
+    assert response.status_code == 200, response.text
+
+    planned, later = ("\n".join(m.content or "" for m in call if m.role == "user") for call in provider.calls[ran:])
+    assert "REPLY 2: " in planned and "SINCE: " in planned and "Big is 100 or more." in planned
+    assert "LAST: " in later and len(later) < len(planned) - 20_000
+    assert all(text in later for text in (DEFINITION, "keep the EU rows", "Big is 100 or more.", "keep the big ones"))
+
+
+def test_a_run_reads_a_wiring_order_and_a_column_name_in_the_persons_own_words_only(
+    authed_client: TestClient, registered_flow: FlowGraph, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The chat before a request, in the app's words and an earlier reply's, once named a formula's column ``in``
+    ("a turn marked as in another flow") and passed for an order to connect a new source."""
+    history = [
+        {"role": "user", "content": "What next?"},
+        {"role": "assistant", "content": "You could connect the rates and join them.", "elsewhere": "Stock"},
+    ]
+    source = {"raw_data_format": {"columns": [{"name": "rate", "data_type": "Double"}], "data": [[1.5]]}}
+    replies = [
+        _tool("flowfile.meta.classify_intent", {"op_kind": "add", "rationale": "x"}, "a"),
+        _tool("flowfile.meta.pick_node_type", {"node_type": "formula", "rationale": "x"}, "b"),
+        _tool("flowfile.meta.pick_upstream", {"upstream_node_ids": [1], "rationale": "x"}, "c"),
+        _tool("flowfile.graph.add_formula", {"function": "uppercase([region])"}, "d"),
+        _tool("flowfile.meta.classify_intent", {"op_kind": "add", "rationale": "x"}, "e"),
+        _tool("flowfile.meta.pick_node_type", {"node_type": "manual_input", "rationale": "x"}, "f"),
+        _tool("flowfile.graph.add_manual_input", source, "g"),
+        _tool("flowfile.meta.classify_intent", {"op_kind": "connect", "rationale": "wire it"}, "h"),
+        _tool("flowfile.meta.classify_intent", {"op_kind": "other", "rationale": "Done."}, "i"),
+    ]
+    provider = ScriptedProvider(replies)
+    monkeypatch.setattr(agent_routes_module, "resolve", lambda *_a, **_kw: provider)
+    body = {"flow_id": 1, "prompt": "add the region in capitals, and a small rates table", "provider": "openai"}
+    body |= {"surface": "agent_staged", "skip_plan": True, "session_id": "own-words", "history": history}
+    response = authed_client.post("/ai/agent/start", json={**body, "send_values": True})
+    assert response.status_code == 200, response.text
+
+    staged = {e.tool_name: e.staged_node_payload["settings"] for e in sessions.get_session("own-words").staged_results}
+    assert staged["flowfile.graph.add_formula"]["function"]["field"]["name"] == "derived"
+    assert "flowfile.graph.add_manual_input" in staged
+    assert "stage_advanced" in response.text and "single_stage_op" not in response.text
 
 
 # Resume
@@ -1162,3 +1489,184 @@ def test_the_staged_agent_is_told_which_steps_are_selected() -> None:
     assert "## Selected on the canvas" in picked and "node 1 (manual_input)" in picked
     assert "Selected on the canvas" not in plain
     assert plain.split("## Goal")[0] in picked
+
+
+@pytest.mark.parametrize(
+    ("steps", "files", "kept"),
+    [
+        (None, {}, []),
+        ((), {"/data/a.csv": None}, []),
+        (("union",), {}, ["union"]),
+        (("union",), {"/data/a.csv": None}, ["union", "read"]),
+    ],
+)
+def test_a_run_that_falls_back_keeps_the_steps_the_model_named(monkeypatch, steps, files, kept) -> None:
+    from flowfile_core.ai.agents import one_call
+
+    async def refuse(**_kw: Any) -> AsyncIterator[Any]:
+        fallback = one_call.FallBack(one_call.OTHER_STEPS)
+        if steps is not None:
+            fallback.steps = steps
+        raise fallback
+        yield
+
+    prepared = one_call.Prepared(fingerprint="", imports="")
+    prepared.files = files
+    monkeypatch.setattr(one_call, "prepare", lambda *_a: prepared)
+    monkeypatch.setattr(one_call, "run", refuse)
+    monkeypatch.setattr(agent_routes_module, "_takes_one_call", lambda *_a: True)
+
+    async def planner(**_kw: Any) -> AsyncIterator[Any]:
+        return
+        yield
+
+    monkeypatch.setattr(agent_routes_module, "run_planner_session", planner)
+    flow = _flow_with_orders()
+    session = sessions.AgentSession(
+        flow_id=1, user_id=1, user_prompt="x", provider_name="x", snapshot=sessions.capture_graph_snapshot(flow)
+    )
+
+    async def drain() -> None:
+        async for _ in agent_routes_module._agent_events(
+            session=session,
+            flow=flow,
+            provider=_FakeProvider(),
+            max_tokens=1,
+            max_retries_per_step=1,
+            usage={"calls": 1},
+            run=agent_routes_module._Run(),
+        ):
+            pass
+
+    asyncio.run(drain())
+    assert session.surface == "agent_complex" and session.needed_steps == kept
+
+
+@pytest.mark.parametrize(
+    ("body", "kept"),
+    [
+        ({"action": "user_message", "message": "now pivot it"}, []),
+        ({"action": "rejected_diff", "message": "wrong order"}, ["union"]),
+    ],
+)
+def test_a_new_message_may_need_any_step_and_a_rejection_keeps_the_named_ones(
+    authed_client, registered_flow, patch_provider, body, kept
+) -> None:
+    session = sessions.AgentSession(
+        session_id="named-steps",
+        flow_id=1,
+        user_id=1,
+        user_prompt="stack them",
+        surface="agent_complex",
+        path="staged",
+        needed_steps=["union"],
+        provider_name="anthropic",
+        snapshot=sessions.capture_graph_snapshot(registered_flow),
+        messages=[Message(role="system", content="s"), Message(role="user", content="u")],
+        status="completed",
+    )
+    sessions.register_session(session)
+
+    assert authed_client.post("/ai/agent/named-steps/followup", json=body).status_code == 200
+    assert sessions.get_session("named-steps").needed_steps == kept
+
+
+@pytest.mark.parametrize("send_values", [True, False])
+def test_the_record_of_a_run_on_an_empty_canvas_counts_the_rows_of_a_file_it_previewed(
+    authed_client: TestClient, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, send_values: bool
+) -> None:
+    path = tmp_path / "orders.csv"
+    path.write_text("region,amount\nROWCANARY-72,3\nEast,4\n")
+    flow_file_handler._flows[1] = FlowGraph(flow_settings=_flow_settings(), name="empty")
+    flow_file_handler._register_user_session(1, 1)
+    provider = _RecordingProvider()
+    provider._steps = [
+        [ToolCall(id="t1", name="flowfile.graph.add_read", arguments=_read_call(str(path)))],
+        [ToolCall(id="t2", name="flowfile.schema.read_node_preview", arguments={"node_id": 9})],
+    ]
+    monkeypatch.setattr(agent_routes_module, "resolve", lambda *_a, **_kw: provider)
+    asked = {"flow_id": 1, "prompt": "read the file", "surface": "agent_complex", "provider": "anthropic"}
+    try:
+        response = authed_client.post("/ai/agent/start", json={**asked, "send_values": send_values})
+    finally:
+        flow_file_handler._flows.pop(1, None)
+    closing = json.loads(response.text.split("event: complete\n", 1)[1].split("data: ", 1)[1].split("\n", 1)[0])
+    assert any("ROWCANARY-72" in text for text in provider.seen) is send_values
+    assert any("predicted columns: region, amount" in text for text in provider.seen)
+    sent = closing["sent"]
+    assert sent["level"] == ("values" if send_values else "structure")
+    [read] = sent["sources"]
+    rows = 2 if send_values else 0
+    assert (read["name"], read["kind"], read["columns"], read["rows_sampled"]) == ("orders.csv", "file", 2, rows)
+
+
+def test_a_run_on_an_empty_canvas_that_stages_no_source_still_records_that_nothing_went(
+    authed_client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    flow_file_handler._flows[1] = FlowGraph(flow_settings=_flow_settings(), name="empty")
+    flow_file_handler._register_user_session(1, 1)
+    monkeypatch.setattr(agent_routes_module, "resolve", lambda *_a, **_kw: _RecordingProvider())
+    asked = {"flow_id": 1, "prompt": "what can you do", "surface": "agent_complex", "provider": "anthropic"}
+    try:
+        response = authed_client.post("/ai/agent/start", json={**asked, "send_values": False})
+    finally:
+        flow_file_handler._flows.pop(1, None)
+    closing = json.loads(response.text.split("event: complete\n", 1)[1].split("data: ", 1)[1].split("\n", 1)[0])
+    assert (closing["sent"]["level"], closing["sent"]["sources"]) == ("nothing", [])
+
+
+def test_a_followup_without_the_switch_counts_no_row_the_run_before_it_was_shown(
+    authed_client: TestClient, registered_flow: FlowGraph, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The session starts over when values go off, so the rows an earlier run previewed are not in its prompt."""
+    path = tmp_path / "orders.csv"
+    path.write_text("region,amount\nROWCANARY-73,3\nEast,4\n")
+    provider = _RecordingProvider()
+    provider._steps = [
+        [ToolCall(id="t1", name="flowfile.graph.add_read", arguments=_read_call(str(path)))],
+        [ToolCall(id="t2", name="flowfile.schema.read_node_preview", arguments={"node_id": 9})],
+    ]
+    monkeypatch.setattr(agent_routes_module, "resolve", lambda *_a, **_kw: provider)
+    asked = {"flow_id": 1, "prompt": "read the file", "surface": "agent_complex", "provider": "anthropic"}
+
+    def sent(response: Any) -> dict[str, Any]:
+        data = response.text.split("event: complete\n", 1)[1].split("data: ", 1)[1].split("\n", 1)[0]
+        return json.loads(data)["sent"]
+
+    first = sent(authed_client.post("/ai/agent/start", json={**asked, "send_values": True, "session_id": "rows-off"}))
+    assert (first["level"], [s["rows_sampled"] for s in first["sources"]]) == ("values", [0, 2])
+    assert (first["sources"][1]["name"], first["sources"][1]["columns"]) == ("orders.csv", 2)
+    before = len(provider.seen)
+    again = {"action": "user_message", "message": "and sort it", "send_values": False}
+    later = sent(authed_client.post("/ai/agent/rows-off/followup", json=again))
+    assert not [text for text in provider.seen[before:] if "ROWCANARY-73" in text]
+    assert (later["level"], later["sources"][0]["rows_sampled"]) == ("structure", 0)
+    on_again = {"action": "user_message", "message": "and show it", "send_values": True}
+    last = sent(authed_client.post("/ai/agent/rows-off/followup", json=on_again))
+    assert not [text for text in provider.seen[before:] if "ROWCANARY-73" in text]
+    assert (last["level"], last["sources"][0]["rows_sampled"]) == ("values", 0), "those rows left the prompt"
+
+
+@pytest.mark.parametrize("send_values", [True, False])
+def test_the_reply_on_a_changed_step_does_not_tell_the_steps_own_description(
+    authed_client: TestClient, registered_flow: FlowGraph, monkeypatch: pytest.MonkeyPatch, send_values: bool
+) -> None:
+    """The prompt shows it only where values may go, so the echo of a change that left it alone never does."""
+    settings = input_schema.NodeFilter(
+        flow_id=1, node_id=2, depending_on_id=1, description="only DESCCANARY-3", **_filter_args()
+    )
+    registered_flow.add_filter(settings)
+    add_connection(registered_flow, input_schema.NodeConnection.create_from_simple_input(1, 2))
+    changed = {"filter_input": {"filter_type": "advanced", "mode": "advanced", "advanced_filter": "[region]=='US'"}}
+    arguments = {"node_id": 2, "node_type": "filter", "settings": {"depending_on_id": 1, **changed}}
+    provider = _RecordingProvider()
+    provider._steps = [[ToolCall(id="t1", name="flowfile.graph.update_node_settings", arguments=arguments)]]
+    monkeypatch.setattr(agent_routes_module, "resolve", lambda *_a, **_kw: provider)
+    asked = {"flow_id": 1, "prompt": "keep the US", "surface": "agent_complex", "provider": "anthropic"}
+    response = authed_client.post("/ai/agent/start", json={**asked, "send_values": send_values})
+    closing = json.loads(response.text.split("event: complete\n", 1)[1].split("data: ", 1)[1].split("\n", 1)[0])
+    [reply] = [text for text in provider.seen if text.startswith("status: staged")]
+    assert "[region]=='US'" in reply and "DESCCANARY-3" not in reply
+    assert any("DESCCANARY-3" in text for text in provider.seen) is send_values
+    [change] = closing["diff_payload"]["modifications"]
+    assert change["new_settings"]["description"] == "only DESCCANARY-3", "the step keeps its description"

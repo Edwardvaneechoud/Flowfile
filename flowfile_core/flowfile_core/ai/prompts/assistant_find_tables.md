@@ -14,7 +14,7 @@ When no table on the list can answer the question, reply:
 
 - `## Tables`: one entry per table: its full name, its description when it has one, and its columns with their types. You see names and types only, never rows.
 - `## Question`: the person's question.
-- `## The chat so far` (when present, just before `## Question`): the last turns of the chat the question was asked in, oldest first, one line each. A reply may be left out.
+- `## The chat so far` (when present, just before `## Question`): the chat the question was asked in, oldest first, one line each. Older messages may be left out or cut short, and a reply may be left out.
 
 ## How to choose
 
@@ -24,7 +24,7 @@ When no table on the list can answer the question, reply:
 - Never name a table that is not on the list, and never make up a name.
 - When no table holds what the question needs, reply with `"tables": []` and say why in `"none"`. Do not guess.
 - The list shows only what you may read: columns can be kept from you. In `"none"`, never say that a table has no such column or that something does not exist; say what the columns you see cannot answer.
-- Read `## The chat so far` for which tables the question is about. A short question such as "how many records join" or "can you show this?" is about the tables the chat was about: name those when they are on the list. A line such as `(12 earlier messages are left out.)` says that older messages are not shown; a reply marked as in another flow was about other data.
+- Read `## The chat so far` for which tables the question is about. A short question such as "how many records join" or "can you show this?" is about the tables the chat was about: name those when they are on the list.
 
 ## Examples
 

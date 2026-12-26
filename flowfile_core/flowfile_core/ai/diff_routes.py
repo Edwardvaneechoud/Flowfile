@@ -43,6 +43,7 @@ Error mapping:
 from __future__ import annotations
 
 import asyncio
+from types import SimpleNamespace
 from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -186,19 +187,22 @@ def _replay_staged_results(flow, body: StageDiffRequest, user_id: int) -> list[d
     """Run each staged op through the executor in stage mode as ``user_id``, in order.
 
     The executor validates, stamps the caller on every node and applies the node policy, and writes its own audit
-    rows; the client's settings, audit ids and ``user_id`` are never kept. Raises ``HTTPException(422)`` for the
-    first op that does not parse or that the executor refuses.
+    rows; the client's settings, audit ids and ``user_id`` are never kept. Each op is checked against the ones before
+    it as in the run that staged them: it gets the steps staged so far and the columns the changed ones will have,
+    and one that changes or takes back a staged step does so. Raises ``HTTPException(422)`` for the first op that
+    does not parse or that the executor refuses.
     """
+    from flowfile_core.ai.agents.planner.loop import _changed_step, _keep_staged, _staged_changes, _staged_steps
+    from flowfile_core.ai.agents.planner.staged_schemas import _collect_staged_upstream_schemas, predict_again_below
+
     cache = DryRunCache()
-    entries: list[diff.StagedToolEntry] = []
-    staged_ids: list[int] = []
-    modified_ids: list[int] = []
-    staged_schemas: dict[int, list[Any]] = {}
+    replayed = SimpleNamespace(staged_results=[], staged_node_ids=[], withdrawn_node_ids=[])
     for index, entry in enumerate(body.staged_results):
         try:
             tool_args, context = _as_tool_call(entry)
         except (TypeError, ValueError) as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
+        staged_steps, changes = _staged_steps(replayed), _staged_changes(replayed)
         result = execute_tool_call(
             flow_id=flow.flow_id,
             tool_name=entry.tool_name,
@@ -210,26 +214,21 @@ def _replay_staged_results(flow, body: StageDiffRequest, user_id: int) -> list[d
             flow=flow,
             dry_run_cache=cache,
             audit_meta={
-                "staged_node_ids_at_stage": list(staged_ids),
-                "staged_modified_node_ids_at_stage": list(modified_ids),
+                "staged_node_ids_at_stage": sorted(staged_steps),
+                "staged_modified_node_ids_at_stage": sorted(changes),
             },
-            extra_upstream_schemas=staged_schemas or None,
+            extra_upstream_schemas=_collect_staged_upstream_schemas(replayed) or None,
+            staged_steps=staged_steps,
+            staged_changes=changes,
         )
-        if result.status not in ("staged", "warned") or result.staged_node_payload is None:
+        took_back = {"withdrawn_node_id", "reverted_node_id"}.intersection(result.extra)
+        if result.status not in ("staged", "warned") or (result.staged_node_payload is None and not took_back):
             reason = result.refusal_detail or result.refusal_reason or "refused"
             raise HTTPException(status_code=422, detail=f"staged_results[{index}] ({entry.tool_name}): {reason}")
-        payload = result.staged_node_payload
-        staged = diff.StagedToolEntry(tool_name=entry.tool_name, audit_id=result.audit_id, staged_node_payload=payload)
-        entries.append(staged)
-        if entry.tool_name.startswith(_ADD_PREFIX):
-            node_id = (payload.get("settings") or {}).get("node_id")
-            if isinstance(node_id, int):
-                staged_ids.append(node_id)
-            if (schema := diff.staged_add_schema(staged)) is not None:
-                staged_schemas[schema[0]] = schema[1]
-        elif entry.tool_name == _UPDATE_SETTINGS_NAME and isinstance(payload.get("node_id"), int):
-            modified_ids.append(payload["node_id"])
-    return entries
+        _keep_staged(replayed, entry.tool_name, result)
+        if entry.tool_name == _UPDATE_SETTINGS_NAME and (changed := _changed_step(result)) is not None:
+            predict_again_below(replayed, flow, changed)
+    return replayed.staged_results
 
 
 def _owned_diff(diff_id: str, user_id: int) -> diff.GraphDiff:

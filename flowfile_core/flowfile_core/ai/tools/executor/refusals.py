@@ -177,9 +177,20 @@ def _example_from_payload(node_type: str, loc_parts: list[str]) -> Any:
     return node
 
 
-def _detect_sink_upstreams(flow, upstream_ids: list[int]) -> list[tuple[int, str]]:
+def has_no_output(node_type: str | None) -> bool:
+    """Whether steps of this kind have no output port, so that nothing can read from one."""
+    from flowfile_core.configs import node_store
+
+    template = node_store.node_dict.get(node_type)
+    return template is not None and getattr(template, "output", 1) == 0
+
+
+def _detect_sink_upstreams(
+    flow, upstream_ids: list[int], staged_steps: dict[int, dict[str, Any]] | None = None
+) -> list[tuple[int, str]]:
     """Return ``(node_id, node_type)`` for any upstream id that resolves to a
-    sink in ``flow.nodes`` (i.e. ``NodeTemplate.output == 0``).
+    sink in ``flow.nodes`` (i.e. ``NodeTemplate.output == 0``) or among
+    ``staged_steps``, the payloads of the steps the session staged by node id.
 
     Sinks (``explore_data`` / ``output`` / ``database_writer`` /
     ``cloud_storage_writer`` / ``catalog_writer``) consume data and have
@@ -189,14 +200,16 @@ def _detect_sink_upstreams(flow, upstream_ids: list[int]) -> list[tuple[int, str
     the explicit-Tier-1 case where the LLM names a sink in
     ``upstream_node_ids`` directly.
 
-    Ids absent from ``flow.nodes`` (i.e. staged-this-session or invalid)
-    are silently skipped here; the missing-id case is handled by downstream
+    Ids found in neither are silently skipped here; the missing-id case is handled by downstream
     refusal stages, not this guard.
     """
     sinks: list[tuple[int, str]] = []
     for uid in upstream_ids:
         upstream_node = flow.get_node(uid)
         if upstream_node is None:
+            staged_type = ((staged_steps or {}).get(uid) or {}).get("node_type")
+            if has_no_output(staged_type):
+                sinks.append((uid, staged_type))
             continue
         template = getattr(upstream_node, "node_template", None)
         if template is not None and getattr(template, "output", 1) == 0:
@@ -204,15 +217,17 @@ def _detect_sink_upstreams(flow, upstream_ids: list[int]) -> list[tuple[int, str
     return sinks
 
 
-def _format_sink_upstream_refusal(flow, sink_upstreams: list[tuple[int, str]]) -> str:
+def _format_sink_upstream_refusal(
+    flow, sink_upstreams: list[tuple[int, str]], staged_steps: dict[int, dict[str, Any]] | None = None
+) -> str:
     """Build the refusal detail string for a sink-upstream rejection.
 
-    Lists each offending id + its node type and proposes the live non-sink
+    Lists each offending id + its node type and proposes the live and staged non-sink
     candidates so the LLM can retry with a corrected ``upstream_node_ids``
     on the next turn (planner re-feeds refusal_detail back as a tool message).
     """
     sink_str = ", ".join(f"{nid} ({nt})" for nid, nt in sink_upstreams)
-    non_sinks: list[int] = []
+    non_sinks = [nid for nid, step in (staged_steps or {}).items() if not has_no_output(step.get("node_type"))]
     for live in flow.nodes:
         live_template = getattr(live, "node_template", None)
         if live_template is not None and getattr(live_template, "output", 1) > 0:
@@ -363,6 +378,8 @@ def nothing_configured(node_type: str, settings: BaseModel) -> str | None:
 
     if node_type in _COMPLETE_WITHOUT_SETTINGS or isinstance(settings, input_schema.UserDefinedNode):
         return None
+    if node_type == "data_cleansing":
+        return None if _cleans_as_asked(settings.cleansing_input) else _nothing_configured_text(node_type)
     try:
         untouched = type(settings).model_validate({"flow_id": settings.flow_id, "node_id": settings.node_id})
     except ValidationError:
@@ -370,5 +387,18 @@ def nothing_configured(node_type: str, settings: BaseModel) -> str | None:
     exclude = set(_NOT_SETTINGS)
     if settings.model_dump(mode="json", exclude=exclude) != untouched.model_dump(mode="json", exclude=exclude):
         return None
+    return _nothing_configured_text(node_type)
+
+
+def _cleans_as_asked(cleansing: Any) -> bool:
+    """Whether a Data Cleansing step has a rule on and the call said something of what it does: a rule it turned on
+    itself, or any setting other than the default. Three rules are on by default, so settings that equal the defaults
+    can be just what was asked, and only what the call gave tells them from an empty one."""
+    rules = set(type(cleansing).model_fields) - {"selection_mode", "selected_columns"}
+    on = {rule for rule in rules if getattr(cleansing, rule) not in (False, "none")}
+    return bool(on) and bool(on & cleansing.model_fields_set or cleansing != type(cleansing)())
+
+
+def _nothing_configured_text(node_type: str) -> str:
     what = _WHAT_TO_FILL_IN.get(node_type) or "its settings"
     return f"This {node_type} step has nothing configured, so it would not do what was asked. Fill in {what}."

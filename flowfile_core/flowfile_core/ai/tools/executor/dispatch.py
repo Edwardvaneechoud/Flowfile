@@ -22,7 +22,7 @@ from ._internal import (
     _reject_and_audit,
     _resolve_flow,
 )
-from .coercions import _coerce_connection_id_to_flat, _unwrap_json_string_values
+from .coercions import _coerce_catalog_write, _coerce_connection_id_to_flat, _unwrap_json_string_values
 from .handlers.add import _handle_add_node
 from .handlers.codegen import _handle_codegen
 from .handlers.connections import (
@@ -287,11 +287,11 @@ def _handle_graph(
             refusal_reason="node_policy",
             refusal_detail=ADDS_ONLY_REFUSAL.format(node_id=touched),
         )
+    # The policy reads the write a handler would make, not the one the call spelled.
+    asked = _coerce_catalog_write(tool_args) if op == "add_catalog_writer" else tool_args
     if (
         mode == "apply"
-        and node_policy.live_choice(
-            flow, tool_name, tool_args, insertion_context, words=_person_words(session_id, user_id)
-        )
+        and node_policy.live_choice(flow, tool_name, asked, insertion_context, words=_person_words(session_id, user_id))
         == "stage"
     ):
         return _reject_and_audit(
@@ -324,6 +324,7 @@ def _handle_graph(
             staged_offset_index=staged_offset_index,
             extra_upstream_positions=extra_upstream_positions,
             extra_upstream_schemas=extra_upstream_schemas,
+            staged_steps=staged_steps,
         )
 
     if op == "connect":
@@ -336,6 +337,7 @@ def _handle_graph(
             user_id,
             mode,
             audit_meta=audit_meta,
+            staged_steps=staged_steps,
         )
     if op == "delete_node":
         return _handle_delete_node(

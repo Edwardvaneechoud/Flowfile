@@ -19,7 +19,7 @@ from flowfile_core import flow_file_handler
 from flowfile_core.ai import place_record
 from flowfile_core.ai.call import resolve
 from flowfile_core.ai.feature_flag import require_ai_enabled
-from flowfile_core.ai.memory import ChatTurn
+from flowfile_core.ai.memory import History
 from flowfile_core.ai.policy import require_ai_allowed
 from flowfile_core.assistant import fix_run, paste_flow, tasks
 from flowfile_core.assistant.routes import TaskOut, _new_draft
@@ -40,7 +40,7 @@ class FixRunIn(BaseModel):
     send_values: bool | None = None
     provider: str | None = Field(default=None, min_length=1)
     model: str | None = None
-    history: list[ChatTurn] = Field(default_factory=list)
+    history: History = Field(default_factory=list)
     files: list[str] = Field(default_factory=list)
 
 

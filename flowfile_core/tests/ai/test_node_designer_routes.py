@@ -740,3 +740,10 @@ def test_the_last_tests_error_reaches_the_model_whole_only_where_values_may_go(c
     assert "x" * 4000 not in shown
     assert "The run failed with TypeError" in hidden and SAMPLE_CELL not in hidden
     assert "## The last test failed" not in none
+    # what to do with the error goes under the error, so only on a turn that carries one
+    told = node_designer_routes.LAST_TEST_FAILED
+    assert shown.index("cannot mask") < shown.index(told) < shown.index("## Request") and told in hidden
+    assert "find the line of `process`" not in none and "only when the error comes from them" not in none
+    for messages in provider.calls:
+        assert "find the line of `process`" not in str(messages[0].content)
+    assert "find the line of `process`" in told and "only when the error comes from them and not from `process`" in told

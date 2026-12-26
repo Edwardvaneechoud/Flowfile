@@ -52,11 +52,15 @@ from flowfile_core.schemas.input_schema import (
 from flowfile_core.schemas.transform_schema import (
     AggColl,
     BasicFilter,
+    DynamicRenameInput,
     FunctionInput,
     GateInput,
+    MultiFieldFormulaInput,
     PolarsCodeInput,
     SelectInput,
     SqlQueryInput,
+    TextToRowsInput,
+    WindowFunctionInput,
 )
 
 logger = logging.getLogger(__name__)
@@ -657,6 +661,14 @@ def flow_kept_columns(graph: Any, user_id: int | None = None) -> frozenset[str]:
         return kept_columns(db, graph, user_id)
 
 
+def kept_in_open_flows(user_id: int) -> frozenset[str]:
+    """What :func:`flow_kept_columns` keeps in any flow ``user_id`` has open, for a request that names no flow: the
+    earlier turns it carries can be about each of them."""
+    from flowfile_core import flow_file_handler
+
+    return frozenset().union(*(flow_kept_columns(flow, user_id) for flow in flow_file_handler.get_user_flows(user_id)))
+
+
 @dataclass(frozen=True, eq=False)
 class _Reader:
     """A Catalog Reader node that is on no canvas, as far as :func:`kept_columns` reads one."""
@@ -675,8 +687,10 @@ def kept_columns_of_reader(settings: dict[str, Any], user_id: int | None = None)
 
 def with_derived(graph: Any, names: Iterable[str]) -> frozenset[str]:
     """``names`` and every output name ``graph``'s nodes derive from one of them, until nothing new turns up: a rename's
-    or an aggregate's new name, a formula's output that reads one, and a column a node adds whose name holds one as an
-    ``_``-separated part (a join's ``right_email``, a group by's ``salary_sum``)."""
+    or an aggregate's new name, a window function's, a split column's, a formula's output that reads one, the name a
+    rename of many columns at once gives one, and a column a node adds whose name holds one as an ``_``-separated part
+    (a join's ``right_email``, a group by's ``salary_sum``). A node is anything with the ``setting_input``,
+    ``node_schema`` and ``all_inputs`` of one, so the steps a run staged count as the canvas's own do."""
     kept = {n for n in names if n}
     if not kept:
         return frozenset()
@@ -697,7 +711,31 @@ def _derived(node: Any, kept: set[str], part: re.Pattern[str]) -> set[str]:
     if inputs:
         before = {name for source in inputs for name in _schema_names(source)}
         names |= {name for name in _schema_names(node) if name not in before and part.search(name)}
+        names |= _renamed_in_bulk(node, inputs[0], kept)
     return names
+
+
+def _renamed_in_bulk(node: Any, source: Any, kept: set[str]) -> set[str]:
+    """The names a step that renames many columns by one rule gives to those of ``kept``: the rule's prefix and suffix
+    around each, and for a Rename columns step, which keeps the columns' order, the name in each one's place."""
+    settings = getattr(node, "setting_input", None)
+    rename = getattr(settings, "dynamic_rename_input", None)
+    many = getattr(settings, "multi_field_formula_input", None)
+    before, after = _columns_in_order(source), _columns_in_order(node)
+    if isinstance(rename, DynamicRenameInput):
+        affixes = {"prefix": (rename.prefix, ""), "suffix": ("", rename.suffix)}.get(rename.rename_mode, ("", ""))
+        by_place = {new for old, new in zip(before, after, strict=False) if old in kept and len(before) == len(after)}
+    elif isinstance(many, MultiFieldFormulaInput) and many.output_mode == "new":
+        affixes, by_place = (many.output_prefix, many.output_suffix), set()
+    else:
+        return set()
+    return by_place | ({f"{affixes[0]}{name}{affixes[1]}" for name in kept} & _schema_names(node))
+
+
+def _columns_in_order(node: Any) -> list[str]:
+    schema = getattr(node, "node_schema", None)
+    columns = getattr(schema, "predicted_schema", None) or getattr(schema, "result_schema", None) or []
+    return [column.column_name for column in columns]
 
 
 def _schema_names(node: Any) -> set[str]:
@@ -709,6 +747,10 @@ def _schema_names(node: Any) -> set[str]:
 def _derived_in(value: Any, kept: set[str]) -> set[str]:
     if isinstance(value, SelectInput | AggColl):
         return {value.new_name} if value.old_name in kept and value.new_name else set()
+    if isinstance(value, WindowFunctionInput):
+        return {value.new_column_name} if value.column in kept else set()
+    if isinstance(value, TextToRowsInput):
+        return {value.output_column_name} if value.column_to_split in kept and value.output_column_name else set()
     if isinstance(value, FunctionInput):
         return {value.field.name} if any(f"[{name}]" in (value.function or "") for name in kept) else set()
     if isinstance(value, RawData):
@@ -773,6 +815,7 @@ __all__ = [
     "settings_without_values",
     "holds_values",
     "kept_columns_of_reader",
+    "kept_in_open_flows",
     "turns_that_may_go",
     "virtual_source_ids",
     "virtual_tables_withheld",

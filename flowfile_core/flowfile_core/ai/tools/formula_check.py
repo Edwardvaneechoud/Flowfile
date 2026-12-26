@@ -32,19 +32,21 @@ _IF_ADVICE = (
     "its ``then`` and ends with ``endif``, and there is no ``if(cond, a, b)``."
 )
 _CONTAINS_ADVICE = "Text is searched with ``contains([email], '@')``, never ``[email] contains '@'``."
-_DATE_ADVICE = (
-    "``to_date([c], '%d/%m/%Y')`` takes a format; text that does not fit it silently becomes missing, so for a "
-    "column with mixed formats write ``coalesce(to_date([c]), to_date([c], '%d/%m/%Y'))``. ``year``, ``month`` and "
-    "``day`` read a date, never text: ``year(to_date([c]))``."
+DATE_ADVICE = (
+    "``to_date([c], '%d/%m/%Y')`` takes a format and reads ``25/04/2026``; text that does not fit it silently "
+    "becomes missing, so for a column with mixed formats write ``coalesce(to_date([c]), to_date([c], '%d/%m/%Y'))``. "
+    "Say so when some values fit none. ``year``, ``month`` and ``day`` read a date, never text: "
+    "``year(to_date([c]))``."
 )
+"""How text becomes a date in a formula, and what happens to text that fits no format."""
 
-FORMULA_PITFALLS = f"{_CAST_ADVICE} {_WRITING_ADVICE} {_IF_ADVICE} {_CONTAINS_ADVICE} {_DATE_ADVICE}"
+FORMULA_PITFALLS = f"{_CAST_ADVICE} {_WRITING_ADVICE} {_IF_ADVICE} {_CONTAINS_ADVICE} {DATE_ADVICE}"
 """The mistakes a model makes most in a formula; shown with the function list and with a refusal."""
 
 _ADVICE_FOR: tuple[tuple[str, re.Pattern[str]], ...] = (
     (_IF_ADVICE, re.compile(r"\b(if|then|else|elseif|elif|endif|iif|ifnull|case|when|otherwise)\b", re.I)),
     (_CONTAINS_ADVICE, re.compile(r"\b(contains|like|ilike)\b|\.str\.", re.I)),
-    (_DATE_ADVICE, re.compile(r"date|strptime|\b(year|month|day|week|quarter)\b|\.dt\.|%[dmyYHMS]", re.I)),
+    (DATE_ADVICE, re.compile(r"date|strptime|\b(year|month|day|week|quarter)\b|\.dt\.|%[dmyYHMS]", re.I)),
     (
         _CAST_ADVICE,
         re.compile(r"\bto_(?!date)\w+|\bcast\b|astype|\b(int|float|str|bool)\s*\(|conversion|convert", re.I),
@@ -53,12 +55,18 @@ _ADVICE_FOR: tuple[tuple[str, re.Pattern[str]], ...] = (
 )
 
 
+_GENERAL_ADVICE = f"{_CAST_ADVICE} {_WRITING_ADVICE}"
+"""How a column, a conversion and a replacement are written: what fits a formula whose error names none of the
+pitfalls (a bracket left open, a comma left out, a function that does not exist)."""
+
+
 def formula_advice(*texts: str) -> str:
     """The lines of :data:`FORMULA_PITFALLS` that fit ``texts`` (the formulas that failed and what was said of
-    them); all of them when none fits, since an error that names nothing known may be any of them."""
+    them); :data:`_GENERAL_ADVICE` when none fits, so such a refusal carries no line about dates or conditions
+    its formula has nothing to do with."""
     read = " ".join(text for text in texts if text)
     fitting = [advice for advice, pattern in _ADVICE_FOR if pattern.search(read)]
-    return " ".join(fitting) if fitting else FORMULA_PITFALLS
+    return " ".join(fitting) if fitting else _GENERAL_ADVICE
 
 
 EVERY_ENTRY = (
@@ -274,6 +282,7 @@ def rename_formula_refusal(settings: Any) -> str | None:
 
 __all__ = [
     "EVERY_ENTRY",
+    "DATE_ADVICE",
     "FORMULA_PITFALLS",
     "SchemaTrust",
     "MULTI_FIELD_EMPTY",

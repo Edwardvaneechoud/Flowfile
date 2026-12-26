@@ -149,6 +149,7 @@ def _handle_connect(
     mode: ExecutionMode,
     *,
     audit_meta: dict[str, Any] | None = None,
+    staged_steps: dict[int, dict[str, Any]] | None = None,
 ) -> ToolExecutionResult:
     """Wire a connection between two existing nodes."""
     try:
@@ -253,7 +254,7 @@ def _handle_connect(
     # ``output_connection.node_id`` is the FROM (upstream) side; if it
     # has no output port, the connection is a static error.
     upstream_id = connection.output_connection.node_id
-    sink_upstreams = _detect_sink_upstreams(flow, [upstream_id])
+    sink_upstreams = _detect_sink_upstreams(flow, [upstream_id], staged_steps)
     if sink_upstreams:
         return _reject_and_audit(
             tool_name=tool_name,
@@ -262,7 +263,7 @@ def _handle_connect(
             user_id=user_id,
             flow_id=flow.flow_id,
             refusal_reason="upstream_is_sink",
-            refusal_detail=_format_sink_upstream_refusal(flow, sink_upstreams),
+            refusal_detail=_format_sink_upstream_refusal(flow, sink_upstreams, staged_steps),
         )
 
     # Refuse wiring INTO a source-only node (read/manual_input/...) and reject
