@@ -351,7 +351,8 @@ watch(
     jumpPending = !!value;
     jumpedTo = null;
     if (value) {
-      showAll();
+      sources.value = new Set([value.nodeId]);
+      severities.value = new Set();
       query.value = "";
       following.value = false;
     }

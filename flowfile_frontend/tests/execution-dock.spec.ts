@@ -115,7 +115,7 @@ test("a formula failure stays visible through logs, an upstream preview, edits a
     await expect(card).toBeVisible();
     expect((await card.boundingBox())!.x).toBeLessThan((await line.boundingBox())!.x);
     const only = log.getByRole("checkbox", { name: /Only lines from/ });
-    await only.check();
+    await expect(only).toBeChecked();
     await expect(log.locator(".log-lines .line:not(.targeted)")).toHaveCount(0);
 
     // Hiding the log beside Results keeps the target for the Logs tab's next visit.

@@ -318,13 +318,6 @@ describe("LogViewer", () => {
     write(...LOG);
     h.drawer.logTarget = { flowId: 7, nodeId: 3 };
     const el = await mountViewer();
-    const tick = async () => {
-      const only = el.querySelector(".log-target__only input") as HTMLInputElement;
-      only.checked = true;
-      only.dispatchEvent(new Event("change"));
-      await settle();
-    };
-    await tick();
     expect(shown(el)).toEqual([2]);
     h.drawer.logTarget = null; // the Logs tab clicked
     await settle();
@@ -332,18 +325,20 @@ describe("LogViewer", () => {
 
     h.drawer.logTarget = { flowId: 7, nodeId: 3 };
     await settle();
-    await tick();
     h.editor.isRunning = true;
     await settle();
     expect(h.drawer.logTarget).toBeNull();
     expect(shown(el)).toEqual([2]);
   });
 
-  it("picking another node than the target's drops the target", async () => {
+  it("another node can be picked beside the target's, and dropping the target's node drops the target", async () => {
     write(...LOG);
     h.drawer.logTarget = { flowId: 7, nodeId: 3 };
     const el = await mountViewer();
     await click(option(el, "Read")!.querySelector("input"));
+    expect(shown(el)).toEqual([1, 2]);
+    expect(h.drawer.logTarget).not.toBeNull();
+    await click(option(el, "Formula")!.querySelector("input"));
     expect(h.drawer.logTarget).toBeNull();
     expect(el.querySelector(".log-target")).toBeNull();
     expect(shown(el)).toEqual([1]);
@@ -505,20 +500,26 @@ describe("LogViewer", () => {
     expect(text(el.querySelector(".node-link"))).toBe("Write data (#9)");
   });
 
-  it("a target shows one chip, a thin bar on its lines, and its filter keeps the traceback", async () => {
+  it("a target shows only its node's lines with their traceback, and all lines once its box is unticked", async () => {
     write(...LOG);
     h.drawer.logTarget = { flowId: 7, nodeId: 3 };
     const el = await mountViewer();
     expect(text(el.querySelector(".log-target__chip"))).toContain("Showing Formula (#3)");
     expect(text(el.querySelector(".log-target__only"))).toBe("Only lines from Formula");
-    expect(el.querySelectorAll(".line.targeted")).toHaveLength(1);
-
     const only = el.querySelector(".log-target__only input") as HTMLInputElement;
-    only.checked = true;
-    only.dispatchEvent(new Event("change"));
-    await settle();
+    expect(only.checked).toBe(true);
     expect(shown(el)).toEqual([2]);
     expect(text(el.querySelector(".detail"))).toContain("ColumnNotFoundError");
+
+    only.checked = false;
+    only.dispatchEvent(new Event("change"));
+    await settle();
+    expect(shown(el)).toEqual([0, 1, 2, 3, 4]);
+    expect(el.querySelectorAll(".line.targeted")).toHaveLength(1);
+
+    h.drawer.logTarget = { flowId: 7, nodeId: 3 }; // View logs again
+    await settle();
+    expect(shown(el)).toEqual([2]);
 
     (el.querySelector(".log-target__close") as HTMLButtonElement).click();
     await settle();
