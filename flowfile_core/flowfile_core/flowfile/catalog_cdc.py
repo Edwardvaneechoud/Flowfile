@@ -204,7 +204,9 @@ def make_cdc_commit_callback(
 
     def _on_complete(success: bool) -> None:
         if not success:
-            flow_logger.warning(f"Change cursor NOT advanced for node {node_id} (downstream failure or cancel)")
+            flow_logger.warning(
+                "Change cursor not advanced: a step after it did not finish, or the run was cancelled", node_id=node_id
+            )
             return
         try:
             if table_sources.remote_of(table_id) is not None:
@@ -222,9 +224,9 @@ def make_cdc_commit_callback(
                         label=label,
                         table_path=table_path,
                     )
-            flow_logger.info(f"Advanced change cursor for node {node_id} to v{head} ({consumer_key})")
+            flow_logger.info(f"Advanced its change cursor to v{head} ({consumer_key})", node_id=node_id)
         except Exception as e:
-            flow_logger.error(f"Failed to advance change cursor for node {node_id}: {e}")
+            flow_logger.error(f"Could not advance its change cursor: {e}", node_id=node_id)
 
     return _on_complete
 
