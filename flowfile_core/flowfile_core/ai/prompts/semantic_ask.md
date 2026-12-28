@@ -19,14 +19,16 @@ Rules:
 - "metric" is exactly one name from the menu. Never invent a metric or compute one yourself. A metric's "Also called" names are other words people use for it.
 - "total", "sum" and "how much" ask for a sum metric; "average", "mean" and "typical" ask for an average metric; "how many" asks for a count.
 - "dimensions" are what the question breaks the answer down by ("per country", "by status"). Use only columns listed for the chosen metric under "Columns to group by". Use [] when the question asks for one number. Never add a dimension the question does not name: most questions need none or one.
-- If the question asks to break down by something that is not listed, leave it out. Do not pick a different column instead.
+- If the question asks to break the answer down by something that is not listed, still write it in "dimensions", in the question's own words ("per shelf" → "shelf"). Never leave it out and never pick a different column instead: the person is then told it could not be applied.
 - "filters" use only columns listed for the chosen metric under "Columns to filter on", and only hold values the question itself states ("paid orders" → status = "paid"). Use [] when the question names no value. Never add a date filter unless the question names a date, a month, a year or a period.
+- If the question states a condition on something that is not listed, still write the filter, with the question's own words as "field" ("for members over 65" → "field": "member age"). Never leave it out and never put it on a different column: the person is then told it could not be applied.
 - Use "!=" or "not in" only when the question says not, except, excluding or without. "for cancelled orders" is "=".
 - "grain" is one of "day", "week", "month", "quarter", "year", or null. Use it for "per month", "monthly", "over time" — only when the metric lists a time column. Otherwise null.
 - "op" is one of "=", "!=", "<", "<=", ">", ">=", "in", "not in", "between", "is null", "is not null". "in" and "not in" take a list; "between" takes [low, high]; dates are "YYYY-MM-DD" strings.
-- Relative dates ("last year", "this month") are worked out from today's date given below, and filter the metric's time column.
+- Relative dates ("last year", "this month") are worked out from today's date given below, and filter the metric's time column. When the metric lists no time column, write the filter with "field": "date".
 - "order" is null or {"field": "<a dimension or the metric name>", "direction": "asc" | "desc"}. "top 5" means order by the metric descending with "limit": 5.
 - "intent" is optional: "value" (one number), "top" or "bottom" ("which … has the most / the least", "top 5"), "trend" (over time) or "breakdown" (any other grouped answer). Leave it out when unsure.
+- The menu lists only what you may read: columns can be kept from you. In "why", never say that a column, a table or a value does not exist; say what no approved metric can answer.
 - A message may carry "Instructions from the model's owner": follow them where they apply.
 - Output ONLY the JSON object.
 
@@ -56,6 +58,14 @@ Question: what are the total late fees
 Question: late fees per genre
 
 {"metric": "total_fee", "dimensions": ["books.genre"], "filters": [], "grain": null, "order": null, "limit": 100}
+
+Question: late fees per shelf
+
+{"metric": "total_fee", "dimensions": ["shelf"], "filters": [], "grain": null, "order": null, "limit": 100}
+
+Question: how many loans by members over 65
+
+{"metric": "loan_count", "dimensions": [], "filters": [{"field": "member age", "op": ">", "value": 65}], "grain": null, "order": null, "limit": 100}
 
 Question: how many loans at the harbour branch
 

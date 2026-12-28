@@ -29,7 +29,7 @@
 
     <div class="toolbar joins-header">
       <h3 class="group-title">Joins across schemas</h3>
-      <div class="line">
+      <div v-if="mayWrite(model)" class="line">
         <button
           type="button"
           class="btn btn-ghost btn-sm"
@@ -117,7 +117,7 @@ import { errorText } from "../../../types/semantic.types";
 import { plural } from "../../../utils/text";
 import SemanticJoinDialog from "./SemanticJoinDialog.vue";
 import SemanticJoinList from "./SemanticJoinList.vue";
-import { chipState } from "./semanticFormat";
+import { chipState, mayWrite } from "./semanticFormat";
 
 const props = defineProps<{ catalog: NamespaceTree }>();
 const emit = defineEmits<{ "open-semantic-model": [schemaId: number] }>();

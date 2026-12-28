@@ -62,6 +62,17 @@ def account(stored: dict) -> str | None:
     return sub if isinstance(sub, str) and sub else None
 
 
+def identity(user_id: int) -> str | None:
+    """Who ``user_id`` is at their hub: its address and the account signed in (a delegation's sign-in, ``sid``, in
+    place of the account); ``None`` without a connection. A sign-in as another account or to another hub never answers
+    the same."""
+    stored = load(user_id)
+    if stored is None:
+        return None
+    signed_in = account(stored) or stored.get("sid") or stored.get("refresh_expires_at")
+    return f"{stored['hub_url'].rstrip('/')} {signed_in}"
+
+
 def load(user_id: int) -> dict | None:
     """``user_id``'s stored connection; ``None`` without one, and for the internal service user, who borrows a
     person's id and has no sign-in of its own (``sharing.acts_for_no_person``)."""

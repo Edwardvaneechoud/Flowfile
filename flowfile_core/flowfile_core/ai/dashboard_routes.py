@@ -98,9 +98,9 @@ def _tables_and_provider(user: Any, body: PlanDashboardRequest | DashboardStoryR
     return tables, provider
 
 
-def _withheld(table_ids: list[int]) -> Any:
+def _withheld(table_ids: list[int], user_id: int | None) -> Any:
     with get_db_context() as db:
-        return read_withheld(db, table_ids)
+        return read_withheld(db, table_ids, user_id)
 
 
 async def _profiles(tables: list[Any], user: Any, share_values: bool) -> tuple[list[TableProfile], list[str]]:
@@ -205,7 +205,7 @@ async def dashboard_story_route(
     try:
         by_id = {t.id: t for t in tables}
         keys = dict(zip(by_id, source_keys([t.name for t in tables]), strict=True))
-        withheld = await asyncio.to_thread(_withheld, list(by_id))
+        withheld = await asyncio.to_thread(_withheld, list(by_id), current_user.id)
         measuring = may_send_values(body.send_values, provider) and bool(body.charts)
         private = keep_private(tables=by_id, withheld=withheld, kpis=body.kpis, charts=body.charts, measuring=measuring)
         if measuring:

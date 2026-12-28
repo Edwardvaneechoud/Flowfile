@@ -70,6 +70,8 @@ export interface SemanticMetric {
   status: SemanticFactStatus;
   version: number | null;
   approved_by: string | null;
+  /** The approver's name when they are a person of the catalog; absent from an older core. */
+  approved_by_name?: string | null;
   approved_at: string | null;
   group: string | null;
   pending_group: string | null;
@@ -137,6 +139,7 @@ export interface DataRuleTable {
 }
 
 export interface DataRulesRun {
+  /** Null when no rule ran, and when the remote catalog that keeps the model did not keep the results. */
   run_id: string | null;
   tables: DataRuleTable[];
 }
@@ -170,10 +173,14 @@ export interface SemanticModel {
   name: string | null;
   description: string | null;
   ai_instructions: string | null;
+  /** The shown fact behind the model's own name, description and instructions; absent from an older answer. */
+  facts?: Record<string, SemanticFact>;
   tables: SemanticTable[];
   joins: SemanticJoin[];
   progress: SemanticModelSummary;
   can_manage: boolean;
+  /** Whether the person may propose facts here; absent from an older answer, which offered every write. */
+  can_write?: boolean;
   review_mode: "solo" | "team";
 }
 
@@ -227,6 +234,10 @@ export interface SemanticReviewItem extends SemanticFact {
   table: string | null;
   table_id: number | null;
   column: string | null;
+  /** The name of the person who stated it; absent from an older core. */
+  source_name?: string | null;
+  /** The name of the person who sent it, when rules or an AI stated it for them; absent from an older core. */
+  created_by_name?: string | null;
   group_facts: SemanticFact[];
 }
 
@@ -238,7 +249,11 @@ export interface SemanticEvent {
   assertion_id: string;
   attribute: string | null;
   actor: string;
+  /** The actor's name when they are a person of the catalog; absent from an older core. */
+  actor_name?: string | null;
   via: string | null;
+  /** Who stated a proposal the actor sent (rules, an AI); absent from an older core. */
+  stated_by?: string | null;
   comment: string | null;
   value: unknown;
 }

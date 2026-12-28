@@ -190,7 +190,6 @@ class CloudStorageBuildersMixin(GraphMixinBase):
                     node_id=node_cloud_storage_reader.node_id,
                 )
             logger.info("Starting to run the schema callback for cloud storage reader")
-            self.flow_logger.info("Starting to run the schema callback for cloud storage reader")
             settings = CloudStorageReadSettingsInternal(
                 read_settings=cloud_storage_read_settings,
                 connection=_resolve_cloud_node_connection(

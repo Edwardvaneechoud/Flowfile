@@ -64,6 +64,7 @@ from flowfile_frame.native import (
     set_node_reference,
 )
 from flowfile_frame.run_flow import FlowOutput
+from shared.dtype_utils import dtype_text
 from shared.notebook_display import DISPLAY_MAX_ROWS, TABLE_MIME, build_table_payload
 
 LIVE_SOURCE_TYPES: frozenset[str] = frozenset({"manual_input", "read", "list_files", "catalog_reader"})
@@ -228,7 +229,7 @@ def _columns(entries: Sequence[Any]) -> list[FlowfileColumn]:
             columns.append(FlowfileColumn.from_input(entry.get("name") or entry["column_name"], entry["data_type"]))
         else:
             name, data_type = entry
-            columns.append(FlowfileColumn.from_input(name, str(data_type)))
+            columns.append(FlowfileColumn.from_input(name, dtype_text(data_type)))
     return columns
 
 
@@ -543,7 +544,7 @@ def canvas_node(node_id: int, *inputs: FlowFrame, output: str | FlowOutput | Non
 def _schema_entries(frame: FlowFrame) -> list[dict[str, str]]:
     data = frame.data
     schema = data.collect_schema() if isinstance(data, pl.LazyFrame) else data.schema
-    return [{"name": name, "data_type": str(dtype)} for name, dtype in schema.items()]
+    return [{"name": name, "data_type": dtype_text(dtype)} for name, dtype in schema.items()]
 
 
 def _lazy_safe(frame: FlowFrame) -> bool:

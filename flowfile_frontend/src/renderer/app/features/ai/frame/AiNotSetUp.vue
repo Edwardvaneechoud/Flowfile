@@ -1,9 +1,9 @@
 <script setup lang="ts">
-// The one notice for "AI is not set up" (or turned off), with the way to Settings, AI and the on-device offer.
+// The one notice for "AI is not set up" (or turned off, or not for this person), with the way to set it up.
 import { computed, defineAsyncComponent } from "vue";
 import { assistantHost } from "../../assistant/host";
 import { useAiSettingsStore } from "../../../stores/ai-settings-store";
-import { AI_OFF_TEXT, NOT_SET_UP_TEXT } from "./aiError";
+import { AI_OFF_TEXT, NOT_ALLOWED_TEXT, NOT_SET_UP_TEXT } from "./aiError";
 
 const props = defineProps<{
   /** Core said the on-device model can be installed here. */
@@ -20,8 +20,16 @@ const LocalModelSetupCard = defineAsyncComponent(
 
 const settings = useAiSettingsStore();
 
+/** Setting AI up helps this person: it is not turned off, and the server's policy does not leave them out. */
+const canSetUp = computed(() => !settings.aiDisabled && !settings.notAllowed);
+
+const noticeText = computed(() => {
+  if (settings.aiDisabled) return AI_OFF_TEXT;
+  return settings.notAllowed ? NOT_ALLOWED_TEXT : NOT_SET_UP_TEXT;
+});
+
 const offerLocal = computed(
-  () => !settings.aiDisabled && (props.localAvailable === true || settings.canSetupLocal),
+  () => canSetUp.value && (props.localAvailable === true || settings.canSetupLocal),
 );
 
 const openSettings = (): void => {
@@ -37,9 +45,9 @@ const onInstalled = (): void => {
 <template>
   <div class="ai-not-set-up" :class="{ 'is-compact': compact }" data-testid="ai-not-set-up">
     <p class="ai-not-set-up__text" role="status">
-      {{ settings.aiDisabled ? AI_OFF_TEXT : NOT_SET_UP_TEXT }}
+      {{ noticeText }}
     </p>
-    <p v-if="!settings.aiDisabled" class="ai-not-set-up__links">
+    <p v-if="canSetUp" class="ai-not-set-up__links">
       <button
         type="button"
         class="ai-not-set-up__link"

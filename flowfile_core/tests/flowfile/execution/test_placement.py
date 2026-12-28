@@ -327,7 +327,7 @@ def assert_refused_before_any_node(
     assert backend.work == []
     flow_log = Path(graph.flow_logger.log_file_path).read_text()
     assert "no node was started" in flow_log, flow_log
-    assert "Flow completed!" not in flow_log, flow_log
+    assert "Run failed after" in flow_log, flow_log
 
 
 def test_a_catalog_write_to_a_local_disk_namespace_is_refused_on_a_backend_without_local_files(
@@ -699,7 +699,7 @@ def test_a_flow_its_backend_can_run_runs_as_it_does_unplaced(declare, monkeypatc
 
         assert run_info.success is True, [result.error for result in run_info.node_step_result]
         assert run_info.nodes_completed == 3
-        assert "Flow completed!" in Path(graph.flow_logger.log_file_path).read_text()
+        assert "Run finished in" in Path(graph.flow_logger.log_file_path).read_text()
         rows[flag] = graph.get_node(3).get_resulting_data().collect().sort(pl.all()).rows()
     assert rows[True] == rows[False]
     assert len(rows[True]) == 3

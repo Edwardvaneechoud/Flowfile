@@ -397,7 +397,7 @@ def _build_chat_messages(
             mention_text,
             samples_mode,
         )
-        kept = kept_columns(db, flow)
+        kept = kept_columns(db, flow, current_user.id)
         ctx = render_prompt_context(
             flow,
             body.selected_node_ids or [],

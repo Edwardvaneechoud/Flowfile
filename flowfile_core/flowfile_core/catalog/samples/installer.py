@@ -30,6 +30,7 @@ from flowfile_core.catalog.samples import (
     tpch,
 )
 from flowfile_core.database.connection import get_db_context
+from shared.dtype_utils import dtype_text
 from shared.storage_config import storage
 
 logger = logging.getLogger(__name__)
@@ -410,7 +411,7 @@ def _query_columns(sql: str, schema: str, scale: float) -> list[dict]:
 
     frames = {f"{schema}.{t.name}": t.build(scale, 0, 0) for t in tpch.TABLES}
     plan = pl.SQLContext(frames).execute(rewrite_qualified_references(sql, frames))
-    return [{"name": name, "dtype": str(dtype)} for name, dtype in plan.collect_schema().items()]
+    return [{"name": name, "dtype": dtype_text(dtype)} for name, dtype in plan.collect_schema().items()]
 
 
 def _register_queries(scale: float, schema: str, namespace_id: int, user_id: int) -> None:

@@ -13,20 +13,28 @@
       :key="status.place ?? i"
       class="scheduler-status-bar"
       data-testid="scheduler-status"
-      :class="status.active ? 'scheduler-active' : 'scheduler-inactive'"
+      :class="{
+        'scheduler-active': status.active,
+        'scheduler-inactive': !status.active && !status.note,
+      }"
     >
       <div class="scheduler-status-info">
-        <span class="scheduler-dot" :class="status.active ? 'dot-green' : 'dot-orange'"></span>
+        <span
+          class="scheduler-dot"
+          :class="status.active ? 'dot-green' : status.note ? 'dot-muted' : 'dot-orange'"
+        ></span>
         <span class="scheduler-status-text">
           {{ status.place ? `${status.place}: ` : ""
-          }}{{ status.active ? "Scheduler running" : "Scheduler not running" }}
+          }}{{ status.active ? "Scheduler running" : status.note || "Scheduler not running" }}
         </span>
         <span v-if="status.active && status.heartbeat_at" class="scheduler-heartbeat">
           Last heartbeat: {{ formatDate(status.heartbeat_at) }}
         </span>
       </div>
-      <!-- Start/stop only for this machine's embedded scheduler, outside Docker mode -->
-      <template v-if="status === ownShown && !isStandalone && !isDockerMode">
+      <!-- Start/stop only for this machine's embedded scheduler, outside Docker mode, unless schedules run elsewhere -->
+      <template
+        v-if="status === ownShown && !isStandalone && !isDockerMode && !catalogStore.schedulesNote"
+      >
         <el-button
           v-if="status.active"
           size="small"
@@ -51,7 +59,7 @@
     </div>
 
     <!-- Lifecycle warning (hidden in Docker mode where the scheduler is always running) -->
-    <div v-if="ownShown && !isDockerMode" class="scheduler-warning">
+    <div v-if="ownShown && !isDockerMode && !catalogStore.schedulesNote" class="scheduler-warning">
       <i class="fa-solid fa-circle-info"></i>
       <span v-if="isStandalone">
         The scheduler is running as a standalone service. Manage it from the process where it was
@@ -303,6 +311,10 @@ async function onSaveDescription(scheduleId: number, description: string | null)
 
 .scheduler-dot.dot-orange {
   background: var(--color-warning);
+}
+
+.scheduler-dot.dot-muted {
+  background: var(--color-text-muted);
 }
 
 .scheduler-status-text {

@@ -8,6 +8,7 @@ from urllib.parse import urlencode
 
 import httpx
 
+from flowfile_core.catalog.table_sources import TextAnswer
 from flowfile_core.configs import logger
 
 _HTTP_TIMEOUT = httpx.Timeout(connect=5.0, read=15.0, write=15.0, pool=5.0)
@@ -20,9 +21,9 @@ class HubUnreachable(Exception):
 
 class HubRefused(Exception):
     """The hub answered with an error, or with something that is not a hub's answer; ``payload`` is its ``detail``
-    object when it sent one (the stale-base 409 carries the versions that way)."""
+    object or list when it sent one (the stale-base 409 carries the versions that way, a 422 its validation errors)."""
 
-    def __init__(self, status: int, detail: str, payload: dict | None = None):
+    def __init__(self, status: int, detail: str, payload: dict | list | None = None):
         super().__init__(detail)
         self.status = status
         self.detail = detail
@@ -110,7 +111,7 @@ def _answered(method: str, url: str, path: str, http: httpx.Client | None, **kwa
             text = description if isinstance(description, str) and description else answered(resp.status_code)
             raise HubRefused(resp.status_code, text, oauth)
         detail = _raw_detail(resp)
-        raise HubRefused(resp.status_code, _detail(resp), detail if isinstance(detail, dict) else None)
+        raise HubRefused(resp.status_code, _detail(resp), detail if isinstance(detail, dict | list) else None)
     return resp
 
 
@@ -247,11 +248,15 @@ def catalog_request(
     body=None,
     http: httpx.Client | None = None,
 ) -> tuple[int, object]:
-    """One request to a catalog route the hub mounts from core: its status and answer as sent, ``None`` when empty."""
+    """One request to a catalog route the hub mounts from core: its status and answer as sent, ``None`` when empty,
+    a ``TextAnswer`` when the answer is text and no JSON (an export)."""
     kwargs = {"params": params or None, "headers": _bearer(access_token)}
     if body is not None:
         kwargs["json"] = body
     resp = _answered(method, url, path, http, **kwargs)
+    content_type = resp.headers.get("content-type", "")
+    if resp.content and content_type and "json" not in content_type.split(";")[0]:
+        return resp.status_code, TextAnswer(resp.text, content_type)
     return resp.status_code, _json(resp)
 
 

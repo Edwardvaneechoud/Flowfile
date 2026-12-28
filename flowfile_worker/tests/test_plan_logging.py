@@ -10,6 +10,9 @@ from flowfile_worker import funcs, mp_context
 from flowfile_worker.flow_logger import get_worker_logger
 
 
+PREVIEW = "Computing the first 100 rows; the rest is computed when a step needs it"
+
+
 class _Lines(logging.Handler):
     def __init__(self):
         super().__init__()
@@ -57,7 +60,7 @@ def test_nothing_of_the_plan_is_logged_by_default(lines, tmp_path, monkeypatch):
 
     _submit(tmp_path, preview_rows=100)
 
-    assert lines == ["Starting submit (deferred, collecting its first 100 rows)"]
+    assert lines == [PREVIEW]
 
 
 @pytest.mark.parametrize("value", ["1", "true", "On"])
@@ -68,7 +71,7 @@ def test_a_preview_logs_the_optimised_plan_it_collects(lines, tmp_path, monkeypa
 
     assert answer["sample"] is not None
     start, plan = lines
-    assert start == "Starting submit (deferred, collecting its first 100 rows)"
+    assert start == PREVIEW
     assert plan.startswith("Plan Polars runs (collecting the first 100 rows):\n")
     assert "INNER JOIN" in plan and 'col("amount")' in plan
 
@@ -78,7 +81,7 @@ def test_a_deferred_submit_that_collects_nothing_logs_no_plan(lines, tmp_path, m
 
     _submit(tmp_path, preview_rows=None)
 
-    assert lines == ["Starting submit (deferred)"]
+    assert lines == ["Checking the plan; its rows are computed when a step needs them"]
 
 
 def test_a_stored_result_logs_the_plan_it_collects_whole(lines, tmp_path, monkeypatch):
@@ -87,7 +90,7 @@ def test_a_stored_result_logs_the_plan_it_collects_whole(lines, tmp_path, monkey
     answer = _submit(tmp_path, preview_rows=None, materialise=True)
 
     assert answer["row_count"] == 1
-    assert lines[0] == "Starting submit (materialised)"
+    assert lines[0] == "Computing every row and storing the result"
     assert lines[1].startswith("Plan Polars runs (collecting every row to store the result):\n")
 
 

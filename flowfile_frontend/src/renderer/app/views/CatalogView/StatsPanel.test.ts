@@ -55,6 +55,22 @@ describe("StatsPanel", () => {
     expect(mounted.text()).toContain("Getting Started");
   });
 
+  it("tells in the schedules card whether the scheduler runs, or where schedules run instead", async () => {
+    mounted = mount(StatsPanel, props(emptyStats));
+    const indicator = () => query(".scheduler-indicator")!;
+    expect(indicator().getAttribute("title")).toBe("Scheduler not running");
+    expect(indicator().classList).toContain("indicator-orange");
+
+    useCatalogStore().schedulers = [{ active: false, note: "Schedules run on team-1." }];
+    await settle();
+    expect(indicator().getAttribute("title")).toBe("Schedules run on team-1.");
+    expect(indicator().classList).toContain("indicator-muted");
+
+    useCatalogStore().schedulers = [{ active: true }];
+    await settle();
+    expect(indicator().getAttribute("title")).toBe("Scheduler running");
+  });
+
   it("offers a retry when the first overview failed", async () => {
     mounted = mount(StatsPanel, props(null), () => {
       useCatalogStore().overviewError = "Network Error";

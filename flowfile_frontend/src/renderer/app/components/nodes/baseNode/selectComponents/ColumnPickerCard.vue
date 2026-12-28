@@ -84,7 +84,9 @@
               <td class="column-name-cell" :title="column.name">
                 <div class="column-name">{{ column.name }}</div>
               </td>
-              <td class="column-type" :title="column.data_type">{{ column.data_type }}</td>
+              <td class="column-type" :title="column.data_type">
+                {{ describeDataType(column.data_type) }}
+              </td>
               <td class="usage-cell">
                 <div class="usage-chips">
                   <button
@@ -271,6 +273,7 @@ import {
   type DropZoneSpec,
   type UsageChip,
 } from "./columnPicker";
+import { describeDataType } from "../../../../utils/geometry";
 
 const props = withDefaults(
   defineProps<{

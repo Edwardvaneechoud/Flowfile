@@ -2,6 +2,8 @@ import io
 
 import polars as pl
 
+from shared.geometry import geometry_preview
+
 _NO_ARROW_FORM = (pl.Int128, pl.UInt128)
 
 
@@ -19,11 +21,12 @@ def _arrow_readable(dtype: pl.DataType) -> pl.DataType:
 
 
 def sample_stream(df: pl.DataFrame) -> bytes:
-    """*df* as the Arrow IPC stream a sample travels in, its 128-bit integers as text.
+    """*df* as the Arrow IPC stream a sample travels in, its 128-bit integers as text and its geometries as WKT.
 
     Polars 2 types signed-with-UInt64 arithmetic as ``Int128``, which pyarrow cannot read, and core reads a
     sample with pyarrow. A sample is a preview; the result itself keeps its dtype.
     """
+    df = geometry_preview(df)
     casts = {}
     for name, dtype in df.schema.items():
         readable = _arrow_readable(dtype)

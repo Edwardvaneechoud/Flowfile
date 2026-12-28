@@ -30,6 +30,7 @@ from flowfile_core.schemas.output_model import (
     InstantFuncResult,
 )
 from flowfile_core.utils.arrow_reader import read_top_n
+from shared.dtype_utils import dtype_text
 
 
 @lru_cache(maxsize=16)
@@ -159,7 +160,7 @@ def _resolved_entries(
 
 
 def _chain_columns(schema: dict) -> list[FormulaChainColumn]:
-    return [FormulaChainColumn(name=name, data_type=str(dtype)) for name, dtype in schema.items()]
+    return [FormulaChainColumn(name=name, data_type=dtype_text(dtype)) for name, dtype in schema.items()]
 
 
 def _chain_issue(issue: ExpressionIssue) -> FormulaChainIssue:

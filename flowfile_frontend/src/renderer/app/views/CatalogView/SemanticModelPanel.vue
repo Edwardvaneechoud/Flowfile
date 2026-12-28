@@ -19,8 +19,10 @@
               class="title-edit"
               :value="displayName"
               placeholder="Name this model"
+              :disabled="!writes"
               @commit="saveModel({ name: $event })"
             />
+            <SemanticStatusChip :fact="model.facts?.name" />
             <el-tooltip :content="modeHint" placement="top">
               <span
                 class="mode-chip"
@@ -34,21 +36,25 @@
           <SemanticInlineText
             :value="model.description ?? ''"
             placeholder="Describe what this data is about"
+            :disabled="!writes"
             multiline
             @commit="saveModel({ description: $event })"
           />
+          <SemanticStatusChip :fact="model.facts?.description" />
           <SemanticInlineText
             class="ai-instructions"
             :value="model.ai_instructions ?? ''"
             placeholder="Instructions for the AI"
+            :disabled="!writes"
             multiline
             data-testid="semantic-ai-instructions"
             @commit="saveModel({ ai_instructions: $event })"
           />
+          <SemanticStatusChip :fact="model.facts?.ai_instructions" />
         </div>
         <div class="header-actions">
           <button
-            v-if="!isEmpty || started"
+            v-if="writes && (!isEmpty || started)"
             class="btn btn-secondary btn-sm"
             :class="{ active: showSuggestBox }"
             :aria-expanded="showSuggestBox"
@@ -57,7 +63,12 @@
           >
             <i class="fa-solid fa-wand-magic-sparkles"></i> Suggest
           </button>
-          <button class="btn btn-secondary btn-sm" :disabled="store.busy" @click="resync">
+          <button
+            class="btn btn-secondary btn-sm"
+            data-testid="semantic-resync"
+            :disabled="store.busy"
+            @click="resync"
+          >
             <i class="fa-solid fa-rotate"></i> Re-sync
           </button>
           <button class="btn btn-secondary btn-sm" @click="exportYaml">
@@ -67,7 +78,7 @@
       </header>
 
       <SemanticSuggestBox
-        v-if="showSuggestBox && (!isEmpty || started)"
+        v-if="writes && showSuggestBox && (!isEmpty || started)"
         class="ask-box"
         :pending="suggesting || store.busy"
         @suggest-model="suggest()"
@@ -100,7 +111,9 @@
         <div class="notice-row">
           <p>
             {{ activityResult.text }}
-            <a v-if="activityResult.ok" href="#" @click.prevent="openTab('review')">Review</a>
+            <a v-if="activityResult.ok && reviews" href="#" @click.prevent="openTab('review')"
+              >Review</a
+            >
           </p>
           <button
             type="button"
@@ -125,7 +138,7 @@
         </template>
       </div>
 
-      <AiNotSetUp v-if="canOfferLocal" class="local-offer" @installed="suggest(true)" />
+      <AiNotSetUp v-if="writes && canOfferLocal" class="local-offer" @installed="suggest(true)" />
 
       <section v-if="isEmpty && !started" class="empty-state" data-testid="semantic-empty">
         <h3>What is a semantic model?</h3>
@@ -138,7 +151,7 @@
           <button class="btn btn-secondary" @click="openTab('tables')">
             <i class="fa-solid fa-table"></i> Describe your tables
           </button>
-          <el-tooltip :content="SUGGEST_BUSY_TEXT" :disabled="!busy" placement="top">
+          <el-tooltip v-if="writes" :content="SUGGEST_BUSY_TEXT" :disabled="!busy" placement="top">
             <span>
               <button
                 class="btn btn-primary"
@@ -204,8 +217,10 @@ import SemanticInlineText from "./semantic/SemanticInlineText.vue";
 import SemanticJoinsTab from "./semantic/SemanticJoinsTab.vue";
 import SemanticMetricsTab from "./semantic/SemanticMetricsTab.vue";
 import SemanticReviewTab from "./semantic/SemanticReviewTab.vue";
+import SemanticStatusChip from "./semantic/SemanticStatusChip.vue";
 import SemanticSuggestBox from "./semantic/SemanticSuggestBox.vue";
 import SemanticTablesTab from "./semantic/SemanticTablesTab.vue";
+import { mayWrite } from "./semantic/semanticFormat";
 
 const props = defineProps<{ namespaceId: number }>();
 const emit = defineEmits<{ close: [] }>();
@@ -223,6 +238,10 @@ const PROGRESS = ["accepted", "pending", "stale"] as const;
 const store = useSemanticModelStore();
 const catalogStore = useCatalogStore();
 const model = computed(() => store.model);
+// Someone who may not propose here gets no Suggest and no editable text; Re-sync is offered to every reader.
+const writes = computed(() => mayWrite(model.value));
+// Review is offered to someone who decides or proposes here; its count is a task for those who decide.
+const reviews = computed(() => writes.value || model.value?.can_manage === true);
 
 const { aiSettings, usable, canOfferLocal, pick } = useSemanticAi();
 
@@ -249,7 +268,7 @@ const statusText = computed(
 );
 const showSuggestBox = ref(false);
 
-const tabs = computed<SemanticTabDef[]>(() => [
+const allTabs = computed<SemanticTabDef[]>(() => [
   { key: "tables", label: "Tables", icon: "fa-solid fa-table", component: SemanticTablesTab },
   { key: "ask", label: "Ask", icon: "fa-solid fa-circle-question", component: SemanticAskTab },
   { key: "joins", label: "Joins", icon: "fa-solid fa-link", component: SemanticJoinsTab },
@@ -264,7 +283,7 @@ const tabs = computed<SemanticTabDef[]>(() => [
     label: "Review",
     icon: "fa-solid fa-list-check",
     component: SemanticReviewTab,
-    count: store.reviewQueue.length,
+    count: model.value?.can_manage ? store.reviewQueue.length : 0,
   },
   {
     key: "history",
@@ -273,6 +292,8 @@ const tabs = computed<SemanticTabDef[]>(() => [
     component: SemanticHistoryTab,
   },
 ]);
+
+const tabs = computed(() => allTabs.value.filter((t) => t.key !== "review" || reviews.value));
 
 const activeComponent = computed(
   () => tabs.value.find((t) => t.key === activeTab.value)?.component ?? SemanticTablesTab,
@@ -401,11 +422,27 @@ async function exportYaml() {
   }
 }
 
+let lastRead = 0;
+
+/** Reads the model again when the window or the tab comes back: someone may have approved elsewhere. */
+function readAgain() {
+  const quiet = document.visibilityState === "visible" && !store.busy && !store.loading;
+  if (!quiet || !model.value || Date.now() - lastRead < 5000) return;
+  lastRead = Date.now();
+  void store.reloadAfterChange().catch(() => undefined);
+}
+
 onMounted(() => {
   void aiSettings.loadProviders();
+  window.addEventListener("focus", readAgain);
+  document.addEventListener("visibilitychange", readAgain);
 });
 
-onUnmounted(detach);
+onUnmounted(() => {
+  detach();
+  window.removeEventListener("focus", readAgain);
+  document.removeEventListener("visibilitychange", readAgain);
+});
 
 watch(
   () => store.focusTableId,

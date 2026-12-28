@@ -127,6 +127,9 @@ def test_ask(world: World, case: Case, client, use_provider) -> None:
     assert f"- {case.table}_count:" in sent
     if case.shared:
         assert f"PUBLICSYN{case.shared}" in sent and "row tally" in sent
+    kept = [n for n in response.json()["notes"] if n.startswith("Kept from AI")]
+    assert len(kept) == 1 and f"{case.table}.{case.kept}" in kept[0], "the person is told why, by name"
+    assert "never say that a column" in provider.calls[0][0].content
 
 
 def test_suggest(world: World, case: Case, client, use_provider) -> None:

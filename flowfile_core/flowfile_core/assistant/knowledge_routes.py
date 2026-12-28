@@ -223,7 +223,7 @@ def _draft_input(user: Any, task_id: str, body: DraftIn) -> tuple[Any, list[Any]
             provider = call.resolve(db, user.id, provider=body.provider, model=body.model, surface=knowledge.SURFACE)
         except call.AiNotSetUp:
             return None
-        withheld = withheld_for(db, list(k.tables))
+        withheld = withheld_for(db, list(k.tables), user.id)
     question = (tasks.read(user.id, task_id) or {}).get("question") or ""
     messages, sent = knowledge.draft_messages(question, body.reason, k, withheld)
     return provider, messages, sent, knowledge.draft_sent(k, withheld, sent)

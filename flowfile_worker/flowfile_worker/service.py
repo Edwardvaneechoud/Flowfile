@@ -70,8 +70,11 @@ from shared.compute_protocol import (
     put_blob,
     schema_to_wire,
 )
+from shared.geometry import register_geopolars
 from shared.kafka.models import KafkaReadSettings
 from shared.wire_model import WireModel
+
+register_geopolars()  # a child's schema may unpickle GeoPolars types here, which needs its safeguard in place first
 
 SAMPLE_ROWS_CAP = 10_000
 """The most rows ``sample`` answers; a larger ``n`` is refused, not truncated."""

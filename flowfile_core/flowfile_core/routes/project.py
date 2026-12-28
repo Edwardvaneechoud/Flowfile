@@ -25,6 +25,7 @@ from flowfile_core.flowfile.community_nodes.github_client import (
     GithubNotConfiguredError,
 )
 from flowfile_core.project import git_ops, project_sync
+from flowfile_core.project import note as extension_note
 from flowfile_core.project.git_ops import _SHA_RE
 from flowfile_core.project.importer import ImportTooLargeError
 from flowfile_core.project.manifest import tracks_general_flows
@@ -413,6 +414,16 @@ class BranchStateOut(BaseModel):
     branches: list[BranchRow]
     remote: str | None
     has_token: bool
+    has_notes: bool = Field(
+        default=False, description="Whether GET /project/note may have something to say; without it, it never does"
+    )
+
+
+class ProjectNoteOut(BaseModel):
+    """One line about the open project in the words of the server's extension, both ``None`` when it says nothing."""
+
+    note: str | None = None
+    link: extension_note.NoteLink | None = None
 
 
 class CreateBranchRequest(BaseModel):
@@ -533,9 +544,24 @@ def _project_call(call, *args):
         raise _import_error(e) from e
 
 
+def _branch_state_out(state: dict) -> BranchStateOut:
+    return BranchStateOut(**state, has_notes=extension_note.available())
+
+
 @router.get("/branches", response_model=BranchStateOut)
 def list_branches(current_user=Depends(get_current_active_user)) -> BranchStateOut:
-    return BranchStateOut(**_project_call(project_sync.branch_state, current_user.id))
+    return _branch_state_out(_project_call(project_sync.branch_state, current_user.id))
+
+
+@router.get("/note", response_model=ProjectNoteOut)
+def project_note(current_user=Depends(get_current_active_user)) -> ProjectNoteOut:
+    """What the server's extension says about the open project; a sync route, since the extension may wait on another
+    service for it."""
+    project = project_sync.get_active_project(current_user.id)
+    if project is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "No active project")
+    said = extension_note.for_project(current_user.id, project)
+    return ProjectNoteOut(note=said.note, link=said.link) if said is not None else ProjectNoteOut()
 
 
 @router.post("/branches", response_model=CreateBranchOut, status_code=status.HTTP_201_CREATED)
@@ -554,7 +580,7 @@ def set_remote(req: RemoteRequest, current_user=Depends(get_current_active_user)
     """Set the remote's address and, when given, this person's token for it (kept as a secret, never answered)."""
     token = req.token.get_secret_value() if req.token is not None else None
     state = _project_call(project_sync.set_remote, current_user.id, req.url, token, req.username)
-    return BranchStateOut(**state)
+    return _branch_state_out(state)
 
 
 # A project repository may be private, which an OAuth app reaches only with the ``repo`` scope.

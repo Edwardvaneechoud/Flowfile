@@ -467,7 +467,7 @@ class CustomNodeBuildersMixin(GraphMixinBase):
             # A cancel that landed before the event was registered could not set it.
             cancel_event.set()
         try:
-            result = manager.execute_sync(kernel_id, request, self.flow_logger, cancel_event=cancel_event)
+            result = manager.execute_sync(kernel_id, request, node_logger, cancel_event=cancel_event)
         finally:
             if node is not None:
                 node._kernel_cancel_context = None

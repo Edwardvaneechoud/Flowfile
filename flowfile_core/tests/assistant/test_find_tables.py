@@ -4,18 +4,27 @@ ask reads the table picked and says it was picked; a confidential table and a re
 when no table fits the ask ends without one; the tables near the page, and those the asker's open flow reads, come
 first on the menu, and a table the person named in an earlier message reaches it. The record counts the menu's tables,
 marks the one chosen and names where it looked first. A virtual table is never read: an ask or a profile over one, and
-a question the finder found no table for that names one, end saying so, with no model's words beside it."""
+a question the finder found no table for that names one, end saying so, with no model's words beside it. A remote
+catalog's tables join the menu near the page or named, fill it only where that catalog is of record, and one that does
+not answer leaves this install's own menu as it was after a short wait."""
 
 import json
+import time
+from datetime import datetime
+from types import SimpleNamespace
 
 import polars as pl
 import pytest
 
 from flowfile_core import flow_file_handler
-from flowfile_core.assistant import find_tables
+from flowfile_core.ai.context import catalog as catalog_context
+from flowfile_core.assistant import ask, find_tables
+from flowfile_core.catalog import table_sources
+from flowfile_core.catalog.semantic import remote
 from flowfile_core.database.connection import get_db_context
 from flowfile_core.database.models import CatalogDashboard, CatalogTable
 from flowfile_core.schemas import input_schema
+from flowfile_core.schemas.catalog_schema import CatalogTableOut, NamespaceTree
 from tests.ai.fake_providers import fake_litellm
 from tests.semantic.world import add_table, build_world, drop_world, say
 
@@ -264,4 +273,121 @@ def test_a_virtual_table_is_never_read_and_the_card_says_that_it_is_one(client, 
         with get_db_context() as db:
             db.query(CatalogTable).filter(CatalogTable.id == view).delete()
             db.commit()
+        drop_world(world)
+
+
+class _Remote:
+    """A remote catalog as the finder reads it: one tree for the people in ``members``, no fact kept from AI."""
+
+    def __init__(self, tree: list, members: tuple[int, ...] = (1,), of_record: bool = False, slow: float = 0.0):
+        self.listed, self.members, self.record, self.slow, self.asked = tree, members, of_record, slow, 0
+
+    def connection(self, user_id):
+        return "remote as a member" if user_id in self.members else None
+
+    def tree(self, user_id):
+        self.asked += 1
+        time.sleep(self.slow)
+        return self.listed if user_id in self.members else []
+
+    def of_record(self) -> bool:
+        return self.record
+
+    def request(self, user_id, method, path, params, body):
+        return 200, {"assertions": []}
+
+
+def _remote_tree(*catalogs: tuple) -> list[NamespaceTree]:
+    """``(catalog, why it cannot be used here, {schema: [(table, type), ...]})`` as a remote tree, ids negative."""
+    at, ids = datetime(2026, 1, 1), iter(range(-1, -100, -1))
+    row = {"owner_id": 1, "created_at": at, "updated_at": at, "source": "hub"}
+    columns = [{"name": "id", "dtype": "Int64"}, {"name": "total", "dtype": "Float64"}]
+    roots = []
+    for catalog, unusable, schemas in catalogs:
+        root = NamespaceTree(id=next(ids), name=catalog, level=0, unavailable_reason=unusable, **row)
+        for schema, tables in schemas.items():
+            node = NamespaceTree(id=next(ids), name=schema, level=1, parent_id=root.id, **row)
+            node.tables = [
+                CatalogTableOut(
+                    id=next(ids), name=t, namespace_id=node.id, schema_columns=columns, table_type=kind, **row
+                )
+                for t, kind in tables
+            ]
+            root.children.append(node)
+        roots.append(root)
+    return roots
+
+
+@pytest.fixture
+def lake(monkeypatch):
+    """``use(remote)`` makes ``remote`` this core's remote catalog for the test, nothing kept from an earlier one."""
+
+    def use(catalog: _Remote) -> _Remote:
+        monkeypatch.setattr(table_sources, "_remote", catalog)
+        table_sources._listed.clear()
+        remote.forget(1)
+        return catalog
+
+    yield use
+    table_sources._listed.clear()
+    remote.forget(1)
+
+
+def test_a_remote_catalogs_tables_join_the_menu_near_named_or_of_record_and_change_no_other_menu(lake):
+    world = build_world(owner_id=1)
+    me, stranger = SimpleNamespace(id=1), SimpleNamespace(id=2)
+    physical, view = "physical", "virtual"
+    tree = _remote_tree(
+        ("lake", None, {"trade": [("invoices", physical), ("parcels", physical), ("monthly", view)]}),
+        (world.catalog, None, {"sales": [("orders", physical)]}),
+        ("disk", "Its tables are on the remote catalog's own disk.", {"raw": [("invoices", physical)]}),
+    )
+    trade = tree[0].children[0]
+
+    def names(user=me, question="How much did it rain last week?", near_id=None) -> tuple[list[str], dict | None]:
+        menu = find_tables.menu_for(user, question, "openai", ask.Near(near_id) if near_id else None)
+        return [o.table.qualified_name for o in menu.offered], menu.looked_first
+
+    try:
+        own, _ = names()
+        assert sorted(own) == sorted([world.key("orders"), world.key("customers")])
+
+        catalog = lake(_Remote(tree))
+        assert names() == (own, None), "a remote table neither near nor named leaves the menu as it was"
+        assert names(question="How many invoices came in?") == (["lake.trade.invoices", *own], None)
+        near_schema = names(near_id=trade.id)
+        assert near_schema == (["lake.trade.invoices", "lake.trade.parcels", *own], {"kind": "schema", "name": "trade"})
+        assert names(near_id=tree[0].id) == (near_schema[0], {"kind": "catalog", "name": "lake"})
+        assert names(near_id=tree[2].id) == (own, None), "a catalog whose storage cannot be read here"
+        assert names(near_id=world.sales_id)[0][0] == world.key("orders"), "this install's table keeps its name"
+        assert names(stranger, near_id=trade.id) == names(stranger) and catalog.asked == 1
+        menu = find_tables.menu_for(me, "How many invoices came in?", "openai")
+        assert menu.offered[0].table == ask.TableSource(
+            tree[0].children[0].tables[0].id, "invoices", "lake.trade.invoices", trade.id,
+            [("id", "Int64"), ("total", "Float64")], source="hub",
+        )  # fmt: skip
+
+        lake(_Remote(tree, of_record=True))
+        filled, looked_first = names()
+        assert sorted(filled) == sorted(["lake.trade.invoices", "lake.trade.parcels", *own]) and looked_first is None
+    finally:
+        drop_world(world)
+
+
+def test_a_remote_catalog_that_does_not_answer_costs_a_question_about_this_installs_tables_a_short_wait(
+    lake, monkeypatch
+):
+    world = build_world(owner_id=1)
+    monkeypatch.setattr(catalog_context, "REMOTE_SECONDS", 0.2)
+    me = SimpleNamespace(id=1)
+    try:
+        own = [o.table.qualified_name for o in find_tables.menu_for(me, "How many orders?", "openai").offered]
+        lake(_Remote(_remote_tree(("lake", None, {"trade": [("orders", "physical")]})), slow=3.0))
+
+        started = time.monotonic()
+        menu = find_tables.menu_for(me, "How many orders?", "openai", ask.Near(world.sales_id))
+
+        assert time.monotonic() - started < 2.0
+        assert sorted(o.table.qualified_name for o in menu.offered) == sorted(own)
+    finally:
         drop_world(world)

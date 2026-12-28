@@ -87,7 +87,7 @@ def prepare(
     error = _resolve_error_message(flow, node_id, None)
     share = data_rule.may_send_values(send_values, provider_name)
     local = provider_name == LOCAL_PROVIDER_ID
-    kept = sorted(data_rule.flow_kept_columns(flow))
+    kept = sorted(data_rule.flow_kept_columns(flow, user_id))
     ctx = render_prompt_context(
         flow,
         [node_id],

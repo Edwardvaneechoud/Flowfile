@@ -74,6 +74,14 @@
       </div>
       <div v-else class="kernel-card__no-packages">No extra packages</div>
 
+      <div v-if="kernel.restart_needed" class="kernel-card__restart" role="status">
+        <i class="fa-solid fa-rotate"></i>
+        <span>
+          Its packages or settings were changed while it was running. It keeps the ones shown here
+          until you stop it and start it again.
+        </span>
+      </div>
+
       <div v-if="kernel.state === 'error' && kernel.error_message" class="kernel-card__error">
         <i class="fa-solid fa-triangle-exclamation"></i>
         <span>{{ kernel.error_message }}</span>
@@ -441,6 +449,13 @@ const memoryLevel = computed((): "normal" | "warning" | "critical" => {
 
 .memory-level--critical {
   color: var(--color-danger);
+}
+
+.kernel-card__restart {
+  display: flex;
+  gap: var(--spacing-1);
+  font-size: var(--font-size-xs);
+  color: var(--color-text-secondary);
 }
 
 .kernel-card__error {

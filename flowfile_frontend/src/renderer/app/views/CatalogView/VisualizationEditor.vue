@@ -348,13 +348,22 @@ const { computation: computeOnWorker, lastError: computeError } = useGraphicWalk
   "ad-hoc",
 );
 
+// The builder is a large file of its own: until it is there, a Save finds no chart to read.
+const builderState = computed(() => gwRef.value?.state ?? "loading");
+
 const canSave = computed(
   () =>
-    !nameError.value && !loadingSample.value && !saveTargets.value.blocked && !needsTarget.value,
+    !nameError.value &&
+    !loadingSample.value &&
+    builderState.value === "ready" &&
+    !saveTargets.value.blocked &&
+    !needsTarget.value,
 );
 
 const disabledReason = computed(() => {
   if (loadingSample.value) return "Loading data sample...";
+  if (loadError.value || builderState.value === "failed") return "The chart builder did not load";
+  if (builderState.value === "loading") return "Loading chart builder...";
   if (saveTargets.value.blocked) return saveTargets.value.blocked;
   return needsTarget.value ? "Pick a schema to save in" : null;
 });
@@ -400,9 +409,19 @@ function isExistingViz(v: any): v is CatalogVisualization {
 }
 
 const save = async () => {
-  if (!gwRef.value) return;
+  if (saving.value || !gwRef.value) return;
   if (nameError.value) return;
-  const charts = await gwRef.value.exportCode();
+  // Set before the picture is taken, which can take seconds: a second click would save a second chart.
+  saving.value = true;
+  try {
+    await saveChart(gwRef.value);
+  } finally {
+    saving.value = false;
+  }
+};
+
+const saveChart = async (builder: InstanceType<typeof VueGraphicWalker>) => {
+  const charts = await builder.exportCode();
   if (!charts || !charts.length) {
     ElMessage.error("No chart to save — build one in the editor first.");
     return;
@@ -410,7 +429,6 @@ const save = async () => {
   // Save the full IChart[] so multi-tab specs round-trip.
   const spec = charts as Record<string, any>[];
   const thumbnail_data_url = await captureThumbnail(gwRef, computeOnWorker);
-  saving.value = true;
   try {
     let saved: CatalogVisualization;
     if (isExistingViz(props.viz)) {
@@ -453,8 +471,6 @@ const save = async () => {
     } else {
       ElMessage.error(catalogSaveErrorMessage(err, "Failed to save visualization"));
     }
-  } finally {
-    saving.value = false;
   }
 };
 

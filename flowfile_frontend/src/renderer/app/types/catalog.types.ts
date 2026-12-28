@@ -784,6 +784,8 @@ export interface SchedulerStatus {
   // Whose scheduler, once a remote catalog's is listed beside this install's.
   place?: string | null;
   active: boolean;
+  // Where schedules made here run while this one does not, in the words of the server's extension.
+  note?: string | null;
   holder_id?: string;
   started_at?: string;
   heartbeat_at?: string;

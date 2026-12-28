@@ -15,8 +15,9 @@
    the role key, which may point at another table and repeat by design, counts only when nearly all values differ.
 4. One model call (:func:`model.call`) words a short summary and three questions. With the data switch off it gets
    names, types and the flags without their numbers; with it on, also the counts, ranges and commonest values,
-   masked. A column ``read_withheld`` names is shown to the person and never put in the prompt; with no column left
-   no call is made. A summary that states a number the message did not hold is dropped.
+   masked. A column ``read_withheld`` names is shown to the person and never put in the prompt (a remote catalog's
+   table is read as the person, so only their own sign-in tells what is kept); with no column left no call is made.
+   A summary that states a number the message did not hold is dropped.
 
 :func:`run_task` runs it under the assistant's wall clock (:func:`model.wall_seconds`) and keeps it on the task: the
 line code wrote as the sentence, the summary and the questions as the model's words, the profile's values in the
@@ -39,6 +40,7 @@ from flowfile_core.ai.data_rule import may_send_values
 from flowfile_core.ai.json_payload import parse_json_payload
 from flowfile_core.ai.providers.base import Message
 from flowfile_core.assistant import ask, model, sandbox, tasks
+from shared.dtype_utils import dtype_text
 
 logger = logging.getLogger(__name__)
 
@@ -164,7 +166,7 @@ async def answer(provider: Any, request: ProfileRequest, *, user: Any, profiled:
         unread = ask._unread_reason(result)
         return p.abstain("timeout" if result.stopped else unread, result.refusal or result.error)
     row = result.rows.row(0, named=True)
-    withheld = await asyncio.to_thread(ask.withheld_columns, [t.id for t in tables])
+    withheld = await asyncio.to_thread(ask.withheld_columns, [t.id for t in tables], user.id)
     kept = set(withheld.names(request.table.id, planned.schema.names())) if request.table is not None else set()
     keys = await asyncio.to_thread(declared_keys, user, request.table)
     p.rows = int(row["__rows"])
@@ -261,7 +263,7 @@ def _value(value: Any) -> Any:
 def _columns(schema: pl.Schema, row: dict[str, Any], kept: set[str]) -> list[dict[str, Any]]:
     out = []
     for i, (name, dtype) in enumerate(schema.items()):
-        column: dict[str, Any] = {"name": name, "type": str(dtype), "kept_back": name in kept}
+        column: dict[str, Any] = {"name": name, "type": dtype_text(dtype), "kept_back": name in kept}
         column["profiled"] = i < MAX_COLUMNS
         if i < MAX_COLUMNS:
             top = [t for t in row.get(f"c{i}_top") or [] if t["count"] > 1]
@@ -293,16 +295,15 @@ def _key_name(name: str) -> bool:
 def declared_keys(user: Any, table: ask.TableSource | None) -> dict[str, bool]:
     """The columns the table's accepted semantic model names as its key, each with whether it alone is the primary
     key: its primary key, else the columns whose role is ``key``; none for a file, a table its model says nothing of,
-    or a model that cannot be read."""
+    or a model that cannot be read. A remote catalog's schema is read from its facts (``remote.service_for``)."""
     if table is None or table.namespace_id is None:
         return {}
-    from flowfile_core.catalog.access import AccessResolver
-    from flowfile_core.catalog.semantic.service import SemanticModelService
+    from flowfile_core.catalog.semantic import remote
     from flowfile_core.database.connection import get_db_context
 
     with get_db_context() as db:
         try:
-            service = SemanticModelService(db, user, AccessResolver(db, user))
+            service = remote.service_for(db, user, table.namespace_id)
             snap, _scope = service.snapshot(table.namespace_id, accepted_only=True)
         except Exception:  # noqa: BLE001
             logger.warning("assistant profile: the semantic model of namespace %s was not read", table.namespace_id,

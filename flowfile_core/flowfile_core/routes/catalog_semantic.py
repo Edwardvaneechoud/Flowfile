@@ -7,28 +7,80 @@ axios interceptor reads as an expired session.
 
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import JSONResponse, PlainTextResponse
 from sqlalchemy.orm import Session
 
 from flowfile_core.auth.jwt import get_current_active_user
-from flowfile_core.catalog.access import AccessResolver
-from flowfile_core.catalog.semantic import activity
+from flowfile_core.catalog.semantic import activity, data_rules, remote
+from flowfile_core.catalog.semantic.remote import NOT_FOR_A_REMOTE_SCHEMA  # noqa: F401  (the routes' sentence)
 from flowfile_core.catalog.semantic.service import SemanticModelService
 from flowfile_core.database.connection import get_db
-from flowfile_core.routes.catalog import handle_catalog_exceptions
+from flowfile_core.routes.catalog import _RemoteAnswer, _RemoteRoute, handle_catalog_exceptions, relay_remote
 from flowfile_core.schemas import semantic_schema as s
 
-router = APIRouter(prefix="/catalog", tags=["catalog"], dependencies=[Depends(get_current_active_user)])
+_COMPUTED_HERE = ("/query", "/query/save-as-flow", "/joins/check", "/suggest", "/data-rules/run", "/activity")
+"""The routes that compute or read this process's own state: never sent to a remote catalog, which computes nothing."""
+_NOT_YET = ("/query/save-as-flow",)
+"""Of those, the ones not done here for a remote schema yet: they answer ``NOT_FOR_A_REMOTE_SCHEMA``."""
+RESULTS_OF_A_RUN_HERE = "Results of data rules on a remote catalog's schema come from running the rules here."
+
+
+async def _proposes_rules(request: Request) -> bool:
+    """Whether the request proposes a data rule, which is checked by planning it: here, before it is sent on."""
+    if not request.url.path.endswith("/proposals"):
+        return False
+    try:
+        body = await request.json()
+    except ValueError:
+        return False
+    proposals = body.get("proposals") if isinstance(body, dict) else None
+    return isinstance(proposals, list) and any(
+        isinstance(p, dict) and p.get("attribute") == data_rules.ATTRIBUTE and p.get("value") for p in proposals
+    )
+
+
+async def _remote_model(request: Request, current_user=Depends(get_current_active_user)) -> None:
+    """A model of a remote catalog's schema (a negative namespace id) is that catalog's, on its same route
+    (``relay_remote``); what computes stays here (``remote.RemoteModelService``), a data rule's check before it is sent
+    on too, and what is not done here yet is refused. So are results of data rules that a caller sends: the remote takes
+    this server's word for what its own run counted (``RemoteModelService._keep_results``), not a person's. A change
+    sent on ends the ledger this process keeps in memory for the person, before it is sent and again once it is
+    answered, so a read in between keeps no facts from before it."""
+    if not remote.is_remote_schema(request.path_params.get("namespace_id", "")):
+        return
+    if request.url.path.endswith(_NOT_YET):
+        raise _RemoteAnswer(JSONResponse(status_code=422, content={"detail": NOT_FOR_A_REMOTE_SCHEMA}))
+    if request.url.path.endswith(_COMPUTED_HERE) or await _proposes_rules(request):
+        return
+    if request.method == "GET":
+        await relay_remote(request, current_user.id, "/catalog")
+        return
+    if request.url.path.endswith("/data-rules/results"):
+        raise _RemoteAnswer(JSONResponse(status_code=422, content={"detail": RESULTS_OF_A_RUN_HERE}))
+    remote.forget(current_user.id)
+    try:
+        await relay_remote(request, current_user.id, "/catalog")
+    finally:
+        remote.forget(current_user.id)
+
+
+router = APIRouter(
+    prefix="/catalog",
+    tags=["catalog"],
+    dependencies=[Depends(get_current_active_user), Depends(_remote_model)],
+    route_class=_RemoteRoute,
+)
 
 _BASE = "/namespaces/{namespace_id}/semantic-model"
 
 
 def get_semantic_service(
-    db: Session = Depends(get_db), current_user=Depends(get_current_active_user)
+    request: Request, db: Session = Depends(get_db), current_user=Depends(get_current_active_user)
 ) -> SemanticModelService:
-    """The service for the signed-in user, with the same ``AccessResolver`` the catalog router uses."""
-    return SemanticModelService(db, current_user, AccessResolver(db, current_user))
+    """The service for the signed-in user, with the same ``AccessResolver`` the catalog router uses; for a remote
+    catalog's schema the one that computes its model here (``remote.RemoteModelService``)."""
+    return remote.service_for(db, current_user, request.path_params.get("namespace_id", ""))
 
 
 Service = Annotated[SemanticModelService, Depends(get_semantic_service)]
@@ -46,6 +98,13 @@ def get_semantic_model(namespace_id: int, service: Service):
     return service.get_model(namespace_id)
 
 
+@router.get(f"{_BASE}/facts", response_model=s.SemanticFactsOut)
+@handle_catalog_exceptions()
+def get_semantic_facts(namespace_id: int, service: Service):
+    """The namespace's live facts as the ledger holds them for the caller: what a ledger in memory is loaded from."""
+    return service.facts(namespace_id)
+
+
 @router.put(_BASE, response_model=s.SemanticModelOut)
 @handle_catalog_exceptions()
 def update_semantic_model(namespace_id: int, body: s.SemanticModelUpdate, service: Service):
@@ -56,8 +115,9 @@ def update_semantic_model(namespace_id: int, body: s.SemanticModelUpdate, servic
 @router.post(f"{_BASE}/proposals", response_model=list[s.FactOut])
 @handle_catalog_exceptions()
 def propose_semantic_facts(namespace_id: int, body: s.ProposalsIn, service: Service):
-    """Store proposals after checking them against the catalog; answers the stored facts with their status."""
-    return service.propose(namespace_id, body.proposals)
+    """Store proposals after checking them against the catalog; answers the stored facts with their status. Those
+    ``stated_by`` rules or an AI wait for review whoever sends them."""
+    return service.propose(namespace_id, body.proposals, stated_by=body.stated_by, comment=body.comment)
 
 
 @router.post(f"{_BASE}/joins/check", response_model=list[s.JoinCheckOut])
@@ -80,6 +140,14 @@ def run_semantic_data_rules(namespace_id: int, service: Service, body: s.DataRul
 def get_semantic_data_rule_results(namespace_id: int, service: Service):
     """Each table's newest run of its data rules, for the rules accepted now."""
     return service.data_rule_results(namespace_id)
+
+
+@router.post(f"{_BASE}/data-rules/results", response_model=s.DataRulesRunOut)
+@handle_catalog_exceptions()
+def keep_semantic_data_rule_results(namespace_id: int, body: s.DataRuleResultsIn, service: Service):
+    """Keep the results of a run made on another install, for the rules accepted now; nothing runs here. The
+    results are the caller's word, so it takes who may write the schema."""
+    return service.keep_data_rule_results(namespace_id, body.tables)
 
 
 @router.get(f"{_BASE}/joins/dependents", response_model=list[s.JoinDependentOut])

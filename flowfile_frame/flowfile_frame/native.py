@@ -628,6 +628,8 @@ def _canvas_probe(node: FlowNode) -> list[FlowfileColumn] | None:
     if isinstance(settings, input_schema.NodeCatalogReader):
         if settings.sql_query:
             return None
+        if settings.source != "local":
+            return _remote_table_columns(settings)
         from flowfile_core.flowfile.flow_graph import _CDF_COLUMN_DTYPES, _resolve_catalog_table_info
 
         info = _resolve_catalog_table_info(settings)
@@ -638,6 +640,20 @@ def _canvas_probe(node: FlowNode) -> list[FlowfileColumn] | None:
             columns.extend(FlowfileColumn.from_input(name, dtype) for name, dtype in _CDF_COLUMN_DTYPES)
         return columns
     return None
+
+
+def _remote_table_columns(settings: input_schema.NodeCatalogReader) -> list[FlowfileColumn] | None:
+    """The columns of a table a remote catalog keeps, as that catalog lists them for the person, ``None`` when it
+    does not answer. Never this catalog's table of the same name: that is another table."""
+    from flowfile_core.catalog import table_sources
+
+    if settings.cdc_mode != "off" or not settings.catalog_full_table_name:
+        return None
+    try:
+        row = table_sources.remote(settings.source).table_named(current_user_id(), settings.catalog_full_table_name)
+    except (LookupError, ValueError):
+        return None
+    return [FlowfileColumn.from_input(c["name"], c["dtype"]) for c in row.get("schema_columns") or ()] or None
 
 
 def _reseed_lost_placeholders(nodes: Sequence[FlowNode]) -> None:

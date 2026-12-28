@@ -10,6 +10,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from shared.dtype_utils import dtype_text
+
 
 def _normalize_manual_input_columns(columns: Any) -> Any:
     """Coerce LLM-natural ``columns`` shapes into the canonical
@@ -31,7 +33,7 @@ def _normalize_manual_input_columns(columns: Any) -> Any:
         return [
             {
                 "name": str(name),
-                "data_type": str(dtype) if dtype is not None else "String",
+                "data_type": dtype_text(dtype) if dtype is not None else "String",
             }
             for name, dtype in columns.items()
         ]

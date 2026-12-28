@@ -42,12 +42,12 @@ def _by_rule(tables: list[dict], table_id: int) -> dict[tuple[str, str], dict]:
     [
         ("amount", {"check": "nope"}, "is not a data rule"),
         ("amount", {"check": "sql", "expression": "{column} >= 0"}, "is not a data rule"),
-        ("region", {"check": "matches", "pattern": "("}, "matches"),
+        ("region", {"check": "matches", "pattern": "["}, "is not a regular expression that can be read: unterminated"),
         ("amount", {"check": "between"}, "between needs a min or a max"),
         ("amount", {"check": "between", "min": "a"}, "cannot run on column 'amount'"),
         ("region", {"check": "length", "max": -1}, "length bounds"),
         ("region", {"check": "one_of", "values": []}, "one_of needs at least one value"),
-        ("amount", {"check": "formula", "expression": "[nope] > 1"}, "cannot run on column 'amount'"),
+        ("amount", {"check": "formula", "expression": "[nope] > 1"}, "'amount': the table has no column 'nope'."),
         ("amount", {"check": "formula", "expression": "[amount] + 1"}, "must answer true or false"),
         ("amount", {"check": "formula", "expression": " "}, "formula needs an expression"),
         ("amount", {"check": "between", "min": 9, "max": 1}, "min to be at most max"),
@@ -60,6 +60,7 @@ def test_a_rule_that_cannot_work_is_refused_and_nothing_is_stored(world: World, 
     answer = _propose(client, world.sales_id, _rules(world, column, rule))
     assert answer.status_code == 422, answer.text
     assert says in answer.json()["detail"]
+    assert "valid columns" not in answer.json()["detail"] and "at position" not in answer.json()["detail"]
     model = client.get(_base(world.sales_id)).json()
     [orders] = [t for t in model["tables"] if t["table_id"] == world.orders_id]
     assert all("checks" not in f["facts"] for f in orders["fields"])

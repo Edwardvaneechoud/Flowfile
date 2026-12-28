@@ -1353,6 +1353,41 @@ describe("useAiStore - a data question asks the data", () => {
     });
   });
 
+  it("asks from a remote catalog's page as from its own: the table by its id, the schema to look near", async () => {
+    mockSymbols.desktop.on = true;
+    mockSymbols.streamChat.mockImplementation(async (_body, handlers) => {
+      handlers.onDone?.("stop");
+    });
+    mockSymbols.assistantAsk.mockResolvedValue({ id: "t1", status: "queued" });
+    mockSymbols.assistantTask.mockImplementation(async (id: string) => answered(id));
+    const chip = (refKind: "namespace" | "flow" | "table", id: string) => ({
+      kind: "ref" as const,
+      key: `ref:${refKind}:${id}`,
+      label: `This ${refKind}`,
+      refKind,
+      id,
+    });
+    const store = _withProvider();
+    store.setPageContext([chip("namespace", "-9"), chip("flow", "-3")]);
+    expect(store.findsTables).toBe(true);
+    mockSymbols.routeMessage.mockResolvedValueOnce(route("ask"));
+    await store.sendMessage("What was total revenue last month?");
+    expect(mockSymbols.routeMessage.mock.calls[0][0].page.refs).toEqual([
+      { kind: "namespace", id: -9 },
+    ]);
+    expect(mockSymbols.assistantAsk.mock.calls[0][0]).toMatchObject({
+      table_ids: [],
+      find_tables: true,
+      near: { namespace_id: -9, dashboard_id: null },
+    });
+
+    store.setPageContext([chip("table", "-12")]);
+    expect(store.contextTables).toEqual([{ key: "ref:table:-12", id: -12, label: "This table" }]);
+    mockSymbols.routeMessage.mockResolvedValueOnce(route("chat"));
+    await store.sendMessage("what is this?");
+    expect(mockSymbols.streamChat.mock.calls[0][0].page.refs).toEqual([{ kind: "table", id: -12 }]);
+  });
+
   it("names the tables added by hand to a written reply, after the page's own and within eight, and not to the router", async () => {
     mockSymbols.desktop.on = true;
     mockSymbols.streamChat.mockImplementation(async (_body, handlers) => {
@@ -1378,7 +1413,8 @@ describe("useAiStore - a data question asks the data", () => {
     expect(mockSymbols.routeMessage.mock.calls[0][0].page).toEqual({ name: null, refs: own });
     expect(mockSymbols.streamChat.mock.calls[0][0].page).toEqual({
       name: null,
-      refs: [...own, ...[9, 11, 12, 13, 14, 15].map((id) => ({ kind: "table", id }))],
+      // a remote catalog's table (a negative id) is read as this install's own is
+      refs: [...own, ...[-5, 9, 11, 12, 13, 14].map((id) => ({ kind: "table", id }))],
     });
     expect(JSON.stringify(mockSymbols.streamChat.mock.calls[0][0].page)).not.toMatch(/CANARY/);
   });

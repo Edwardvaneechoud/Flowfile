@@ -1132,7 +1132,7 @@ def test_a_column_kept_back_mid_session_starts_the_session_over(monkeypatch: pyt
         Message(role="assistant", content=None, tool_calls=[call]),
         Message(role="tool", tool_call_id="t1", name=call.name, content="rows: region=EU-CANARY-7"),
     ]
-    monkeypatch.setattr(agent_routes_module, "kept_columns", lambda _db, _flow: {"region"})
+    monkeypatch.setattr(agent_routes_module, "kept_columns", lambda _db, _flow, _user_id: {"region"})
     added = inject_followup_message(sess, action="user_message", message="now filter it")
     model = ScriptedProvider()
     model.name = "openai"

@@ -90,6 +90,17 @@ describe("NamespaceDetailPanel", () => {
     expect(section()).toBeNull();
   });
 
+  it("shows a hub catalog's semantic models when the hub sends them, and not otherwise", async () => {
+    const section = () => host.querySelector('[data-testid="catalog-semantic-section"]');
+    const model = { accepted: 2, pending: 0, stale: 0 };
+
+    await mount({ ...hubCatalog, semantic_model: model });
+    expect(section()).not.toBeNull();
+
+    await mount(hubCatalog);
+    expect(section()).toBeNull();
+  });
+
   it("offers Delete and Edit storage only where the person manages the catalog", async () => {
     sharing.owned = true;
     const actions = () =>

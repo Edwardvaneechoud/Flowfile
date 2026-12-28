@@ -5,6 +5,7 @@ import { computed, ref } from "vue";
 import type { StagedSchemaColumn } from "./aiDiffTypes";
 import { columnChange, hasChange, namesPreview, typeSummary } from "./diffSteps";
 import { plural } from "../../utils/text";
+import { describeDataType } from "../../utils/geometry";
 
 const props = defineProps<{
   /** The columns the step reads; null when the change does not say. */
@@ -24,7 +25,7 @@ const changed = computed<boolean>(() => change.value !== null && hasChange(chang
 
 const more = (count: number): string | null => (count > SHOWN ? `and ${count - SHOWN} more` : null);
 
-const typeOf = (dataType: string | null): string => dataType ?? "?";
+const typeOf = (dataType: string | null): string => describeDataType(dataType) || "?";
 </script>
 
 <template>

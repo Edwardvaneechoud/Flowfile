@@ -285,7 +285,7 @@ Ciphertext format and HKDF derivation are owned by `flowfile-architecture-contra
 
 | log | location | writer |
 |---|---|---|
-| per-flow execution log | `<base>/logs/flow_<flow_id>.log` | `FlowLogger`, `FileHandler`, format `%(asctime)s - %(levelname)s - %(message)s`; node lines prefixed `Node ID: <n> - ` |
+| per-flow execution log | `<base>/logs/flow_<flow_id>.log` | `FlowLogger`, written and read back by `configs/flow_log_format.py`: `<time> - <level> - [Node ID: <n> - ]<message>`, UTF-8, further lines of a record indented by four spaces |
 | scheduled/manual/on-demand run subprocess output | `<base>/logs/scheduled_run_<run_id>.log` (via `shared.run_logs.run_log_path`; honors `FLOWFILE_STORAGE_DIR`) | `shared/subprocess_utils.py` |
 | core service log | stdout only, `%(asctime)s [%(levelname)s] %(name)s: %(message)s` | no file handler — Electron/Tauri captures stdout |
 | worker service log | stdout only, `%(asctime)s: %(message)s`; worker subprocesses ship flow-scoped lines back to core via `POST /raw_logs` so they land in the same `flow_<id>.log`; a headless run or Flowfile in Python posts none, so node lines go to stderr (a scheduled run's run log) | no file |

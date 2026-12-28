@@ -7,6 +7,7 @@ import decimal
 import json
 import os
 import re
+import symtable
 import textwrap
 import time
 import types
@@ -17,6 +18,40 @@ from io import BytesIO
 from typing import Any
 
 import polars as pl
+
+
+def _load_geopolars() -> types.ModuleType | None:
+    """GeoPolars with its dtypes registered, or ``None`` where it is not installed or does not load.
+
+    GeoPolars 0.1 raises for a geometry stored in a layout it does not compute on, such as the interleaved points
+    GeoPandas writes, or with metadata it cannot read, and Polars turns that into a panic, so the file could no longer
+    be read at all in a process that imported it. Such a column keeps the plain ``pl.Extension``.
+    """
+    try:
+        import geopolars
+        from geopolars.datatypes import registry
+
+        kinds = (*registry.GEOMETRY_DTYPES, registry.BoxType, *registry.ENCODINGS)
+    except Exception:
+        return None
+
+    def plain_when_unsupported(from_params: Callable) -> classmethod:
+        def ext_from_params(cls, name, storage, metadata):
+            try:
+                dtype = from_params(name, storage, metadata)
+                dtype._string_repr()  # Polars calls this next, and it raises for metadata that is no JSON object
+                return dtype
+            except ValueError:
+                return pl.Extension(name, storage, metadata)
+
+        return classmethod(ext_from_params)
+
+    for kind in kinds:
+        kind.ext_from_params = plain_when_unsupported(kind.ext_from_params)
+    return geopolars
+
+
+geopolars = _load_geopolars()
 
 
 def _namespace(**members: Any) -> types.SimpleNamespace:
@@ -53,6 +88,7 @@ _PL_EXPR = _module_namespace(pl.expr)
 _PL = _module_namespace(pl)
 _PL.selectors = _PL_SELECTORS
 _PL.expr = _PL_EXPR
+_GEO = _module_namespace(geopolars) if geopolars is not None else _namespace()
 
 _DATETIME = _namespace(
     datetime=_datetime.datetime,
@@ -518,6 +554,33 @@ def _bound_names(tree: ast.AST) -> set[str]:
     return names
 
 
+def uses_geopolars(code: str) -> bool:
+    """Whether *code* reads the sandbox's ``geo`` or the ``.geo`` namespace of an expression.
+
+    A column named ``geo`` (``pl.col.geo``) does not count, nor does a ``geo`` the code binds itself where it reads it.
+    """
+    code = textwrap.dedent(code).strip()
+    try:
+        tree = ast.parse(code)
+        module = symtable.symtable(code, "<polars_code>", "exec")
+    except SyntaxError:
+        return False
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Attribute) and node.attr == "geo" and ast.unparse(node.value) not in ("pl.col", "col"):
+            return True
+    if "geo" in module.get_identifiers() and module.lookup("geo").is_assigned():
+        return False
+    scopes = [module]
+    while scopes:
+        scope = scopes.pop()
+        scopes.extend(scope.get_children())
+        if "geo" in scope.get_identifiers():
+            name = scope.lookup("geo")
+            if name.is_referenced() and (scope is module or name.is_global()):
+                return True
+    return False
+
+
 def _is_inert_expression_load(call: ast.Call) -> bool:
     """Whether ``call`` is ``pl.Expr.deserialize(BytesIO(<bytes literal>), format='json')`` over an inert plan.
 
@@ -723,6 +786,7 @@ class PolarsCodeParser:
             "col": pl.col,
             "lit": pl.lit,
             "expr": _PL_EXPR,
+            "geo": _GEO,
             # Polars datatypes - added directly
             "Int8": pl.Int8,
             "Int16": pl.Int16,
@@ -887,6 +951,8 @@ class PolarsCodeParser:
         code = remove_comments_and_docstrings(code)
         code = textwrap.dedent(code).strip()
         self._validate_code(code)
+        if geopolars is None and uses_geopolars(code):
+            raise ValueError('`geo` needs GeoPolars, which is not installed here: pip install "flowfile[geo]"')
 
         entry = function_form(code)
         if entry is not None:

@@ -96,6 +96,18 @@ describe("ScheduleOverviewPanel", () => {
     expect(host.querySelector(".scheduler-warning")).not.toBeNull();
   });
 
+  it("says where schedules run in the server's words, with no Start that would not run them", async () => {
+    await mount({
+      schedules: [schedule(3, "local")],
+      schedulers: [{ active: false, note: "Schedules made here run on team-1 after a publish." }],
+      ownOffered: true,
+    });
+    expect(bars().map(text)).toEqual(["Schedules made here run on team-1 after a publish."]);
+    expect(bars()[0].querySelector("button")).toBeNull();
+    expect(bars()[0].classList).not.toContain("scheduler-inactive");
+    expect(host.querySelector(".scheduler-warning")).toBeNull();
+  });
+
   const pending = () => host.querySelector('[data-testid="schedules-pending"]');
 
   it("holds the list's place instead of the empty state until the overview lands", async () => {

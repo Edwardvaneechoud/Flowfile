@@ -237,7 +237,7 @@ async def explain_run_failure(
 
     provider = resolve(db, current_user.id, provider=body.provider, model=body.model, surface=SURFACE)
     values = may_send_values(body.send_values, provider)
-    kept = await asyncio.to_thread(kept_columns, db, flow)
+    kept = await asyncio.to_thread(kept_columns, db, flow, current_user.id)
     samples_mode = "regex" if values and provider.name != LOCAL_PROVIDER_ID else body.samples_mode
     _label, messages, ctx = await asyncio.to_thread(
         _failure_context,

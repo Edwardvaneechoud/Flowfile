@@ -7,6 +7,9 @@ waiting for review). A table above it keeps all of its columns.
 The ledger is read without the caller's scope (the question is what must not leave), on core's engine and without the
 Flowfile plugin, and nothing is cached. A ledger that cannot be read, or a missing ``glosslayer``, keeps every
 table asked about (fail closed). Every ``glosslayer`` import is function-local.
+
+A remote catalog's table (a negative id) is read from the person's ledger in memory of its schema
+(``remote.withheld``), so it needs ``user_id``; without one, or when its facts cannot be read, it is kept whole.
 """
 
 from __future__ import annotations
@@ -41,10 +44,30 @@ class Withheld:
     def __bool__(self) -> bool:
         return bool(self.tables or self.unreadable or any(self.columns.values()))
 
+    def __or__(self, other: Withheld) -> Withheld:
+        return Withheld(
+            {**self.columns, **other.columns}, self.tables | other.tables, self.unreadable | other.unreadable
+        )
 
-def read_withheld(db: Any, table_ids: Iterable[int]) -> Withheld:
-    """What is kept from AI among ``table_ids`` (catalog table ids), read on the caller's ``db`` session."""
+
+def read_withheld(db: Any, table_ids: Iterable[int], user_id: int | None = None) -> Withheld:
+    """What is kept from AI among ``table_ids`` (catalog table ids), read on the caller's ``db`` session; a remote
+    catalog's tables as ``user_id`` reads them."""
     ids = sorted({int(t) for t in table_ids})
+    theirs = [i for i in ids if i < 0]
+    if theirs:
+        try:
+            from flowfile_core.catalog.semantic import remote
+
+            kept = remote.withheld(user_id, theirs)
+        except Exception:  # noqa: BLE001
+            logger.warning("confidentiality could not be read; keeping tables %s from AI", theirs, exc_info=True)
+            kept = Withheld(unreadable=frozenset(theirs))
+        return _read_own(db, [i for i in ids if i >= 0]) | kept
+    return _read_own(db, ids)
+
+
+def _read_own(db: Any, ids: list[int]) -> Withheld:
     if not ids:
         return Withheld()
     try:

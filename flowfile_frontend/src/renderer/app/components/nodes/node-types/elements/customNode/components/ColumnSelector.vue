@@ -22,7 +22,7 @@
         :value="column.name"
       >
         <span>{{ column.name }}</span>
-        <span class="column-type">{{ column.data_type }}</span>
+        <span class="column-type">{{ describeDataType(column.data_type) }}</span>
       </el-option>
     </el-select>
   </div>
@@ -32,6 +32,7 @@
 import { computed, PropType } from "vue";
 import type { ColumnSelectorComponent } from "../interface";
 import type { FileColumn } from "../../../../baseNode/nodeInterfaces";
+import { describeDataType } from "../../../../../../utils/geometry";
 
 const props = defineProps({
   schema: {

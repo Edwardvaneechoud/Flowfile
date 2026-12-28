@@ -92,7 +92,7 @@ export function useAssistantChips(open: () => boolean) {
         item.kind === "ref" &&
         item.refKind === "table" &&
         removed.value.has(item.key) &&
-        /^\d+$/.test(item.id)
+        /^-?\d+$/.test(item.id)
           ? [Number(item.id)]
           : [],
       ),

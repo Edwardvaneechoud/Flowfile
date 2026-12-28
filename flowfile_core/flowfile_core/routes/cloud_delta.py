@@ -31,6 +31,7 @@ from shared.cloud_storage.uri import storage_type_for_uri
 from shared.cloud_storage.utils import normalize_delta_path
 from shared.delta_models import DeltaVersionCommit
 from shared.delta_utils import enable_change_data_feed, format_delta_timestamp, get_change_data_feed_floor
+from shared.dtype_utils import dtype_text
 
 router = APIRouter()
 
@@ -121,7 +122,7 @@ def _read_info(path: str, storage_options: dict[str, Any]) -> CloudDeltaInfoOut:
         exists=True,
         current_version=table.version(),
         partition_columns=list(table.metadata().partition_columns),
-        columns=[ColumnSchema(name=name, dtype=str(dtype)) for name, dtype in schema.items()],
+        columns=[ColumnSchema(name=name, dtype=dtype_text(dtype)) for name, dtype in schema.items()],
         cdc_enabled=floor is not None,
         cdc_enabled_version=floor,
     )

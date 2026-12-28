@@ -7,7 +7,7 @@ vi.mock("../../api/catalog.api", () => ({
 }));
 
 import { applyChecks, checkReference, type ReferenceCheck } from "./contextCheck";
-import { chipKind, pageContext, type PageState } from "./pageContext";
+import { chipKind, pageContext, refId, type PageState } from "./pageContext";
 
 const page = (state: Partial<PageState>): PageState => ({
   routeName: null,
@@ -38,6 +38,28 @@ describe("the assistant dock's page context", () => {
       { kind: "ref", key: DASHBOARD, label: "This dashboard", refKind: "dashboard", id: "7" },
     ]);
     expect(pageContext(page({ routeName: "home", flowId: 4 }))).toEqual([]);
+  });
+
+  it("takes a remote catalog's table and schema by their negative ids, and no other kind", () => {
+    const catalog = (query: Record<string, string>) =>
+      pageContext(page({ routeName: "catalog", query: { tab: "catalog", ...query } }));
+    expect(catalog({ tableId: "-12" })).toEqual([
+      { kind: "ref", key: "ref:table:-12", label: "This table", refKind: "table", id: "-12" },
+    ]);
+    expect(catalog({ semanticNamespaceId: "-9" }).map((c) => c.key)).toEqual(["ref:namespace:-9"]);
+    expect(catalog({ namespaceId: "-9" }).map((c) => c.key)).toEqual(["ref:namespace:-9"]);
+    expect(catalog({ flowId: "-3", scheduleId: "-4", artifactId: "-5", tableId: "-0" })).toEqual(
+      [],
+    );
+    expect(pageContext(page({ routeName: "dashboard-view", params: { id: "-7" } }))).toEqual([]);
+    expect([refId("table", "-12"), refId("namespace", "-9"), refId("table", "12")]).toEqual([
+      -12, -9, 12,
+    ]);
+    expect([refId("flow", "-3"), refId("dashboard", "-7"), refId("table", "0")]).toEqual([
+      null,
+      null,
+      null,
+    ]);
   });
 
   it("drops and names a chip its page's route refuses, and names the ones it answers", async () => {

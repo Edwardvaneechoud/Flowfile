@@ -25,6 +25,7 @@ TOY = "shared.tests.toy_server_extension"
 RELIED_ON = {
     "flowfile.web": ("extend_app", "include_worker_routes"),
     "flowfile_core": ("flow_file_handler",),
+    "flowfile_core.ai.record": ("activity_line",),
     "flowfile_core.auth.jwt": (
         "create_access_token",
         "create_refresh_token",
@@ -52,6 +53,7 @@ RELIED_ON = {
     "flowfile_core.configs.settings": ("SERVER_HOST", "SERVER_PORT", "SINGLE_FILE_MODE", "WORKER_PORT"),
     "flowfile_core.database.connection": ("engine", "get_db", "get_db_context"),
     "flowfile_core.database.models": (
+        "AssistantTask",
         "Base",
         "CatalogNamespace",
         "FlowRegistration",
@@ -125,11 +127,12 @@ RELIED_ON = {
     "flowfile_core.project.service": ("project_root_base", "project_sync"),
     "flowfile_core.routes.delta_sharing": ("sharing_error_response",),
     "flowfile_core.routes.project": ("require_projects_admin",),
-    "flowfile_core.schemas.catalog_schema": ("NamespaceTree",),
+    "flowfile_core.schemas.catalog_schema": ("NamespaceTree", "NotebookCellModel"),
     "flowfile_core.schemas.cloud_storage_schemas": ("FullCloudStorageConnectionWorkerInterface",),
     "flowfile_core.schemas.schemas": ("FlowfileData", "HubOrigin"),
     "flowfile_worker.configs": ("SERVICE_HOST", "SERVICE_PORT"),
     "shared._version": ("get_version",),
+    "shared.cloud_storage.storage_options": ("build_s3_client",),
     "shared.flow_merge.conflict": ("open_conflicts",),
     "shared.net": ("is_loopback_host",),
     "shared.run_logs": ("HUB_RUN_LOG_PREFIX", "run_log_path"),
@@ -142,7 +145,7 @@ RELIED_ON = {
         "Refused",
         "mark_storage_dir",
     ),
-    "shared.storage_config": ("storage",),
+    "shared.storage_config": ("is_server_mode", "storage"),
 }
 """The names a server's extension is known to use, by module. Renaming one stops that server, so it fails here first;
 an extension's own tests keep this list complete."""
@@ -162,6 +165,8 @@ RELIED_ON_MEMBERS = {
         "tree",
     ),
     "flowfile_core.catalog.table_sources.RunStart": ("exchange", "run_id", "tables", "user_id"),
+    "flowfile_core.database.models.AssistantTask": ("expires_at", "finished_at", "id", "owner_id"),
+    "flowfile_core.database.models.User": ("id", "username"),
     "flowfile_core.flow_file_handler": ("delete_flow", "flowfile_flows"),
     "flowfile_core.flowfile.execution.exchange.ExchangeStore": ("credential", "uri"),
     "flowfile_core.hub_client.catalog.HubNamespace": ("full_name",),
@@ -320,6 +325,70 @@ def test_the_extension_refuses_a_person_wherever_core_takes_their_token_and_is_n
     assert client.get("/catalog/namespaces", headers=internal).status_code == 200
     assert client.get("/auth/users/me").status_code == 401
     assert asked == [], "a caller that is no person, and a token core refuses itself, are not put to the extension"
+
+
+@pytest.fixture
+def catalog_client(monkeypatch):
+    """The catalog as the local user reads it, on a server whose own scheduler is not running."""
+    from fastapi.testclient import TestClient
+
+    from flowfile_core.auth.jwt import create_access_token
+    from flowfile_core.routes import catalog as catalog_routes
+    from flowfile_core.schemas.catalog_schema import SchedulerStatusOut
+
+    monkeypatch.setattr(toy, "calls", [])
+    monkeypatch.setattr(toy, "answers", {})
+    monkeypatch.setattr(catalog_routes, "_scheduler_status", lambda db: SchedulerStatusOut(active=False))
+    return TestClient(core_main.app, headers={"Authorization": f"Bearer {create_access_token({'sub': 'local_user'})}"})
+
+
+def _asked_for_a_note() -> set:
+    return {call for call in toy.calls if call[0] == "schedules_note"}
+
+
+def _schedules_notes(client) -> set:
+    """The note of this server's own scheduler on each route that tells its state: one when they agree."""
+    overview = client.get("/catalog/overview").json()
+    told = [client.get("/catalog/scheduler/status").json(), overview["scheduler"], overview["schedulers"][0]]
+    return {status["note"] for status in [*told, client.get("/catalog/schedulers").json()[0]]}
+
+
+def test_the_extension_says_where_schedules_run_wherever_the_scheduler_s_state_is_read(monkeypatch, catalog_client):
+    toy.use(monkeypatch, toy)
+    toy.answers["schedules_note"] = " Schedules made here run on team-1 after a publish. "
+
+    assert _schedules_notes(catalog_client) == {"Schedules made here run on team-1 after a publish."}
+    assert _asked_for_a_note() == {("schedules_note", 1)}, "it is asked with the reader's id"
+
+
+@pytest.mark.parametrize("answer", [None, "", "  ", 7, {"note": "x"}, RuntimeError("no answer"), HTTPException(503)])
+def test_an_extension_that_fails_or_says_no_sentence_leaves_the_scheduler_s_state_as_it_is(
+    monkeypatch, catalog_client, answer
+):
+    toy.use(monkeypatch, toy)
+    toy.answers["schedules_note"] = answer
+
+    assert _schedules_notes(catalog_client) == {None}
+    assert _asked_for_a_note() == {("schedules_note", 1)}
+
+
+@pytest.mark.parametrize("extension", [None, SimpleNamespace(identity=lambda: None)])
+def test_without_the_hook_nothing_is_said_about_where_schedules_run(monkeypatch, catalog_client, extension):
+    toy.use(monkeypatch, extension)
+
+    assert _schedules_notes(catalog_client) == {None}
+
+
+def test_a_running_scheduler_is_not_talked_over_by_the_extension(monkeypatch, catalog_client):
+    from flowfile_core.routes import catalog as catalog_routes
+    from flowfile_core.schemas.catalog_schema import SchedulerStatusOut
+
+    monkeypatch.setattr(catalog_routes, "_scheduler_status", lambda db: SchedulerStatusOut(active=True))
+    toy.use(monkeypatch, toy)
+    toy.answers["schedules_note"] = "Schedules made here run on team-1 after a publish."
+
+    assert _schedules_notes(catalog_client) == {None}
+    assert _asked_for_a_note() == set()
 
 
 @pytest.fixture

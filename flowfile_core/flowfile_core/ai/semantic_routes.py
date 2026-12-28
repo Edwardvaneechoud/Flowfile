@@ -43,11 +43,12 @@ def resolve_semantic_provider(db: Any, user_id: int, name: str | None, model: st
     return resolve(db, user_id, provider=name or LOCAL_PROVIDER_ID, model=model, surface="semantic")
 
 
-async def _with_service(user: Any, work: Callable[[Any], Any]) -> Any:
-    """``work(service)`` in a thread, on a session of its own; its errors answer as the semantic router's do."""
+async def _with_service(user: Any, work: Callable[[Any], Any], namespace_id: int) -> Any:
+    """``work(service)`` in a thread, on a session of its own, with the service the semantic router takes for
+    ``namespace_id``; its errors answer as the semantic router's do."""
     from flowfile_core.ai.semantic_ask_service import on_service
 
-    return await asyncio.to_thread(on_service, user, work)
+    return await asyncio.to_thread(on_service, user, work, namespace_id)
 
 
 async def _or_conflict(work: Coroutine[Any, Any, Any]) -> Any:
@@ -67,7 +68,15 @@ async def _or_conflict(work: Coroutine[Any, Any, Any]) -> Any:
         return suggest_running(exc)
 
 
+def _bare(provider: Any, model: str | None) -> str | None:
+    """``model`` without its provider's own name in front (``openai/gpt-x`` of ``openai`` is ``gpt-x``), so a source
+    and a label name the provider once."""
+    name = getattr(provider, "name", None)
+    return model.removeprefix(f"{name}/") if model and name else model
+
+
 def _source(provider: Any, model: str | None) -> str:
+    model = _bare(provider, model)
     return f"ai:{provider.name}/{model}" if model else f"ai:{provider.name}"
 
 
@@ -77,7 +86,7 @@ def _model_label(provider: Any) -> str | None:
 
     model = getattr(provider, "model", None)
     if getattr(provider, "name", None) != LOCAL_PROVIDER_ID:
-        return model
+        return _bare(provider, model)
     try:
         from flowfile_core.ai.local_model import manager
 
@@ -132,13 +141,13 @@ async def _draft(body: s.SemanticDraftIn, user: Any) -> s.SemanticDraftOut:
     def prepare(service: Any) -> Any:
         sugg, model_tables, problem = service.suggest_candidates(body.namespace_id, body.table_ids)
         table_ids = body.table_ids or sorted(model_tables)
-        return sugg, problem, table_ids, read_withheld(service.db, table_ids)
+        return sugg, problem, table_ids, read_withheld(service.db, table_ids, service.user_id)
 
-    provider = await _with_service(user, resolve)
-    model = getattr(provider, "model", None)
+    provider = await _with_service(user, resolve, body.namespace_id)
+    model = _bare(provider, getattr(provider, "model", None))
     with activity.tracking(body.namespace_id, "draft", "Suggesting a model…", user.id) as run:
         run.step = "Reading your tables"
-        sugg, problem, table_ids, withheld = await _with_service(user, prepare)
+        sugg, problem, table_ids, withheld = await _with_service(user, prepare, body.namespace_id)
         share_values = may_send_values(body.send_values, provider) and sugg.stats_available
         asked = {"namespace_id": body.namespace_id, "table_ids": body.table_ids}
         held = await asyncio.to_thread(begin_record, user.id, "semantic_draft", asked, provider, _model_label(provider))
@@ -161,7 +170,9 @@ async def _draft(body: s.SemanticDraftIn, user: Any) -> s.SemanticDraftOut:
             run.step = "Storing the proposals"
             words, source = words_for_store(outcomes), _source(provider, model)
             stored = await _with_service(
-                user, lambda service: service.store_suggestions(body.namespace_id, sugg, words=words, ai_source=source)
+                user,
+                lambda service: service.store_suggestions(body.namespace_id, sugg, words=words, ai_source=source),
+                body.namespace_id,
             )
         except Exception as exc:
             await asyncio.to_thread(fail_record, held, exc)
@@ -189,10 +200,10 @@ async def _draft(body: s.SemanticDraftIn, user: Any) -> s.SemanticDraftOut:
             },
             reason,
         )
-        columns = {ts.table.uid: len(ts.columns) for ts in sugg.stats.values()}
+        read = {ts.table.uid: (ts.table.key, len(ts.columns)) for ts in sugg.stats.values()}
         sent = Sent(
             level="values" if share_values else "structure",
-            sources=[table_source(o.table, columns.get(o.table_id, 0), len(o.withheld_columns)) for o in outcomes],
+            sources=[table_source(*read.get(o.table_id, (o.table, 0)), len(o.withheld_columns)) for o in outcomes],
             calls=["draft"] * usage["calls"],
         )
         record_id = await asyncio.to_thread(
@@ -236,7 +247,7 @@ async def _ask(body: s.SemanticAskIn, user: Any) -> s.SemanticAskOut:
         provider = resolve_semantic_provider(service.db, user.id, body.provider, body.model)
         return provider, Menu(service, body.namespace_id, body.question)
 
-    provider, menu = await _with_service(user, prepare)
+    provider, menu = await _with_service(user, prepare, body.namespace_id)
     out = s.SemanticAskOut(question=body.question, provider=provider.name, model=_model_label(provider))
     asked = {"namespace_id": body.namespace_id, "question": body.question}
     held = await asyncio.to_thread(begin_record, user.id, "semantic_ask", asked, provider, out.model)
@@ -261,6 +272,8 @@ async def _ask(body: s.SemanticAskIn, user: Any) -> s.SemanticAskOut:
     if answer.no_metric:
         out.no_metric_fits = True
         out.notes.append(answer.why)
+        if menu.kept:
+            out.notes.append(kept_note(menu.kept))
     elif result is None:
         out.degraded, out.reason = True, answer.reason or "invalid_query"
         out.notes += answer.problems
@@ -311,6 +324,13 @@ async def _ask(body: s.SemanticAskIn, user: Any) -> s.SemanticAskOut:
     return out
 
 
+def kept_note(kept: list[str]) -> str:
+    """Why a question may have found no metric: the columns kept from AI, by name and never a value. Its reader may
+    read the model, whose tables these are."""
+    more = f" and {len(kept) - 8} more" if len(kept) > 8 else ""
+    return f"Kept from AI, so no question about them is answered here: {', '.join(kept[:8])}{more}."
+
+
 def _answer_sentence(out: s.SemanticAskOut, answer: Any, menu: Any) -> None:
     """The answer in words, rendered in core from the result rows; a failure leaves the table to answer by itself."""
     from flowfile_core.ai.semantic_answer import render
@@ -348,7 +368,7 @@ async def _suggest(body: s.SemanticSuggestRequestIn, user: Any) -> s.SemanticSug
         service.namespace(body.namespace_id, writable=True)
         return provider, Context.read(service, body.namespace_id)
 
-    provider, ctx = await _with_service(user, prepare)
+    provider, ctx = await _with_service(user, prepare, body.namespace_id)
     label = _model_label(provider)
     out = s.SemanticSuggestRequestOut(
         request=body.request,
@@ -364,7 +384,9 @@ async def _suggest(body: s.SemanticSuggestRequestIn, user: Any) -> s.SemanticSug
         async def apply(items: list[dict[str, Any]]) -> Any:
             run.step = "Storing the suggestions"
             return await _with_service(
-                user, lambda service: store_round(service, body.namespace_id, items, out, ai_source=source)
+                user,
+                lambda service: store_round(service, body.namespace_id, items, out, ai_source=source),
+                body.namespace_id,
             )
 
         asked = {"namespace_id": body.namespace_id, "request": body.request, "kinds": body.kinds}
@@ -408,7 +430,7 @@ async def _suggest(body: s.SemanticSuggestRequestIn, user: Any) -> s.SemanticSug
         sent = Sent(
             level="structure",
             sources=[
-                table_source(t.name, len(t.fields), len(ctx.withheld.names(t.uid, [c.name for c in t.fields])))
+                table_source(t.key, len(t.fields), len(ctx.withheld.names(t.uid, [c.name for c in t.fields])))
                 for t in ctx.tables
             ],
             calls=call_words("suggest", usage["calls"]),

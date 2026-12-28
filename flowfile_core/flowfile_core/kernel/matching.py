@@ -125,6 +125,23 @@ def canonical_spec(dep: ParsedDependency) -> str:
     return f"{dep.name}{extras}{dep.specifier}"
 
 
+def canonical_packages(packages: list[str]) -> list[str]:
+    """The packages a kernel asks for, spelled one way: sorted, names and extras canonical, each once.
+
+    Two lists that come out equal install the same. A list with an item that is not a requirement (a pip option)
+    comes out as it is, for its order may count."""
+    try:
+        parsed = [Requirement(package) for package in packages]
+    except InvalidRequirement:
+        return list(packages)
+    return sorted(
+        {
+            f"{canonicalize_name(req.name)}[{','.join(sorted(map(canonicalize_name, req.extras)))}]{req.specifier}"
+            for req in parsed
+        }
+    )
+
+
 def kernel_provides(kernel: KernelInfo) -> tuple[dict[str, str | None], bool]:
     """Return ``(canonical_name -> version | None, opaque)`` for one kernel.
 

@@ -266,6 +266,8 @@ export interface AskBody {
   question: string;
   files: string[];
   table_ids: number[];
+  // The name kept with a remote catalog's table id sent again; core answers 404 when it names another table now.
+  table_names?: Record<number, string>;
   send_values: boolean;
   provider: string;
   model: string | null;

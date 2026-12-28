@@ -572,7 +572,7 @@ async def _take_data_rule(
     kept_before = set(session.kept_columns)
     session.send_values = may_send_values(send_values, provider)
     session.samples_mode = "regex" if session.send_values else "off"
-    session.kept_columns = sorted(await asyncio.to_thread(kept_columns, db, flow))
+    session.kept_columns = sorted(await asyncio.to_thread(kept_columns, db, flow, session.user_id))
     newly_kept = bool(set(session.kept_columns) - kept_before)
     if question is not None:
         await _take_catalog_menu(db, session, user, question, table_ids=session.catalog_table_ids, flow=flow)
@@ -711,7 +711,7 @@ async def agent_start(
         # rows a run left in memory go with the flow's context whenever values may go
         "samples_mode": "regex" if values else body.samples_mode,
         "send_values": values,
-        "kept_columns": sorted(await asyncio.to_thread(kept_columns, db, flow)),
+        "kept_columns": sorted(await asyncio.to_thread(kept_columns, db, flow, current_user.id)),
         "provider_name": provider.name,
         "model_name": body.model,
         "snapshot": snapshot,

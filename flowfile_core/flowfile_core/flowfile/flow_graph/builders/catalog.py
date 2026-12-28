@@ -63,6 +63,7 @@ from shared.delta_utils import (
     get_delta_head_version,
     scan_delta_changes,
 )
+from shared.sql_validation import execute_over_tables
 from shared.storage_config import is_server_mode
 
 PICK_REMOTE_TABLE = "No table on the hub is picked for this reader; pick one."
@@ -145,24 +146,21 @@ class CatalogBuildersMixin(GraphMixinBase):
         def _func() -> FlowDataEngine:
             if not table_paths and not virtual_tables and not materialized_tables:
                 raise ValueError("No catalog tables available to query")
-            ctx = pl.SQLContext()
+            frames: dict[str, pl.LazyFrame] = {}
             for name, path in table_paths.items():
                 scan_kwargs = targets_by_name[name].scan_kwargs(node_catalog_reader.user_id)
-                ctx.register(name, pl.scan_delta(path, **scan_kwargs))
+                frames[name] = pl.scan_delta(path, **scan_kwargs)
             for name, snapshot in materialized_tables.items():
-                ctx.register(name, _scan_catalog_snapshot(snapshot))
+                frames[name] = _scan_catalog_snapshot(snapshot)
             run_location = current_context(self).backend_id if FLOWFILE_COMPUTE_PROTOCOL else self.execution_location
             for name, (_, _, tid, _) in virtual_tables.items():
-                ctx.register(
-                    name,
-                    _resolve_virtual_table(
-                        tid,
-                        node_logger=self.flow_logger.get_node_logger(node_catalog_reader.node_id),
-                        run_location=run_location,
-                        user_id=node_catalog_reader.user_id,
-                    ),
+                frames[name] = _resolve_virtual_table(
+                    tid,
+                    node_logger=self.flow_logger.get_node_logger(node_catalog_reader.node_id),
+                    run_location=run_location,
+                    user_id=node_catalog_reader.user_id,
                 )
-            return FlowDataEngine(ctx.execute(sql_code))
+            return FlowDataEngine(execute_over_tables(sql_code, frames))
 
         # todo: There are quite some round-trips happening here because the Flowgraph tries to predict the schema.
         is_virtual_optimized: bool | None = None

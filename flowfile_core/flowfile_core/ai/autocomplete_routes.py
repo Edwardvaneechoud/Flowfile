@@ -102,7 +102,7 @@ async def autocomplete_join_keys(
     flow = _resolve_flow(body.flow_id, current_user.id)
     provider = resolve(db, current_user.id, provider=body.provider, model=body.model, surface=SURFACE)
     usage = record.Usage()
-    kept = await asyncio.to_thread(kept_columns, db, flow)
+    kept = await asyncio.to_thread(kept_columns, db, flow, current_user.id)
     response = await suggest_join_keys(
         flow,
         body.left_node_id,

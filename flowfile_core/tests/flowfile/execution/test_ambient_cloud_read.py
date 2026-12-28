@@ -106,5 +106,8 @@ def test_native_credentials_put_no_python_provider_in_the_plan():
     kwargs = CloudStorageReader.get_scan_kwargs(PLAIN, NATIVE_CREDENTIALS)
 
     assert kwargs == {"credential_provider": None, "storage_options": PLAIN}
-    assert b"CredentialProvider" not in pl.scan_parquet("s3://source/data.parquet", **kwargs).serialize()
-    assert b"CredentialProvider" in pl.scan_parquet("s3://source/data.parquet", storage_options=PLAIN).serialize()
+    plan = pl.scan_parquet("s3://source/data.parquet", **kwargs).serialize()
+    assert b"CredentialProvider" not in plan
+    assert b"AutoInit" not in plan
+    # Polars' own choice travels as plain settings, from which the provider is built where the plan runs.
+    assert b"AutoInit" in pl.scan_parquet("s3://source/data.parquet", storage_options=PLAIN).serialize()

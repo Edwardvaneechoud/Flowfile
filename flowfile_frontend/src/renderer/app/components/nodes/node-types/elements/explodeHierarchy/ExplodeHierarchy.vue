@@ -24,7 +24,7 @@
               :value="col.name"
             >
               <span>{{ col.name }}</span>
-              <span class="column-type">{{ col.data_type }}</span>
+              <span class="column-type">{{ describeDataType(col.data_type) }}</span>
             </el-option>
           </el-select>
           <div class="hint">The assembly or account that contains the child.</div>
@@ -47,7 +47,7 @@
               :value="col.name"
             >
               <span>{{ col.name }}</span>
-              <span class="column-type">{{ col.data_type }}</span>
+              <span class="column-type">{{ describeDataType(col.data_type) }}</span>
             </el-option>
           </el-select>
           <div class="hint">The component or sub-account it contains.</div>
@@ -76,7 +76,7 @@
               :value="col.name"
             >
               <span>{{ col.name }}</span>
-              <span class="column-type">{{ col.data_type }}</span>
+              <span class="column-type">{{ describeDataType(col.data_type) }}</span>
             </el-option>
           </el-select>
           <div class="hint">
@@ -179,6 +179,7 @@ import {
   hierarchyOutputOption,
   normalizeExplodeHierarchyInput,
 } from "./explodeHierarchy";
+import { describeDataType } from "../../../../../utils/geometry";
 
 const nodeStore = useNodeStore();
 const dataLoaded = ref(false);

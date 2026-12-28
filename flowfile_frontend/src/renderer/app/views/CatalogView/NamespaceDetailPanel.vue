@@ -251,11 +251,11 @@ const changesStorage = computed(
 );
 const isCloud = computed(() => !!props.namespace.storage_uri);
 const isHub = computed(() => isHubRow(props.namespace));
-// The semantic models of this machine's catalogs only; a hub's or an unusable one's are not here.
+// A hub catalog's models show only when the hub sends them; an unusable catalog's never.
 const showsSemantic = computed(
   () =>
     props.namespace.level === 0 &&
-    !isHub.value &&
+    (!isHub.value || !!props.namespace.semantic_model) &&
     unavailableReason(props.namespace) === null &&
     props.namespace.semantic_model_readable !== false,
 );

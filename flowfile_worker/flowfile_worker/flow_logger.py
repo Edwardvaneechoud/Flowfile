@@ -23,6 +23,13 @@ def _runs_jobs_in_process() -> bool:
     return spawner is not None and spawner.in_process
 
 
+def _log_type(level: int) -> str:
+    """The one of core's three levels a record is posted as; CRITICAL and a level of an author's own go by number."""
+    if level >= logging.ERROR:
+        return "ERROR"
+    return "WARNING" if level >= logging.WARNING else "INFO"
+
+
 class FlowfileLogHandler(logging.Handler):
     def __init__(self, flowfile_flow_id: int = 1, flowfile_node_id: int | str = -1):
         super().__init__()
@@ -31,15 +38,11 @@ class FlowfileLogHandler(logging.Handler):
 
     def emit(self, record):
         try:
-            log_message = self.format(record)
-
-            extra = {"Node Id": self.flowfile_node_id}
-            for k, v in extra.items():
-                log_message = f"{k}: {v} - {log_message}"
             raw_log_input = RawLogInput(
                 flowfile_flow_id=self.flowfile_flow_id,
-                log_message=log_message,
-                log_type=record.levelname.upper(),
+                log_message=self.format(record),
+                log_type=_log_type(record.levelno),
+                node_id=self.flowfile_node_id,
                 extra={},
             )
             # No token, a library host or a headless runner's child: nothing is posted; the stream handler has it.

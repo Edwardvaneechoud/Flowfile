@@ -275,7 +275,7 @@ JOIN input_2 o ON c.id = o.customer_id
 GROUP BY c.name
 ```
 
-The node is read-only: a query must start with `SELECT` or `WITH`, and statements that modify data or schema — `INSERT`, `UPDATE`, `DELETE`, `DROP`, `CREATE`, `ALTER`, `TRUNCATE` — are rejected. Invalid or unsafe SQL surfaces as a node error before the flow runs.
+The node is read-only: a query must start with `SELECT` or `WITH`, and statements that modify data or schema — `INSERT`, `UPDATE`, `DELETE`, `DROP`, `CREATE`, `ALTER`, `TRUNCATE` — are rejected. It reads the connected inputs and nothing else: a file or URL named in the query is refused. Invalid or unsafe SQL surfaces as a node error before the flow runs.
 
 The query runs where the flow runs, on the worker or, for a local run, in Flowfile's own process, once over the node's inputs. Before the node has run, the designer predicts its columns by running the query over an empty frame of each input.
 
@@ -294,7 +294,7 @@ Pipelines built with the Python API only fall back to this node for operations w
 
 | Setting | Description |
 |---|---|
-| **Code** | The Polars code to run. A new node starts with a function, `def transform(input_df: pl.LazyFrame) -> pl.LazyFrame`. It gets one parameter per connected input, in connection order, each a Polars LazyFrame, and what it returns is the node's output; name the function and its parameters as you like, and put any helper functions inside it. Code that is not a single function runs as a snippet: it reads `input_df`, or `input_df_1`, `input_df_2`, … when several inputs are connected, and its result is the `output_df` it assigns or its last expression. `pl` is available; imports are not allowed. |
+| **Code** | The Polars code to run. A new node starts with a function, `def transform(input_df: pl.LazyFrame) -> pl.LazyFrame`. It gets one parameter per connected input, in connection order, each a Polars LazyFrame, and what it returns is the node's output; name the function and its parameters as you like, and put any helper functions inside it. Code that is not a single function runs as a snippet: it reads `input_df`, or `input_df_1`, `input_df_2`, … when several inputs are connected, and its result is the `output_df` it assigns or its last expression. `pl` is available, and `geo` for [geometry](#geometry); imports are not allowed. |
 
 ```python
 def adults(customers: pl.LazyFrame) -> pl.LazyFrame:
@@ -313,6 +313,24 @@ input_df.filter(pl.col('Age') > 30)
 ```
 
 The code runs where the flow runs, on the worker or, for a local run, in Flowfile's own process, and it runs once over the node's inputs, so code that collects an input, reads a value of it or writes a file does that there, once, as a script would. Before the node has run, the designer predicts its columns by running the code once more over an empty frame of each input, so code that reads a value of its input shows its columns once the node has run.
+
+<span id="geometry"></span>**Geometry**
+
+`geo` is [GeoPolars](https://github.com/pola-rs/geopolars), an early release: it makes points, lines and polygons, and measures and reprojects them. This adds a point per row and its distance to Utrecht in metres:
+
+```python
+def distance_to_utrecht(cities: pl.LazyFrame) -> pl.LazyFrame:
+    utrecht = geo.point(pl.lit(5.12), pl.lit(52.09), crs='EPSG:4326')
+    return cities.with_columns(
+        place=geo.point('longitude', 'latitude', crs='EPSG:4326')
+    ).with_columns(metres=geo.distance('place', utrecht))
+```
+
+- Name the coordinate system with `crs`. On longitude and latitude (`EPSG:4326`), `distance`, `length` and `area` answer in metres, but `buffer` and `simplify` work in degrees: reproject first with `geo.to_crs`.
+- The nodes after it carry the column along, and the data preview, CSV and Excel show it as text such as `POINT(5.12 52.09)`.
+- The catalog writer keeps a geometry on overwrite, and on append when the new rows have the same kind and `crs` as the table. Upsert, update, delete and slowly changing dimension (SCD2) writes are refused; for those, keep the shape as text with `geo.to_wkt('place').ext.storage()`.
+- In your own Python code, import `flowfile` before you read data that holds a geometry: a frame read earlier does not combine with one read later.
+- The desktop app includes it. A pip install needs `pip install "flowfile[geo]"`. On a multi-user server `geo` is not available yet.
 
 **On a multi-user server**
 

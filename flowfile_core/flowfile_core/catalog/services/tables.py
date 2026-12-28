@@ -16,6 +16,7 @@ from uuid import uuid4
 from deltalake import DeltaTable
 from pyarrow import dataset as ds
 from requests.exceptions import RequestException
+from sqlalchemy import func
 from sqlalchemy.orm.attributes import flag_modified
 
 from flowfile_core.catalog import table_sources
@@ -876,8 +877,9 @@ class TableService:
         cdc_enabled_version: int | None = None,
         data_changed: bool = True,
     ) -> CatalogTableOut:
-        """Replace the data of an existing catalog table **in-place**; with ``cdc_enabled_version`` the table is marked
-        change-tracked from that version, as ``enable_cdc`` marks it. ``data_changed`` false records what a
+        """Replace the data of an existing catalog table **in-place** and move its ``updated_at``, also when the new
+        data has the facts the old had; with ``cdc_enabled_version`` the table is marked change-tracked from that
+        version, as ``enable_cdc`` marks it, which moves nothing by itself. ``data_changed`` false records what a
         maintenance found (an optimize's or vacuum's new size): ``updated_at`` is kept and no table trigger fires, as
         ``_update_table_size`` does for a local table."""
         table = self.repo.get_table(table_id)
@@ -937,6 +939,8 @@ class TableService:
 
         if not data_changed:
             flag_modified(table, "updated_at")
+        elif cdc_enabled_version is None:
+            table.updated_at = func.now()  # onupdate skips a row whose facts all stayed the same
         table = self.repo.update_table(table)
         if cdc_enabled_version is not None:
             table = self.repo.set_cdc_enabled(table.id, cdc_enabled_version)
