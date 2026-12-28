@@ -312,6 +312,8 @@ async def _agent_events(
                 session.surface = "agent_complex"
                 session.needed_steps = _needed_steps(fallback, run)
                 session.source_facts_text = fallback.facts
+                if fallback.facts and run.one_call_values:
+                    session.shown_sources, session.shown_files = run.one_call_sources, _files_told(run)
     run.path = session.path = "staged" if session.surface == "agent_staged" or run.reason is not None else None
     async for event in run_planner_session(
         session=session,
@@ -322,6 +324,11 @@ async def _agent_events(
         usage=usage,
     ):
         yield event
+
+
+def _files_told(run: _Run) -> dict[str, int]:
+    """How many columns the one-call message told of each file the request names, by the file's name."""
+    return {Path(path).name: len(facts.columns) for path, facts in run.one_call_files.items() if facts is not None}
 
 
 def _run_sent(
@@ -335,14 +342,14 @@ def _run_sent(
     """What a run sent: the flow's nodes and their settings as its context counted them (the open flow and the nodes
     it was started on, which the one-call path names in its message), Live's rows after each step it applied, all
     with their data only when values may go, the earlier chat turns its prompt carried (``values`` when one of them may
-    quote data), the files the one-call path described, every staged source whose columns or rows a reply told
-    (``session.staged_sources``, at least ``structure``), and the catalog tables its message listed
-    (:func:`_add_catalog_tables`)."""
+    quote data), the files the one-call path described, in this run or, with their values, in the run that handed the
+    session over (``session.shown_sources`` and ``shown_files``: the messages it keeps may quote them), every staged
+    source whose columns or rows a reply told (``session.staged_sources``, at least ``structure``), and the catalog
+    tables its message listed (:func:`_add_catalog_tables`)."""
     applied = bool(session.applied_results)
     shown = had_nodes or applied
-    values = (
-        (session.send_values and (shown or session.rows_observed > 0)) or session.chat_values or run.one_call_values
-    )
+    facts_shown = run.one_call_values or bool(session.shown_sources or session.shown_files)
+    values = (session.send_values and (shown or session.rows_observed > 0)) or session.chat_values or facts_shown
     one_call_calls = usage["calls"] if run.path == "one_call" else run.one_call_calls
     told = list(session.staged_sources.values())
     sources: list[dict[str, Any]] = []
@@ -355,12 +362,12 @@ def _run_sent(
         if run.path == "one_call":
             picked = set(session.selected_node_ids)
             sources += [source(node_name(node), "node") for node in flow.nodes if node.node_id in picked]
-    rows = ALL_VALUES if run.one_call_values else 0
-    for name, table_id, columns in run.one_call_sources:
+    rows = ALL_VALUES if facts_shown else 0
+    for name, table_id, columns in run.one_call_sources or session.shown_sources:
         kind = {"id": table_id} if table_id is not None else {}
         entry = source(name, "table" if kind else "file", columns)
         sources.append({**entry, **kind, "rows_sampled": rows})
-    named = {Path(path).name: len(facts.columns) for path, facts in run.one_call_files.items() if facts is not None}
+    named = _files_told(run) or session.shown_files
     files = {entry["name"]: entry for entry in told if entry["kind"] == "file"}
     for name in {**named, **files}:
         read = files.get(name, {})
@@ -674,6 +681,7 @@ async def _take_data_rule(
         session.later_requests = {}
         session.source_facts_text = ""  # it may quote values, or a column kept back since
         session.rows_observed, session.staged_sources = 0, {}  # those replies are gone
+        session.shown_sources, session.shown_files = [], {}
         if session.messages:
             rebuilt = await asyncio.to_thread(_build_initial_messages, flow, session)
             session.messages = [*rebuilt, *([added] if added is not None else [])]

@@ -2531,7 +2531,12 @@ describe("useAiStore - the conversation keeps no settings", () => {
     // Throttled flow-blob writes from earlier specs may still land during the
     // wait; what matters is that no flow-blob write ever carries a setting.
     for (const [state] of mockSymbols.persistAiState.mock.calls as [Record<string, unknown>][]) {
-      expect(Object.keys(state).sort()).toEqual(["agentModeAccepted", "attachments", "messages"]);
+      expect(Object.keys(state).sort()).toEqual([
+        "agentModeAccepted",
+        "attachments",
+        "heardStep",
+        "messages",
+      ]);
     }
   });
 });

@@ -483,13 +483,19 @@ def _one_line(content: str | None) -> str:
     return line
 
 
+_STAGES_THAT_WRITE = ("pick_upstream", "fill_settings", "single_stage_op")
+"""The stages that settle what the plan leaves out: the step to read from, and the settings of a new or changed one."""
+
+
 def _with_chat_once(session: sessions.AgentSession) -> list[Message]:
     """The session's messages for this call, the whole chat before a request in the first call and in no other.
 
     That is the plan stage, or in a run without one whichever stage comes first. Every later call gets each request as
     :func:`flowfile_core.ai.memory.later_request` made it: a long chat went again with every call of a run, and at the
-    stage that fills in one step it buried the columns a small model has to read. With a plan that is the person's
-    words, else the chat in a smaller size, since no call before said what the request points at.
+    stage that fills in one step it buried the columns a small model has to read. That is the chat in a smaller size.
+    In a run with a plan only :data:`_STAGES_THAT_WRITE` get it when the chat is long, since a plan holds no
+    expression and the formula to build may stand in a reply; the other stages follow the plan and get the person's
+    words.
     ``session.messages`` stays whole, so a follow-up plans with all of it.
     """
     if session.surface in _STAGED_STATE_MACHINE_SURFACES and session.stage == "plan":
@@ -498,12 +504,13 @@ def _with_chat_once(session: sessions.AgentSession) -> list[Message]:
     if not any(message.role == "assistant" for message in session.messages[asked_at + 1 :]):
         return session.messages
     out = list(session.messages)
+    plan_is_enough = bool(session.plan_markdown) and session.stage not in _STAGES_THAT_WRITE
     for at, later in session.later_requests.items():
         if at >= len(out) or out[at].role != "user":
             continue
         content = out[at].content or ""
         request = session.user_prompt.strip() if at == 1 else content
-        short = later.planned if session.plan_markdown else later.unplanned
+        short = later.planned if plan_is_enough else later.unplanned
         if len(short) < len(request):
             out[at] = out[at].model_copy(update={"content": content.replace(request, short, 1)})
     return out

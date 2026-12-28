@@ -1,4 +1,5 @@
-"""How many characters each AI place sends in its first request, and how few different starts two places have.
+"""How many characters each AI place sends in its first request and a staged run in its later ones, on a small flow,
+after a long chat and over a wide source, and how few different starts two places have.
 
 The real routes and message builders run for one small flow; litellm is a stub, so no model is called and no worker is
 needed. A size is what the provider gets: every message and the tool list, in characters.
@@ -43,6 +44,14 @@ _CHAT = [
     for turn in (
         {"role": "user", "content": f"Question {i}: what about the orders of last month?"},
         {"role": "assistant", "content": f"Answer {i}: " + "the numbers follow from the rows shown in the flow. " * 12},
+    )
+]
+_LONG_CHAT = [
+    turn
+    for i in range(1, 31)
+    for turn in (
+        {"role": "user", "content": f"Question {i}: keep column {i} as it is, and say what it holds."},
+        {"role": "assistant", "content": f"Answer {i}: " + "the numbers follow from the rows shown in the flow. " * 18},
     )
 ]
 _NEEDS_UNION = '```json\n{"needs_other_steps": "Puts two tables under each other.", "steps": ["union"]}\n```'
@@ -127,6 +136,18 @@ class _World:
         flow_file_handler._register_user_session(1, _FLOW_ID)
         return flow
 
+    def wide(self, columns: int = 200) -> FlowGraph:
+        """A flow that reads one csv file of ``columns`` columns."""
+        path = self.folder / "wide.csv"
+        names = [f"measure_{i}_of_the_order" for i in range(columns - 2)]
+        rows = [["region", "amount", *names], *([region, "12.5", *["7"] * len(names)] for region in ("North", "South"))]
+        path.write_text("".join(",".join(row) + "\n" for row in rows))
+        flow = self.flow(empty=True)
+        received = input_schema.ReceivedTable.create_from_path(str(path), "csv")
+        flow.add_read(input_schema.NodeRead(flow_id=_FLOW_ID, node_id=3, received_file=received))
+        flow.run_graph()
+        return flow
+
     def post(self, path: str, body: dict[str, Any]) -> _Sent:
         """The first call the request made."""
         before = len(self.model.calls)
@@ -148,7 +169,7 @@ class _World:
         self.agent(prompt, _NEEDS_UNION.replace('["union"]', json.dumps(steps)))
         return self.model.calls[before + 1]
 
-    def staged(self, *, pick: str, settings: dict[str, Any], plan: str) -> dict[str, _Sent]:
+    def staged(self, *, pick: str, settings: dict[str, Any], plan: str, **body: Any) -> dict[str, _Sent]:
         """The calls of a staged run on a small model that adds one step, by the tool each was offered."""
         before = len(self.model.calls)
         self.agent(
@@ -160,15 +181,17 @@ class _World:
             (f"flowfile.graph.add_{pick}", settings),
             model=_SMALL,
             skip_plan=False,
+            **body,
         )
         calls: dict[str, _Sent] = {}
         for call in self.model.calls[before:]:
             calls.setdefault(call.offered[0], call)
         return calls
 
-    def per_region(self) -> dict[str, _Sent]:
+    def per_region(self, history: Sequence[dict[str, str]] = ()) -> dict[str, _Sent]:
         total = {"agg_cols": [{"old_name": "region", "agg": "groupby"}, {"old_name": "amount", "agg": "sum"}]}
-        return self.staged(pick="group_by", settings=total, plan="1. Add the total amount of each region.")
+        plan = "1. Add the total amount of each region."
+        return self.staged(pick="group_by", settings=total, plan=plan, history=list(history))
 
     def route(self, history: Sequence[dict[str, str]] = ()) -> _Sent:
         body = {"message": _ADD_SHARE, "model": _STRONG, "history": list(history) or None, "has_flow": True}
@@ -216,6 +239,18 @@ def _quick_on_an_empty_canvas(world: _World) -> _Sent:
     return world.agent(f"read {world.orders} and give the total amount per region")
 
 
+def _on_a_wide_source(send: Callable[[_World], _Sent]) -> Callable[[_World], _Sent]:
+    def sent(world: _World) -> _Sent:
+        world.wide()
+        return send(world)
+
+    return sent
+
+
+def _after_a_long_chat(tool: str) -> Callable[[_World], _Sent]:
+    return _on_the_flow(lambda world: world.per_region(_LONG_CHAT)[tool])
+
+
 def _question_over_a_file(world: _World) -> _Sent:
     return world.post(
         "/ai/assistant/ask", {"question": _PER_REGION, "files": [str(world.orders)], "table_ids": [], "model": _STRONG}
@@ -231,13 +266,27 @@ _PLACES: dict[str, tuple[int, Callable[[_World], _Sent]]] = {
     "staged, classify": (25_200, _on_the_flow(lambda w: w.per_region()["classify_intent"])),
     "staged, pick the type": (27_500, _on_the_flow(lambda w: w.per_region()["pick_node_type"])),
     "staged, fill in the settings": (11_200, _on_the_flow(lambda w: w.per_region()["add_group_by"])),
+    "staged, pick the input": (12_000, _on_the_flow(lambda w: w.per_region()["pick_upstream"])),
     "router, first message": (38_200, _on_the_flow(lambda w: w.route())),
     "router, with a chat": (52_200, _on_the_flow(lambda w: w.route(_CHAT))),
     "a data question over a file": (26_600, _question_over_a_file),
     "the chat": (63_300, _on_the_flow(lambda w: w.chat())),
     "a failed run": (21_900, _World.fix),
+    "quick path, after a long chat": (62_000, _on_the_flow(lambda w: w.agent(history=_LONG_CHAT))),
+    # with a plan the person's words are enough to classify and pick the type; the input and the settings need the chat
+    "staged, the plan after a long chat": (53_500, _after_a_long_chat("emit_plan")),
+    "staged, classify after a long chat": (27_800, _after_a_long_chat("classify_intent")),
+    "staged, pick the type after a long chat": (30_200, _after_a_long_chat("pick_node_type")),
+    "staged, pick the input after a long chat": (22_300, _after_a_long_chat("pick_upstream")),
+    "staged, fill in the settings after a long chat": (22_000, _after_a_long_chat("add_group_by")),
+    "quick path, a wide source": (29_000, _on_a_wide_source(lambda w: w.agent())),
+    "staged, the plan over a wide source": (25_700, _on_a_wide_source(lambda w: w.per_region()["emit_plan"])),
+    "staged, fill in the settings over a wide source": (
+        19_000,
+        _on_a_wide_source(lambda w: w.per_region()["add_group_by"]),
+    ),
 }
-"""Each place's ceiling in characters and how its first request is made."""
+"""Each place's ceiling in characters and how the request it measures is made."""
 
 
 def test_the_places_measured_here_are_the_ones_they_are_named_after(world: _World) -> None:
@@ -247,11 +296,17 @@ def test_the_places_measured_here_are_the_ones_they_are_named_after(world: _Worl
     assert world.agent().tools == [] and "place_step" in world.fallback("stack it", "union").offered
     assert "add_group_by" in world.agent(surface="agent_complex").offered
     tools = ["emit_plan", "classify_intent", "pick_node_type", "pick_upstream", "add_group_by"]
+    assert list(world.per_region())[:5] == list(world.per_region(_LONG_CHAT))[:5] == tools
+    asked = json.dumps(world.agent(history=_LONG_CHAT).messages)
+    assert "Answer 1: " in asked and "Answer 30: " in asked
+    world.wide()
     assert list(world.per_region())[:5] == tools
+    settings_call = json.dumps(world.per_region()["add_group_by"].messages)
+    assert "measure_0_of_the_order" in settings_call and "measure_197_of_the_order" in settings_call
 
 
 @pytest.mark.parametrize("place", _PLACES)
-def test_the_first_request_of_a_place_stays_under_its_ceiling(world: _World, place: str) -> None:
+def test_the_request_of_a_place_stays_under_its_ceiling(world: _World, place: str) -> None:
     """Raise a ceiling on purpose and say why beside it, never by reflex (see the module)."""
     ceiling, send = _PLACES[place]
 

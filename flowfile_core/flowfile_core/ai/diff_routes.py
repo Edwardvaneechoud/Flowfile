@@ -55,6 +55,7 @@ from flowfile_core.ai import audit, diff, record, sessions
 from flowfile_core.ai.context.catalog_targets import NotWritable
 from flowfile_core.ai.tools.dry_run import DryRunCache
 from flowfile_core.ai.tools.executor import InsertionContext, execute_tool_call
+from flowfile_core.ai.tools.predictor import ZeroRowBudget
 from flowfile_core.auth.jwt import get_current_active_user
 from flowfile_core.database.connection import SessionLocal, get_db
 
@@ -193,9 +194,14 @@ def _replay_staged_results(flow, body: StageDiffRequest, user_id: int) -> list[d
     does not parse or that the executor refuses.
     """
     from flowfile_core.ai.agents.planner.loop import _changed_step, _keep_staged, _staged_changes, _staged_steps
-    from flowfile_core.ai.agents.planner.staged_schemas import _collect_staged_upstream_schemas, predict_again_below
+    from flowfile_core.ai.agents.planner.staged_schemas import (
+        _collect_staged_upstream_schemas,
+        predict_again_below,
+        staged_inputs,
+    )
 
     cache = DryRunCache()
+    run_budget = ZeroRowBudget()
     replayed = SimpleNamespace(staged_results=[], staged_node_ids=[], withdrawn_node_ids=[])
     for index, entry in enumerate(body.staged_results):
         try:
@@ -213,13 +219,15 @@ def _replay_staged_results(flow, body: StageDiffRequest, user_id: int) -> list[d
             mode="stage",
             flow=flow,
             dry_run_cache=cache,
+            run_budget=run_budget,
             audit_meta={
                 "staged_node_ids_at_stage": sorted(staged_steps),
                 "staged_modified_node_ids_at_stage": sorted(changes),
             },
-            extra_upstream_schemas=_collect_staged_upstream_schemas(replayed) or None,
+            extra_upstream_schemas=_collect_staged_upstream_schemas(replayed, flow, run_budget=run_budget) or None,
             staged_steps=staged_steps,
             staged_changes=changes,
+            staged_inputs=staged_inputs(replayed, flow),
         )
         took_back = {"withdrawn_node_id", "reverted_node_id"}.intersection(result.extra)
         if result.status not in ("staged", "warned") or (result.staged_node_payload is None and not took_back):
@@ -227,7 +235,7 @@ def _replay_staged_results(flow, body: StageDiffRequest, user_id: int) -> list[d
             raise HTTPException(status_code=422, detail=f"staged_results[{index}] ({entry.tool_name}): {reason}")
         _keep_staged(replayed, entry.tool_name, result)
         if entry.tool_name == _UPDATE_SETTINGS_NAME and (changed := _changed_step(result)) is not None:
-            predict_again_below(replayed, flow, changed)
+            predict_again_below(replayed, flow, changed, run_budget=run_budget)
     return replayed.staged_results
 
 

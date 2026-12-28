@@ -13,6 +13,7 @@ from typing import Any
 
 from flowfile_core.ai import node_policy, safety
 from flowfile_core.ai.tools.dry_run import DryRunCache
+from flowfile_core.ai.tools.predictor import ZeroRowBudget
 
 from ._internal import (
     _TOOL_NAME_RE,
@@ -56,12 +57,16 @@ def execute_tool_call(
     kept_columns: Collection[str] = (),
     staged_steps: dict[int, dict[str, Any]] | None = None,
     staged_changes: dict[int, dict[str, Any]] | None = None,
+    staged_inputs: dict[int, dict[str, list[int]]] | None = None,
+    run_budget: ZeroRowBudget | None = None,
 ) -> ToolExecutionResult:
     """Validate, predict, and dispatch a single LLM tool call.
 
     ``staged_steps`` are the payloads of the steps the caller's session staged and has not applied, by node id; a
     schema read of a staged step answers from them. ``staged_changes`` are its staged settings changes to steps of
     the canvas, the latest per node id: a staged step one of them points at is not withdrawn.
+    ``staged_inputs`` is what each step reads, by input handle, whose inputs its staged connections change; a staged
+    settings change of such a step is checked against those.
 
     ``send_values`` and ``kept_columns`` are the caller's data rule for this run
     (:mod:`flowfile_core.ai.data_rule`); only ``read_node_preview`` reads them, and without them it answers no rows.
@@ -73,6 +78,9 @@ def execute_tool_call(
     ``dry_run_cache`` is the per-session :class:`DryRunCache`. If ``None``, a
     fresh cache is created (no cross-call hit). Long-running planner sessions
     should reuse one cache so identical proposals don't re-pay the kernel cost.
+
+    ``run_budget`` is the :class:`ZeroRowBudget` of the caller's run. A caller that makes several calls passes one,
+    so a worker that hangs is waited for once per run and not at every step; without it the call waits on its own.
 
     The planner sets ``llm_provided_node_id`` when the LLM emitted
     ``node_id`` itself (instead of letting the planner allocate); the
@@ -163,6 +171,8 @@ def execute_tool_call(
             send_values=send_values,
             staged_steps=staged_steps,
             staged_changes=staged_changes,
+            staged_inputs=staged_inputs,
+            run_budget=run_budget,
         )
 
     if domain == "schema":
@@ -273,6 +283,8 @@ def _handle_graph(
     send_values: bool = False,
     staged_steps: dict[int, dict[str, Any]] | None = None,
     staged_changes: dict[int, dict[str, Any]] | None = None,
+    staged_inputs: dict[int, dict[str, list[int]]] | None = None,
+    run_budget: ZeroRowBudget | None = None,
 ) -> ToolExecutionResult:
     if (
         op in _CHANGES_A_STEP
@@ -325,6 +337,7 @@ def _handle_graph(
             extra_upstream_positions=extra_upstream_positions,
             extra_upstream_schemas=extra_upstream_schemas,
             staged_steps=staged_steps,
+            run_budget=run_budget,
         )
 
     if op == "connect":
@@ -367,6 +380,8 @@ def _handle_graph(
             send_values=send_values,
             staged_steps=staged_steps,
             staged_changes=staged_changes,
+            staged_inputs=staged_inputs if mode == "stage" else None,
+            run_budget=run_budget,
         )
 
     # ``run_node`` / ``propose_subgraph`` are not in the catalog —

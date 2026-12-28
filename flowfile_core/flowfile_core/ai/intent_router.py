@@ -34,6 +34,7 @@ Lazy-litellm contract preserved: this module does **not** import
 from __future__ import annotations
 
 import logging
+import math
 import re
 import time
 from collections import Counter
@@ -147,12 +148,17 @@ NODE_CONFIDENCE_THRESHOLD: float = 0.8
 HISTORY_CHARS: int = 12_000
 
 
-# at most: the fixed instructions take most of the on-device model's window, see _history_room
+# at most: the fixed instructions take most of the on-device model's window, see _chat_before
 LOCAL_HISTORY_CHARS: int = 4_000
 
 
-# as chat_routes counts the window; the note on a cut chat is written after the chat's size is known
-LOCAL_CHARS_PER_TOKEN: int = 3
+# below what the instructions measure on Qwen3.5's vocabulary, 3.62 to 3.70; a rule in the note is 3.57 or more
+LOCAL_FIXED_CHARS_PER_TOKEN: float = 3.5
+# what the chat template writes around a turn
+LOCAL_TOKENS_PER_TURN: int = 5
+LONGEST_WORD: int = 24
+_WORD_OR_SPACE: re.Pattern[str] = re.compile(r"[A-Z]?[a-z]+| (?=[A-Za-z])")
+# the note on a cut chat is written after the chat's size is known
 EARLIER_CHAT_LINE_CHARS: int = 250
 LOCAL_MESSAGE_CHARS: int = 1_000
 
@@ -1250,31 +1256,71 @@ def time_limit(provider: Provider) -> float:
     return DEFAULT_TIMEOUT_SECONDS if getattr(provider, "name", None) in _answered else COLD_START_TIMEOUT_SECONDS
 
 
-def _window_left(beside: int, max_tokens: int) -> int:
-    """How many characters the on-device model's window has left beside ``beside`` of them and room for the reply, as
-    :func:`flowfile_core.ai.chat_routes._chat_that_fits` counts it."""
+def _typed_tokens(text: str) -> int:
+    """The tokens what people write takes on the on-device model, counted on the high side: a third of a token for a
+    letter of a word, none for the space before one, and one for every other character. Measured on Qwen3.5's
+    vocabulary, prose in English, Dutch, German, Finnish and Polish and Python code take 3.3 to 5.2 characters a token
+    and count at 2.3 to 3, a pasted table of numbers takes 1.2 and counts at 1.1. A run of small letters longer than
+    a word (:data:`LONGEST_WORD`) counts whole. Abbreviations without vowels, emoji and a few languages can take up to
+    about a third more than they count at; a request that then does not fit is refused by the model's server, never
+    cut."""
+    count = len(text)
+    for found in _WORD_OR_SPACE.finditer(text):
+        size = found.end() - found.start()
+        if found[0] == " ":
+            count -= 1
+        elif size <= LONGEST_WORD:
+            count -= size - math.ceil(size / 3)
+    return count
+
+
+def _window_left(fixed: int, max_tokens: int) -> int:
+    """How many tokens of chat and message the on-device model's window holds beside ``fixed`` characters of our own
+    instructions and notes and room for the reply.
+
+    The server refuses a request over its window whole, and the message then reads as a chat. Our own text is known,
+    so it counts at the rate it measures (:data:`LOCAL_FIXED_CHARS_PER_TOKEN`); what people write counts by what its
+    characters are (:func:`_typed_tokens`), since prose and a pasted table of numbers differ by a factor of three.
+    """
     from flowfile_core.ai.local_model.manager import get_ctx_size
 
-    return (get_ctx_size() - max_tokens) * LOCAL_CHARS_PER_TOKEN - beside
+    return get_ctx_size() - max_tokens - math.ceil(fixed / LOCAL_FIXED_CHARS_PER_TOKEN)
 
 
-def _message_that_fits(message: str, provider: Any, beside: int, max_tokens: int) -> str:
-    """``message``, for the on-device model without its middle when it is longer than the window has left beside
-    ``beside`` characters: a request over the window is refused whole, and the message then reads as a chat. At least
+def _less(room: int, taken: int, left: int) -> int:
+    """A smaller ``room`` in characters for a text that takes ``taken`` tokens where ``left`` are."""
+    return min(room - 1, room * max(left, 0) // taken)
+
+
+def _message_that_fits(message: str, provider: Any, fixed: int, chat: int, max_tokens: int) -> str:
+    """``message``, for the on-device model without its middle when it takes more than the window has left beside
+    ``fixed`` characters of our own text and ``chat`` tokens of the chat (:func:`_window_left`). At least
     :data:`LOCAL_MESSAGE_CHARS` of it go."""
     if not is_on_device(provider):
         return message
-    return without_middle(message, max(_window_left(beside, max_tokens), LOCAL_MESSAGE_CHARS))
+    left = _window_left(fixed, max_tokens) - chat
+    sent, room = message, len(message)
+    while (taken := _typed_tokens(sent)) > left and room > LOCAL_MESSAGE_CHARS:
+        room = max(_less(room, taken, left), LOCAL_MESSAGE_CHARS)
+        sent = without_middle(message, room)
+    return sent
 
 
-def _history_room(provider: Any, beside: int, max_tokens: int) -> int:
-    """How many characters of the chat go beside the ``beside`` characters of instructions, notes and message:
-    :data:`HISTORY_CHARS`, and for the on-device model what its window has left (:func:`_window_left`), at most
-    :data:`LOCAL_HISTORY_CHARS`. The last turn keeps an old reply's length even then: a bare "yes" says nothing
-    without it."""
+def _chat_before(history: Sequence[Any], provider: Any, fixed: int, message: str, max_tokens: int) -> Memory:
+    """The chat as the router is sent it beside ``fixed`` characters of instructions and notes and the ``message``:
+    :data:`HISTORY_CHARS` of it, and for the on-device model what its window has left (:func:`_window_left`), at most
+    :data:`LOCAL_HISTORY_CHARS`, what its template writes around each turn (:data:`LOCAL_TOKENS_PER_TURN`) counted
+    too. The last turn keeps an old reply's length even then: a bare "yes" says nothing without it."""
     if not is_on_device(provider):
-        return HISTORY_CHARS
-    return max(min(_window_left(beside, max_tokens), LOCAL_HISTORY_CHARS), OLD_REPLY_CHARS)
+        return remember(history, HISTORY_CHARS, HISTORY_TURN_CHARS)
+    left = _window_left(fixed, max_tokens) - _typed_tokens(message)
+    room = LOCAL_HISTORY_CHARS
+    while True:
+        memory = remember(history, room, HISTORY_TURN_CHARS)
+        taken = sum(_typed_tokens(turn.content) + LOCAL_TOKENS_PER_TURN for turn in memory.turns)
+        if taken <= left or room <= OLD_REPLY_CHARS:
+            return memory
+        room = max(_less(room, taken, left), OLD_REPLY_CHARS)
 
 
 def _coerce_kind(raw: object) -> ClassifiedKind | None:
@@ -1369,7 +1415,7 @@ async def classify_intent(
     via :func:`verdict_for`.
 
     ``history`` carries the chat before the message, oldest first
-    (:func:`_history_room` says to what size it is cut, and the model is told how
+    (:func:`_chat_before` says to what size it is cut, and the model is told how
     many messages that left out, or that some are cut short, with what
     that means for a message that points at them: :func:`_earlier_chat_line`).
     A message that names a file by its path gets :data:`FILE_PATH_RULE` in
@@ -1423,9 +1469,10 @@ async def classify_intent(
     said = any(turn.role in ("user", "assistant") and (turn.content or "").strip() for turn in history)
     chat = said or chat_before
     system = system_prompt(has_flow, page_name, page_kinds, chat)
-    beside = len(system) + sum(map(len, lines)) + EARLIER_CHAT_LINE_CHARS
-    message = _message_that_fits(message, provider, beside + (OLD_REPLY_CHARS if said else 0), max_tokens)
-    memory = remember(history, _history_room(provider, beside + len(message), max_tokens), HISTORY_TURN_CHARS)
+    fixed = len(system) + sum(map(len, lines)) + EARLIER_CHAT_LINE_CHARS
+    least_chat = OLD_REPLY_CHARS + LOCAL_TOKENS_PER_TURN if said else 0
+    message = _message_that_fits(message, provider, fixed, least_chat, max_tokens)
+    memory = _chat_before(history, provider, fixed, message, max_tokens)
     lines.append(_earlier_chat_line(memory))
     if sent is not None:
         sent.extend(memory.turns)

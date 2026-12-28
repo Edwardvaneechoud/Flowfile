@@ -760,7 +760,9 @@ export const useAiDiffStore = defineStore("aiDiff", () => {
     () => context.historyStep?.seq,
     () => {
       const step = context.historyStep;
-      if (step && inPopout()) noteHistoryStep(step.flowId, step.action, step.description);
+      if (!step || !inPopout()) return;
+      noteHistoryStep(step.flowId, step.action, step.description);
+      useAiStore().heardStep = step.seq;
     },
     { flush: "sync" },
   );

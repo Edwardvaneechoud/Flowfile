@@ -21,6 +21,7 @@ import {
   startAssistantBridge,
 } from "./mainBridge";
 import type { MainAssistant, TakeBack } from "./mainAssistant";
+import type { HistoryStep } from "../../../views/DesignerView/historyStep";
 import type { AssistantEntry } from "../assistantEntries";
 import type {
   AssistantCommand,
@@ -48,11 +49,14 @@ let nodeDraft: NodeDraftPort;
 let stop: () => void;
 let log: string[];
 let mirrorOk: boolean;
+let postFails: boolean;
+let holdPost: ((body: Record<string, unknown>) => Promise<void> | undefined) | null;
 let takenBack: TakeBack[];
 let settingsSaved: (() => void) | null;
 let signedOut: (() => void) | null;
 let assistant: MainAssistant;
 let ranHere: AssistantEntry[];
+let markedHere: HistoryStep[];
 let remoteBusy: boolean[];
 
 const kinds = () => sent.map((body) => body.kind).filter((kind) => kind !== "hello");
@@ -96,10 +100,13 @@ beforeEach(async () => {
   };
   log = [];
   mirrorOk = true;
+  postFails = false;
+  holdPost = null;
   takenBack = [];
   settingsSaved = null;
   signedOut = null;
   ranHere = [];
+  markedHere = [];
   remoteBusy = [];
   assistant = {
     setParked: (on) => void log.push(on ? "park" : "unpark"),
@@ -108,7 +115,14 @@ beforeEach(async () => {
       log.push(`mirror:${JSON.stringify(value)}`);
       return mirrorOk;
     },
-    takeBack: (back) => void takenBack.push(back),
+    takeBack: (back) => {
+      log.push("takeBack");
+      takenBack.push(back);
+    },
+    noteHistoryStep: (step) => {
+      log.push("step");
+      markedHere.push(step);
+    },
     rehydrateSettings: () => void log.push("settings"),
     onSettingsSaved: (listener) => {
       settingsSaved = listener;
@@ -131,6 +145,8 @@ beforeEach(async () => {
     },
     transport: {
       post: async (message: AssistantMessage) => {
+        if (postFails) throw new Error("no window");
+        if (holdPost) await holdPost(message.body);
         sent.push(message.body);
       },
       onReady: async (handler) => {
@@ -430,8 +446,10 @@ describe("the main window's bridge", () => {
     poppedOut.value = true;
     expect(log).toEqual(["park"]);
     poppedOut.value = false;
-    expect(log).toEqual(["park", "unpark"]);
-    expect(takenBack).toEqual([{ state: null, final: false, busy: null, discard: false }]);
+    expect(log).toEqual(["park", "unpark", "takeBack"]);
+    expect(takenBack).toEqual([
+      { state: null, final: false, busy: null, discard: false, delivered: [] },
+    ]);
   });
 
   it("hands the window the conversation once, after the full context its ready gets", async () => {
@@ -507,7 +525,7 @@ describe("the main window's bridge", () => {
     expect(last()).toMatchObject({ kind: "ack", id: "s-2", ok: false });
     poppedOut.value = false;
     expect(takenBack).toEqual([
-      { state: { version: 1, n: 1 }, final: false, busy: null, discard: false },
+      { state: { version: 1, n: 1 }, final: false, busy: null, discard: false, delivered: [] },
     ]);
   });
 
@@ -518,7 +536,9 @@ describe("the main window's bridge", () => {
     fromAi({ kind: "assistant.state", id: "s-3", state: { version: 1 }, final: true });
     await settle();
     poppedOut.value = false;
-    expect(takenBack).toEqual([{ state: { version: 1 }, final: true, busy: null, discard: false }]);
+    expect(takenBack).toEqual([
+      { state: { version: 1 }, final: true, busy: null, discard: false, delivered: [] },
+    ]);
   });
 
   it("knows a response was in flight when the window went, and says so to this window meanwhile", () => {
@@ -561,8 +581,10 @@ describe("the main window's bridge", () => {
     expect(log).toEqual([]);
     poppedOut.value = true;
     signedOut?.();
-    expect(log).toEqual(["park", "end", "unpark"]);
-    expect(takenBack).toEqual([{ state: null, final: false, busy: null, discard: true }]);
+    expect(log).toEqual(["park", "end", "unpark", "takeBack"]);
+    expect(takenBack).toEqual([
+      { state: null, final: false, busy: null, discard: true, delivered: [] },
+    ]);
   });
 
   const entry = (taskId: string): AssistantEntry => ({ kind: "showAnswer", taskId });
@@ -651,6 +673,157 @@ describe("the main window's bridge", () => {
     signedOut?.();
     await settle();
     expect(ranHere).toEqual([]);
+  });
+
+  const undo = (seq: number, flowId = 3): HistoryStep => ({
+    flowId,
+    action: "undo",
+    description: `AI diff: ${seq}`,
+    seq,
+  });
+  const sentSteps = () =>
+    sent
+      .map((body) =>
+        body.kind === "context" ? (body.patch as AssistantContext).historyStep : null,
+      )
+      .filter((step) => step != null);
+
+  it("holds undos until the window has its conversation, then sends each once, in order, before entries", async () => {
+    poppedOut.value = true;
+    holdAssistantHandoff();
+    await settle();
+    await sendEntryToAiWindow(entry("t1"));
+    state.historyStep = undo(1);
+    state.historyStep = undo(2);
+    await settle();
+    expect(kinds()).toEqual([]);
+    ready?.(AI);
+    // Pressed while the handoff is on its way: it would be overwritten if it went ahead of it.
+    state.historyStep = undo(3);
+    await settle();
+    await settle();
+    expect(kinds()).toEqual(["context", "handoff", "context", "context", "context", "entry"]);
+    expect(sentSteps()).toEqual([undo(1), undo(2), undo(3)]);
+    ready?.(AI);
+    await settle();
+    expect(sentSteps()).toHaveLength(3);
+  });
+
+  it("names the flow of a held undo as a Save As left it", async () => {
+    poppedOut.value = true;
+    holdAssistantHandoff();
+    await settle();
+    state.historyStep = undo(1);
+    state.historyStep = undo(2, 5);
+    sendRekeyToAiWindow({ from: 3, to: 8 });
+    ready?.(AI);
+    await settle();
+    expect(sentSteps()).toEqual([undo(1, 8), undo(2, 5)]);
+  });
+
+  it("marks here, after taking back, an undo a window that never got ready did not take", async () => {
+    poppedOut.value = true;
+    holdAssistantHandoff();
+    await settle();
+    state.historyStep = undo(1);
+    poppedOut.value = false;
+    // This window has the conversation again and marks its own undos.
+    state.historyStep = undo(2);
+    await settle();
+    expect(markedHere).toEqual([undo(1)]);
+    expect(log.slice(-3)).toEqual(["unpark", "takeBack", "step"]);
+
+    // The next window gets the conversation with that undo in it, so nothing is told again.
+    await popOutReady();
+    expect(sentSteps()).toEqual([]);
+    poppedOut.value = false;
+    expect(markedHere).toHaveLength(1);
+  });
+
+  it("takes back every undo sent to the window as delivered, which the window's chat is checked for", async () => {
+    await popOutReady();
+    state.historyStep = undo(1);
+    await settle();
+    fromAi({ kind: "assistant.state", id: "s-1", state: { version: 1 }, final: true });
+    state.historyStep = undo(2);
+    await settle();
+    poppedOut.value = false;
+    expect(takenBack[0].delivered).toEqual([undo(1), undo(2)]);
+    expect(markedHere).toEqual([]);
+  });
+
+  it("sends undos whose post failed again on the next ready, before later ones", async () => {
+    await popOutReady();
+    postFails = true;
+    state.historyStep = undo(1);
+    state.historyStep = undo(2);
+    await settle();
+    postFails = false;
+    expect(sentSteps()).toEqual([]);
+    ready?.(AI);
+    state.historyStep = undo(3);
+    await settle();
+    expect(sentSteps()).toEqual([undo(1), undo(2), undo(3)]);
+  });
+
+  it("sends an undo whose post failed again once the window sends a state", async () => {
+    await popOutReady();
+    postFails = true;
+    state.historyStep = undo(1);
+    await settle();
+    postFails = false;
+    fromAi({ kind: "assistant.state", id: "s-1", state: { version: 1 }, final: false });
+    await settle();
+    expect(sentSteps()).toEqual([undo(1)]);
+  });
+
+  it("keeps the order pressed when two posts fail the other way round", async () => {
+    await popOutReady();
+    const fail: Array<() => void> = [];
+    holdPost = () => new Promise((_, reject) => fail.push(() => reject(new Error("no window"))));
+    state.historyStep = undo(1);
+    state.historyStep = undo(2);
+    await settle();
+    fail[1]();
+    await settle();
+    fail[0]();
+    await settle();
+    holdPost = null;
+    ready?.(AI);
+    await settle();
+    expect(sentSteps()).toEqual([undo(1), undo(2)]);
+  });
+
+  it("holds an undo pressed while the handoff is still going out", async () => {
+    let arrive = (): void => undefined;
+    const tried: unknown[] = [];
+    holdPost = (body) => {
+      tried.push(body.kind);
+      if (body.kind !== "handoff") return undefined;
+      return new Promise<void>((resolve) => (arrive = resolve));
+    };
+    poppedOut.value = true;
+    holdAssistantHandoff();
+    await settle();
+    ready?.(AI);
+    await settle();
+    state.historyStep = undo(1);
+    await settle();
+    expect(tried.at(-1)).toBe("handoff");
+    arrive();
+    await settle();
+    expect(kinds().slice(-2)).toEqual(["handoff", "context"]);
+    expect(sentSteps()).toEqual([undo(1)]);
+  });
+
+  it("drops held undos when the session ends", async () => {
+    poppedOut.value = true;
+    await settle();
+    state.historyStep = undo(1);
+    signedOut?.();
+    expect(markedHere).toEqual([]);
+    await popOutReady();
+    expect(sentSteps()).toEqual([]);
   });
 
   it("needs a new ready after the window went", async () => {

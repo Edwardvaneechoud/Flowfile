@@ -445,7 +445,7 @@ def test_decisions_on_many_changes_each_go_to_the_newest_one_that_waits() -> Non
     assert "What it did: first" in turns[2] and "another flow" in turns[3]
 
 
-def test_the_later_calls_get_the_persons_words_with_a_plan_and_a_smaller_chat_without_one() -> None:
+def test_of_a_long_chat_the_later_calls_get_the_persons_words_where_a_plan_is_enough_else_a_smaller_chat() -> None:
     chat = [
         Turn("user", "An active customer has two or more orders."),
         Turn("assistant", "Understood. " + "r" * 900),
@@ -471,11 +471,13 @@ def test_the_later_calls_get_the_persons_words_with_a_plan_and_a_smaller_chat_wi
 
 
 @pytest.mark.parametrize("unseen", [True, False])
-def test_a_chat_that_fits_goes_to_the_later_calls_of_a_run_without_a_plan_as_the_first_one_read_it(unseen: bool) -> None:
+def test_a_chat_that_fits_goes_to_the_later_calls_of_a_run_as_the_first_one_read_it(unseen: bool) -> None:
     chat = [*_chat(6, "x" * 700), Turn("user", "What is a big order?")]
 
-    assert later_request("go on", chat, unseen).unplanned == agent_prompt("go on", chat, unseen)
-    assert later_request("go on", chat, unseen, since=True).unplanned == follow_up_prompt("go on", chat, unseen)
+    started, followed = (later_request("go on", chat, unseen, since=since) for since in (False, True))
+
+    assert started.planned == started.unplanned == agent_prompt("go on", chat, unseen)
+    assert followed.planned == followed.unplanned == follow_up_prompt("go on", chat, unseen)
 
 
 def test_a_definition_outlasts_the_questions_when_the_persons_words_are_cut() -> None:
@@ -521,6 +523,37 @@ def test_the_last_reply_gets_back_the_room_the_other_replies_leave() -> None:
     ]
 
     assert chat[-1].content in later_request("go on", chat).unplanned
+
+
+@pytest.mark.parametrize("words", [200, 500, 1_900])
+@pytest.mark.parametrize("ending", ["the reply", "thanks", "a short exchange"])
+@pytest.mark.parametrize("bullets", [False, True])
+def test_the_reply_that_do_it_answers_stays_when_the_persons_words_fill_the_room(
+    words: int, ending: str, bullets: bool
+) -> None:
+    orders = [t for i in range(60) for t in (Turn("user", f"Keep column {i}. " + "o" * words), Turn("assistant", "r" * 600))]  # fmt: skip
+    parts = "\n\n- a: the price\n- b: the cost" if bullets else ""
+    reply = Turn("assistant", f"{'w' * 550}{parts}\n\nFormula: [a] * 0.83 - 4.25")
+    after = {"the reply": [], "thanks": [Turn("user", "Thanks.")]}.get(
+        ending, [Turn("user", "Is it common?"), Turn("assistant", "Yes.")]
+    )
+
+    later = later_request("do it", [*orders, Turn("user", "How do I work out the fee?"), reply, *after]).unplanned
+
+    assert reply.content in later and all(turn.content in later for turn in after)
+    assert later.count("Keep column") >= 12 and "Keep column 59." in later
+    assert len(later) < memory.LATER_CHARS + 1_500
+
+
+def test_a_last_reply_too_long_for_its_share_is_cut_to_it_when_the_persons_words_fill_the_room() -> None:
+    orders = [Turn("user", f"Keep column {i}. " + "o" * 300) for i in range(60)]
+    items = "\n".join(f"- part {i} " + "w" * 60 for i in range(5))
+    reply = Turn("assistant", f"{'w' * 1_000} HEAD\n\n{items}\n\n{'t' * 1_500}")
+
+    later = later_request("do it", [*orders, reply]).unplanned
+
+    assert " HEAD" in later and items in later and "t" * 1_000 not in later
+    assert later.count("Keep column") >= 15 and len(later) < memory.LATER_CHARS + 1_500
 
 
 def test_the_persons_words_alone_are_cut_from_the_oldest_and_the_newest_list_stays() -> None:

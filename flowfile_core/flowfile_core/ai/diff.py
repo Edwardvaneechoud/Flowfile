@@ -21,6 +21,7 @@ module exposes.
 from __future__ import annotations
 
 import logging
+import re
 import threading
 import uuid
 from datetime import UTC, datetime
@@ -475,12 +476,10 @@ def bundle_staged_results(staged: list[StagedToolEntry]) -> GraphDiff:
                 )
             )
         elif tool_name == _DELETE_CONNECTION_NAME:
-            connections_removed.append(
-                StagedConnection(
-                    connection=payload.get("delete_connection", {}),
-                    audit_id=entry.audit_id,
-                )
-            )
+            cut = payload.get("delete_connection", {})
+            # A staged connection that is cut again is not made; one staged after the cut is.
+            connections_added = [made for made in connections_added if not _same_ends(made.connection, cut)]
+            connections_removed.append(StagedConnection(connection=cut, audit_id=entry.audit_id))
         elif tool_name.startswith(_GRAPH_PREFIX):
             raise ValueError(f"unsupported graph op for diff staging: {tool_name!r}")
         else:
@@ -514,6 +513,13 @@ def bundle_staged_results(staged: list[StagedToolEntry]) -> GraphDiff:
         warnings=[warning for warnings in told.values() for warning in warnings],
         restaged_node_ids=sorted(restaged),
     )
+
+
+def _same_ends(one: dict[str, Any], other: dict[str, Any]) -> bool:
+    """Whether two staged connections join the same output of one step to the same input of another."""
+    sides = ("output_connection", "input_connection")
+    keys = ("node_id", "connection_class")
+    return all((one.get(s) or {}).get(k) == (other.get(s) or {}).get(k) for s in sides for k in keys)
 
 
 def _in_input_order(additions: list[StagedAddition]) -> list[StagedAddition]:
@@ -556,8 +562,9 @@ def _payload_warnings(payload: dict[str, Any]) -> list[DiffWarning]:
 
 def stranded_steps(flow, diff: GraphDiff) -> list[int]:
     """The steps of the canvas that ``diff`` leaves with no input at all though they have one now: every step they
-    read from is deleted or disconnected, and nothing is connected in its place. Such a step fails on the next run.
-    So is a step that needs two inputs, such as a join, once it loses either of them: the run then leaves it out.
+    read from is deleted or disconnected, and nothing is connected in its place. So is a step that needs two inputs,
+    such as a join, once it loses either of them, and a SQL step left with fewer inputs than its query reads.
+    :func:`stranded_warnings` says what a run does with each.
 
     A step ``diff`` deletes is not listed, nor one it re-connects (a connection it adds, or a change of its settings
     that names another ``depending_on_id``).
@@ -579,7 +586,7 @@ def stranded_steps(flow, diff: GraphDiff) -> list[int]:
         node_id = node.node_id
         if node_id in deleted:
             continue
-        if _loses_one_of_two(node, diff):
+        if _loses_one_of_two(node, diff) or _loses_a_table(node, diff):
             out.append(node_id)
             continue
         if node_id in wired:
@@ -587,10 +594,10 @@ def stranded_steps(flow, diff: GraphDiff) -> list[int]:
         inputs = getattr(node, "node_inputs", None)
         main_ids = [source.node_id for source in getattr(inputs, "main_inputs", None) or []]
         right = getattr(inputs, "right_input", None)
-        source_ids = [*main_ids, *([right.node_id] if right is not None else [])]
         change = repointed.get(node_id)
         if change is not None and _reconnects(change, node_id, main_ids, deleted):
             continue
+        source_ids = [*main_after(change, node_id, main_ids), *([right.node_id] if right is not None else [])]
         if source_ids and all(sid in deleted or (sid, node_id) in cut for sid in source_ids):
             out.append(node_id)
     return out
@@ -631,6 +638,41 @@ def _loses_one_of_two(node: Any, diff: GraphDiff) -> bool:
     return len(filled) == 1
 
 
+_SQL_TEXT_AND_COMMENTS = re.compile(r"'(?:[^']|'')*'|--[^\n]*|/\*.*?\*/", re.DOTALL)
+
+
+def _loses_a_table(node: Any, diff: GraphDiff) -> bool:
+    """Whether ``node`` is a SQL step whose query reads an ``input_N`` it has now and no longer has after ``diff``. The
+    inputs are numbered in order, so with two of them losing either one leaves no ``input_2``."""
+    if getattr(node, "node_type", None) != "sql_query":
+        return False
+    change = next((m for m in diff.modifications if m.node_id == node.node_id), None)
+    settings = change.new_settings if change is not None else node.setting_input.model_dump()
+    code = str((settings.get("sql_query_input") or {}).get("sql_code") or "")
+    code = _SQL_TEXT_AND_COMMENTS.sub(" ", code)
+    read = {int(number) for number in re.findall(r"\binput_(\d+)\b", code)}
+    inputs = node.node_inputs
+    sides = (("input-0", inputs.main_inputs or []), ("input-1", [inputs.right_input]), ("input-2", [inputs.left_input]))
+    held = [(source.node_id, side) for side, sources in sides for source in sources if source is not None]
+
+    def ends(connections: list[StagedConnection]) -> list[tuple[int, str]]:
+        made = [input_schema.NodeConnection.model_validate(c.connection) for c in connections]
+        return [
+            (c.output_connection.node_id, c.input_connection.connection_class)
+            for c in made
+            if c.input_connection.node_id == node.node_id
+        ]
+
+    deleted = {d.delete_node_id for d in diff.deletions}
+    left = list(held)
+    for end in ends(diff.connections_removed):
+        if end in left:
+            left.remove(end)
+    left = [end for end in left if end[0] not in deleted]
+    left += [end for end in dict.fromkeys(ends(diff.connections_added)) if end not in left]
+    return any(len(left) < number <= len(held) for number in read)
+
+
 def _reconnects(change: StagedSettingsUpdate, node_id: int, main_ids: list[int], deleted: set[int]) -> bool:
     """Whether accepting ``change`` connects its node to another step: its ``depending_on_id`` is one the apply
     re-connects to (``handlers.update._new_primary_input``) and that step is not deleted by the same change. A
@@ -640,23 +682,62 @@ def _reconnects(change: StagedSettingsUpdate, node_id: int, main_ids: list[int],
     return wanted is not None and wanted not in deleted
 
 
+def main_after(change: StagedSettingsUpdate | None, node_id: int, main_ids: list[int]) -> list[int]:
+    """The steps the main input of ``node_id`` reads once ``change`` is accepted, given the ones it reads now: the one
+    its new ``depending_on_id`` names when the apply re-connects to it, also one the same diff deletes afterwards."""
+    if change is None:
+        return main_ids
+    named = (settings.get("depending_on_id") for settings in (change.old_settings, change.new_settings))
+    wanted = _new_primary_input(*named, main_ids, node_id)
+    return main_ids if wanted is None else [wanted]
+
+
+def _code_reads_an_input(node: Any, diff: GraphDiff) -> bool:
+    """Whether ``node`` is a Polars code step whose code, as ``diff`` leaves it, cannot run without an input."""
+    from flowfile_core.flowfile.flow_data_engine.polars_code_parser import polars_code_parser
+
+    if getattr(node, "node_type", None) != "polars_code":
+        return False
+    change = next((m for m in diff.modifications if m.node_id == node.node_id), None)
+    settings = {**node.setting_input.model_dump(), **(change.new_settings if change is not None else {})}
+    code = str((settings.get("polars_code_input") or {}).get("polars_code") or "")
+    return polars_code_parser.contract_error(code, 0) is not None
+
+
 def stranded_warnings(flow, diff: GraphDiff) -> list[DiffWarning]:
-    """One ``note`` per step :func:`stranded_steps` finds, naming it as the canvas does."""
+    """One warning per step :func:`stranded_steps` finds, naming it as the canvas does and saying what a run does: a
+    ``will_fail`` for a SQL step whose query reads an input that is gone and for a Polars code step left with no
+    input that its code reads, a ``note`` for any other.
+
+    A run leaves out a step that misses an input its type needs, and every step below it, and still succeeds
+    (``FlowNode.is_correct``, ``skip_rules.classify_graph``). A step whose type can start a flow, such as SQL or code,
+    is run with the inputs it has, so there the run fails when the query or the code reads one that is gone.
+    """
     from flowfile_core.ai.place_record import node_name
 
     out: list[DiffWarning] = []
     for node_id in stranded_steps(flow, diff):
         node = flow.get_node(node_id)
         name = node_name(node)
-        lost = "loses one of its two inputs" if _loses_one_of_two(node, diff) else "is left without an input"
+        kind = "note"
+        lost = "is left without an input by this change"
+        then = "a run will leave it and the steps after it out"
+        if _loses_one_of_two(node, diff):
+            lost = "loses one of its two inputs by this change"
+        elif _loses_a_table(node, diff):
+            kind = "will_fail"
+            lost = "has fewer inputs after this change than its query reads"
+            then = "it will fail when the flow runs"
+        elif _code_reads_an_input(node, diff):
+            kind = "will_fail"
+            then = "it will fail when the flow runs"
+        elif node.accepts_dynamic_inputs or node.node_template.can_be_start:
+            then = "it can fail when the flow runs"
         out.append(
             DiffWarning(
-                kind="note",
+                kind=kind,
                 node_id=node_id,
-                message=(
-                    f"Step {node_id} ({name}) {lost} by this change, so it will fail when the "
-                    "flow runs. Delete it or connect it again."
-                ),
+                message=f"Step {node_id} ({name}) {lost}, so {then}. Delete it or connect it again.",
             )
         )
     return out

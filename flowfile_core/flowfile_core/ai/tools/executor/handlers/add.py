@@ -382,6 +382,7 @@ def _handle_add_node(
     extra_upstream_positions: dict[int, tuple[float, float]] | None = None,
     extra_upstream_schemas: dict[int, Any] | None = None,
     staged_steps: dict[int, dict[str, Any]] | None = None,
+    run_budget: ZeroRowBudget | None = None,
 ) -> ToolExecutionResult:
     # Every audit row this function emits piggybacks on tool_args under
     # the namespaced ``__planner_meta__`` key. Rebind ``redacted_args``
@@ -779,7 +780,8 @@ def _handle_add_node(
     upstream_ids = list(insertion_context.upstream_node_ids)
     if insertion_context.right_input_node_id is not None and insertion_context.right_input_node_id not in upstream_ids:
         upstream_ids.append(insertion_context.right_input_node_id)
-    extra_upstream_schemas = with_steps_below(flow, extra_upstream_schemas, upstream_ids)
+    run_budget = run_budget or ZeroRowBudget()
+    extra_upstream_schemas = with_steps_below(flow, extra_upstream_schemas, upstream_ids, budget=run_budget.for_step())
     upstream_schemas, warnings = _resolve_upstream_schemas(flow, upstream_ids, staged_schemas=extra_upstream_schemas)
 
     formula_rejection = _validate_formula_entries_or_reject(
@@ -822,7 +824,7 @@ def _handle_add_node(
             )
 
     # --- Predict output schema ---
-    node_class = classify_node_type(node_type)
+    node_class = classify_node_type(node_type, settings)
     predicted: list[Any] | None = None
     diff_warnings: list[dict[str, Any]] = []
     if node_class == "dynamic":
@@ -851,7 +853,7 @@ def _handle_add_node(
                 logger.warning("dry-run failed for %s/%s: %s", node_type, settings.node_id, exc)
                 warnings.append(f"kernel dry-run failed: {exc}; output schema deferred")
     else:
-        budget = ZeroRowBudget()
+        budget = run_budget.for_step()
         predicted, problem = predict_schema_checked(
             node_type,
             settings,

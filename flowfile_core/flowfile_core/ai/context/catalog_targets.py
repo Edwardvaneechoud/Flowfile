@@ -35,8 +35,9 @@ _BAD_NAME = re.compile(r"[\\/\x00-\x1f.\"'`]")
 
 
 NO_SCHEMA_HEADING = "## Saving in the catalog"
-"""Above the sentence that says why nothing can be saved, in every message that carries it; the one-call path's
-message has the same heading."""
+"""Above the sentence that says why nothing can be saved, in every message that carries it. Not :data:`HEADING`, the
+heading of the schemas a run may write to: the one-call instructions tell the model to answer when the message has no
+such section."""
 NO_SCHEMA = "There is no catalog schema this person may write to."
 KEPT_ON_A_HUB = (
     "This Flowfile keeps its tables in the catalog of the hub it is connected to, where the assistant does not save. "

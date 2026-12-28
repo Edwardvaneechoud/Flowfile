@@ -641,8 +641,11 @@ def _single_shot_run() -> list[Any]:
     return [*look, _tool("flowfile.graph.add_filter", add, "f"), "Done."]
 
 
-def _requests(client: TestClient, monkeypatch: pytest.MonkeyPatch, replies: list[Any], **body: Any) -> list[str]:
-    """The first user message of every call of a run that answers with ``replies``."""
+def _calls(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, replies: list[Any], **body: Any
+) -> list[tuple[str, str]]:
+    """The surface and the first user message of every call of a run that answers with ``replies``. The call that
+    fills in the settings shares its surface with the one that picks the input, so its message tells them apart."""
     provider = ScriptedProvider(replies)
     monkeypatch.setattr(agent_routes_module, "resolve", lambda *_a, **_kw: provider)
     monkeypatch.setattr(agent_routes_module, "_takes_one_call", lambda *_a, **_kw: False)
@@ -650,7 +653,20 @@ def _requests(client: TestClient, monkeypatch: pytest.MonkeyPatch, replies: list
     response = client.post("/ai/agent/start", json=sent)
     assert response.status_code == 200 and "event: complete" in response.text, response.text
     sessions.clear_for_tests()
-    return [call[1].content for call in provider.calls]
+    texts = [call[1].content for call in provider.calls]
+    fills = [text.startswith("## Your task") for text in texts]
+    return [
+        ("staged_fill_settings" if fill else surface, text)
+        for surface, fill, text in zip(provider.surfaces, fills, texts, strict=True)
+    ]
+
+
+def _requests(client: TestClient, monkeypatch: pytest.MonkeyPatch, replies: list[Any], **body: Any) -> list[str]:
+    return [text for _surface, text in _calls(client, monkeypatch, replies, **body)]
+
+
+_WRITING_CALLS = {"staged_pick_upstream", "staged_fill_settings", "staged_modify"}
+"""The calls that settle what a plan leaves out: the input and the settings."""
 
 
 @pytest.mark.parametrize(
@@ -660,7 +676,7 @@ def _requests(client: TestClient, monkeypatch: pytest.MonkeyPatch, replies: list
         ("agent_complex", _single_shot_run, {}),
     ],
 )
-def test_only_the_call_that_plans_reads_the_chat_and_the_later_ones_the_persons_words(
+def test_only_the_call_that_plans_reads_the_whole_chat_and_the_later_ones_what_they_need(
     authed_client: TestClient,
     registered_flow: FlowGraph,
     monkeypatch: pytest.MonkeyPatch,
@@ -669,15 +685,62 @@ def test_only_the_call_that_plans_reads_the_chat_and_the_later_ones_the_persons_
     extra: dict[str, Any],
 ) -> None:
     chat = _long_chat()
-    plain = _requests(authed_client, monkeypatch, run(), surface=surface, **extra)
-    after = _requests(authed_client, monkeypatch, run(), surface=surface, history=chat, **extra)
+    plain = _calls(authed_client, monkeypatch, run(), surface=surface, **extra)
+    after = _calls(authed_client, monkeypatch, run(), surface=surface, history=chat, **extra)
 
-    assert len(plain) == len(after) >= 4
-    assert "REPLY 2: " in after[0] and len(after[0]) > len(plain[0]) + 20_000
-    for alone, with_chat in zip(plain[1:], after[1:], strict=True):
+    assert [call[0] for call in plain] == [call[0] for call in after] and len(plain) >= 4
+    assert "REPLY 2: " in after[0][1] and len(after[0][1]) > len(plain[0][1]) + 20_000
+    for (_, alone), (call, with_chat) in zip(plain[1:], after[1:], strict=True):
+        reads_replies = surface == "agent_complex" or call in _WRITING_CALLS
         assert DEFINITION in with_chat and "keep the EU rows" in with_chat
-        assert len(with_chat) < len(alone) + (3_000 if surface == "agent_staged" else LATER_CHARS + 1_500)
-        assert ("REPLY 29: " in with_chat) is (surface == "agent_complex")
+        assert len(with_chat) < len(alone) + (LATER_CHARS + 1_500 if reads_replies else 3_000)
+        assert ("REPLY 29: " in with_chat) is reads_replies
+
+
+FORMULA = 'if [region] = "EU" then 137.5 * 0.83 else 4.25 endif'
+_FORMULA_PLAN = "## Proposed changes\n\n1. formula \u2014 add the fee of each region\n"
+
+
+@pytest.mark.parametrize("surface", ["agent_staged", "agent_live"])
+@pytest.mark.parametrize(("exchanges", "words"), [(1, 0), (30, 0), (20, 500)])
+@pytest.mark.parametrize("change", ["add", "modify"])
+def test_the_calls_that_write_after_a_plan_read_the_formula_the_assistant_gave(
+    authed_client: TestClient,
+    registered_flow: FlowGraph,
+    monkeypatch: pytest.MonkeyPatch,
+    change: str,
+    exchanges: int,
+    words: int,
+    surface: str,
+) -> None:
+    """A plan holds no expression, so "do it" after a reply that gave one left the model to invent the numbers, also
+    when the person's own words (``words`` more in each of their turns) fill the room of a later call."""
+    more = " Keep that one as it is. " + "o" * words if words else ""
+    history = [
+        *({**turn, "content": turn["content"] + more * (turn["role"] == "user")} for turn in _long_chat(exchanges)),
+        {"role": "user", "content": "How do I work out the fee?"},
+        {"role": "assistant", "content": f"{'It depends on the region. ' * 22}Formula step: {FORMULA}"},
+    ]
+    add = [
+        _tool("flowfile.meta.pick_upstream", {"upstream_node_ids": [1], "rationale": "x"}, "b"),
+        _tool("flowfile.graph.add_formula", {"function": FORMULA, "output_column_name": "fee"}, "c"),
+    ]
+    modify = [_tool("flowfile.meta.classify_intent", {"op_kind": "modify", "rationale": "x"}, "b"), "Changed."]
+    plan = _FORMULA_PLAN if change == "add" else _FORMULA_PLAN.replace("1. formula", "1. modify manual_input#1")
+    replies = [
+        _tool("flowfile.meta.emit_plan", {"plan": plan, "rationale": "the plan"}, "a"),
+        *(add if change == "add" else modify),
+        _tool("flowfile.meta.classify_intent", {"op_kind": "other", "rationale": "All done."}, "d"),
+    ]
+
+    first, *later = _calls(authed_client, monkeypatch, replies, surface=surface, prompt="do it", history=history)
+
+    wrote = {"staged_pick_upstream", "staged_fill_settings"} if change == "add" else {"staged_modify"}
+    assert FORMULA not in plan and FORMULA in first[1]
+    assert wrote <= {call for call, _ in later}
+    for call, text in later:
+        assert (FORMULA in text) is (call in _WRITING_CALLS or exchanges == 1), call
+        assert len(text) < LATER_CHARS + 2_500
 
 
 def test_a_run_without_a_plan_stage_reads_the_chat_in_its_first_call(
@@ -787,10 +850,10 @@ def test_an_early_definition_reaches_the_calls_after_the_plan(
     definition = "Big means 731 or more."
     history = [{"role": "user", "content": definition}, {"role": "assistant", "content": "Noted."}, *_ORDERS]
 
-    texts = _requests(authed_client, monkeypatch, _staged_run(), surface="agent_staged", history=history)
+    calls = _calls(authed_client, monkeypatch, _staged_run(), surface="agent_staged", history=history)
 
-    assert len(texts) >= 4 and all(definition in text for text in texts)
-    assert all("I staged a change" not in text for text in texts[1:])
+    assert len(calls) >= 4 and all(definition in text for _, text in calls)
+    assert all("I staged a change" not in text for call, text in calls[1:] if call not in _WRITING_CALLS)
 
 
 def test_a_follow_up_plans_with_the_whole_chat_and_its_later_calls_do_not_repeat_it(
@@ -856,6 +919,47 @@ def test_a_run_reads_a_wiring_order_and_a_column_name_in_the_persons_own_words_o
     assert staged["flowfile.graph.add_formula"]["function"]["field"]["name"] == "derived"
     assert "flowfile.graph.add_manual_input" in staged
     assert "stage_advanced" in response.text and "single_stage_op" not in response.text
+
+
+def test_a_follow_ups_own_column_name_wins_over_the_older_requests(
+    authed_client: TestClient, registered_flow: FlowGraph, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def adds_a_formula(expression: str) -> list[Any]:
+        return [
+            _tool("flowfile.meta.classify_intent", {"op_kind": "add", "rationale": "x"}, "a"),
+            _tool("flowfile.meta.pick_node_type", {"node_type": "formula", "rationale": "x"}, "b"),
+            _tool("flowfile.meta.pick_upstream", {"upstream_node_ids": [1], "rationale": "x"}, "c"),
+            _tool("flowfile.graph.add_formula", {"function": expression}, "d"),
+            _tool("flowfile.meta.classify_intent", {"op_kind": "other", "rationale": "Done."}, "e"),
+            "Done.",
+        ]
+
+    provider = ScriptedProvider(adds_a_formula("uppercase([region])"))
+    monkeypatch.setattr(agent_routes_module, "resolve", lambda *_a, **_kw: provider)
+    monkeypatch.setattr(agent_routes_module, "_takes_one_call", lambda *_a, **_kw: False)
+
+    def name_of_the_formula() -> str:
+        [staged] = sessions.get_session("latest-name").staged_results
+        return staged.staged_node_payload["settings"]["function"]["field"]["name"]
+
+    body = {"flow_id": 1, "prompt": "add the region in capitals as shout", "surface": "agent_staged"}
+    body |= {"provider": "openai", "skip_plan": True, "session_id": "latest-name"}
+    assert authed_client.post("/ai/agent/start", json=body).status_code == 200
+    assert name_of_the_formula() == "shout"
+
+    asked = [
+        ("user_message", "add the region in small letters\nand save it as whisper", "whisper"),
+        ("user_message", "do it again, same as before", "whisper"),
+        ("rejected_diff", "save it as murmur", "murmur"),
+        ("rejected_diff", "the result is not as expected", "whisper"),
+        ("user_message", "call it gross instead", "gross"),
+    ]
+    for action, message, name in asked:
+        provider.replies = adds_a_formula("lowercase([region])")
+        sent = {"action": action, "message": message}
+        response = authed_client.post("/ai/agent/latest-name/followup", json=sent)
+        assert response.status_code == 200, response.text
+        assert name_of_the_formula() == name
 
 
 # Resume

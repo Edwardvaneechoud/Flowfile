@@ -9,7 +9,8 @@ definition not in ``flow.nodes``. These helpers serialise the staged
 so the predictor's Tier 0a lookup can resolve them.
 
 :func:`predict_again_below` keeps those columns right when a step above
-them changes later, and :func:`kept_with_staged` names what the staged
+them changes later, :func:`staged_inputs` says what a step reads once the
+staged connections are made, and :func:`kept_with_staged` names what the staged
 steps derive from a column kept from AI.
 """
 
@@ -25,6 +26,7 @@ from flowfile_core.ai import data_rule, sessions
 from ._internal import _ADD_PREFIX
 
 if TYPE_CHECKING:
+    from flowfile_core.ai.tools.predictor import ZeroRowBudget
     from flowfile_core.flowfile.flow_graph import FlowGraph
 
 logger = logging.getLogger(__name__)
@@ -80,7 +82,7 @@ def _staged_dict_to_flowfile_column(col: dict[str, Any]) -> Any:
 
 
 def _collect_staged_upstream_schemas(
-    session: sessions.AgentSession,
+    session: sessions.AgentSession, flow: FlowGraph | None = None, *, run_budget: ZeroRowBudget | None = None
 ) -> dict[int, list[Any]]:
     """Build ``{node_id: list[FlowfileColumn-like]}`` for every prior
     in-batch staged ``add_*`` whose predicted output schema is known, and
@@ -91,6 +93,11 @@ def _collect_staged_upstream_schemas(
     known, so nothing below it is judged by its old columns. The latest
     change per step counts, and a reverted one has left
     ``session.staged_results``.
+
+    With ``flow`` the staged connections count too: a step they give other
+    inputs (:func:`staged_inputs`), and every step below it, has the columns
+    it gets from those inputs. That predicts, so call it in a thread, and at
+    every tool call: ``run_budget``, the run's own, keeps what the worker answered.
 
     Mirrors :func:`_collect_staged_upstream_positions`'s shape (same
     walk over ``session.staged_results``) so the executor receives a
@@ -123,7 +130,119 @@ def _collect_staged_upstream_schemas(
         cols = [_staged_dict_to_flowfile_column(c) for c in preds if isinstance(c, dict)]
         if cols:
             out[int(nid)] = cols
+    if flow is not None and (rewired := staged_inputs(session, flow)):
+        try:
+            _predict_below(flow, _once_accepted(flow, session.staged_results), out, set(rewired), run_budget)
+        except Exception:  # noqa: BLE001
+            logger.warning("planner: columns below staged connections were not worked out", exc_info=True)
     return out
+
+
+def _once_accepted(flow: FlowGraph, staged_results: list[Any], *, changes: bool = True) -> Any:
+    """The steps and their inputs once the staged work is accepted, as the canvas then has them: an input that is
+    deleted is gone, and where only one input fits a new connection counts and not the one before it, whose
+    disconnection may still be to come. Without ``changes`` the staged settings changes are left out."""
+    from flowfile_core.ai import diff, diff_checks
+    from flowfile_core.configs.node_store import node_dict
+
+    graph_diff = diff.bundle_staged_results(staged_results)
+    if not changes:
+        graph_diff.modifications = []
+    proposed = diff_checks._proposed(flow, graph_diff)
+    newest = {(target, handle): source for source, target, handle in _ends(graph_diff.connections_added)}
+    for node_id, step in proposed.steps.items():
+        template = node_dict.get(step.node_type)
+        for handle, sources in proposed.inputs[node_id].items():
+            takes_one = handle != "input-0" or (template is not None and template.input <= 2)
+            if takes_one and (node_id, handle) in newest:
+                sources[:] = [newest[node_id, handle]]
+            sources[:] = [source for source in sources if source in proposed.steps]
+    return proposed
+
+
+def _ends(connections: list[Any]) -> list[tuple[int, int, str]]:
+    """The source, target and input handle of each staged connection."""
+    from flowfile_core.schemas.input_schema import NodeConnection
+
+    made = [NodeConnection.model_validate(c.connection) for c in connections]
+    return [
+        (c.output_connection.node_id, c.input_connection.node_id, c.input_connection.connection_class) for c in made
+    ]
+
+
+def staged_inputs(session: sessions.AgentSession, flow: FlowGraph) -> dict[int, dict[str, list[int]]]:
+    """What every step reads, by input handle, whose inputs the session's staged connections, disconnections and
+    deletions change. A step they leave alone is not in it, nor one with an input per slot (Run Flow). An input that a
+    staged settings change names is not counted: the next change of that step replaces it. Never raises."""
+    from flowfile_core.ai import diff
+
+    try:
+        graph_diff = diff.bundle_staged_results(session.staged_results)
+        gone = {d.delete_node_id for d in graph_diff.deletions}
+        touched = {target for _, target, _ in _ends([*graph_diff.connections_added, *graph_diff.connections_removed])}
+        if gone:
+            touched |= {node.node_id for node in flow.nodes if gone.intersection(node.node_inputs.input_ids)}
+        if not touched:
+            return {}
+        proposed = _once_accepted(flow, session.staged_results, changes=False)
+        by_slot = {node.node_id for node in flow.nodes if node.accepts_dynamic_inputs}
+        return {
+            node_id: {handle: list(sources) for handle, sources in proposed.inputs[node_id].items()}
+            for node_id in touched - by_slot
+            if node_id in proposed.steps
+        }
+    except Exception:  # noqa: BLE001
+        logger.warning("planner: staged connections were not followed", exc_info=True)
+        return {}
+
+
+def _predict_below(
+    flow: FlowGraph,
+    proposed: Any,
+    columns_of: dict[int, list[Any]],
+    moved: set[int],
+    run_budget: ZeroRowBudget | None = None,
+    *,
+    settled: int | None = None,
+) -> set[int]:
+    """Put in ``columns_of`` the columns of every step in ``moved`` and every step below one, in order, over the
+    inputs ``proposed`` gives it; an empty list for one whose columns cannot be told. ``settled`` is a step whose
+    columns are right already. Returns the steps looked at, ``settled`` included."""
+    from flowfile_core.ai import diff_checks
+    from flowfile_core.ai.tools.predictor import (
+        ZeroRowBudget,
+        _resolve_upstream_schemas,
+        predict_schema_checked,
+        with_steps_below,
+    )
+    from flowfile_core.configs.node_store import node_dict
+
+    budget = (run_budget or ZeroRowBudget()).for_step()
+    looked_at = set() if settled is None else {settled}
+    for step in diff_checks._in_order(proposed):
+        inputs = proposed.inputs[step.node_id]
+        right = inputs["input-1"]
+        ids = [*inputs["input-0"], *right]
+        if step.node_id == settled or not (step.node_id in moved or looked_at.intersection(ids)):
+            continue
+        looked_at.add(step.node_id)
+        template = node_dict.get(step.node_type)
+        needed = 1 if template is None or template.multi else template.min_inputs or template.input
+        above = with_steps_below(flow, columns_of, ids, budget=budget)
+        known, _ = _resolve_upstream_schemas(flow, ids, staged_schemas=above)
+        columns = None
+        if step.setting_input is not None and len(ids) >= needed and len(known) == len(set(ids)):
+            columns, _ = predict_schema_checked(
+                step.node_type,
+                step.setting_input,
+                known,
+                main_input_node_ids=inputs["input-0"],
+                right_input_node_id=right[0] if right else None,
+                flow=flow,
+                budget=budget,
+            )
+        columns_of[step.node_id] = columns or []
+    return looked_at
 
 
 def _step_id(entry: Any) -> int | None:
@@ -138,7 +257,9 @@ def _step_id(entry: Any) -> int | None:
     return node_id if isinstance(node_id, int) else None
 
 
-def predict_again_below(session: sessions.AgentSession, flow: FlowGraph, node_id: int) -> None:
+def predict_again_below(
+    session: sessions.AgentSession, flow: FlowGraph, node_id: int, *, run_budget: ZeroRowBudget | None = None
+) -> None:
     """Work out again the columns of every staged step and every staged change below ``node_id``, whose settings a
     run just changed: they were predicted over the columns it had before, and a step added on one of them would be
     judged by names that are gone.
@@ -147,38 +268,15 @@ def predict_again_below(session: sessions.AgentSession, flow: FlowGraph, node_id
     the columns on the staged payloads (``session.staged_results``). A step whose columns cannot be told any more has
     none there, so nothing below it is judged by the old ones. Never raises. Predicts, so call it in a thread.
     """
-    from flowfile_core.ai import diff, diff_checks
-    from flowfile_core.ai.tools.predictor import (
-        _resolve_upstream_schemas,
-        predict_schema_checked,
-        schema_to_dict_list,
-        with_steps_below,
-    )
+    from flowfile_core.ai.tools.predictor import schema_to_dict_list
 
     staged = [entry for entry in session.staged_results if _step_id(entry) not in (None, node_id)]
     if not staged:
         return
     try:
-        proposed = diff_checks._proposed(flow, diff.bundle_staged_results(session.staged_results))
-        columns_of: dict[int, list[Any]] = _collect_staged_upstream_schemas(session)
-        moved = {node_id}
-        for step in diff_checks._in_order(proposed):
-            main, right = proposed.inputs[step.node_id]["input-0"], proposed.inputs[step.node_id]["input-1"]
-            ids = [*main, *right]
-            if step.node_id == node_id or not moved.intersection(ids):
-                continue
-            moved.add(step.node_id)
-            known, _ = _resolve_upstream_schemas(flow, ids, staged_schemas=with_steps_below(flow, columns_of, ids))
-            columns = None
-            if step.setting_input is not None and len(known) == len(set(ids)):
-                columns, _ = predict_schema_checked(
-                    step.node_type,
-                    step.setting_input,
-                    known,
-                    right_input_node_id=right[0] if right else None,
-                    flow=flow,
-                )
-            columns_of[step.node_id] = columns or []
+        columns_of = _collect_staged_upstream_schemas(session, flow, run_budget=run_budget)
+        proposed = _once_accepted(flow, session.staged_results)
+        moved = _predict_below(flow, proposed, columns_of, set(), run_budget, settled=node_id)
         for entry in staged:
             if _step_id(entry) in moved:
                 listed = schema_to_dict_list(columns_of[_step_id(entry)] or None)

@@ -16,37 +16,109 @@ from __future__ import annotations
 
 import json
 import re
+from collections.abc import Sequence
 from typing import Any
 
-_FORMULA_NAME_PATTERNS: tuple[tuple[str, int], ...] = (
-    (r"\bas\s+([A-Za-z_][A-Za-z0-9_]*)\b", 1),
-    (r"\ba\s+([A-Za-z_][A-Za-z0-9_]*)\s+column\b", 1),
-    (r"\bcolumn\s+(?:called|named)\s+([A-Za-z_][A-Za-z0-9_]*)\b", 1),
-    (r"\bnew\s+column\s+([A-Za-z_][A-Za-z0-9_]*)\b", 1),
+_WORD = r"(?P<name>[A-Za-z_][A-Za-z0-9_]*)\b(?P=quote)"
+_NAME = rf"""(?P<quote>[`"']?){_WORD}"""
+# After "as" single and double quotes mostly hold a value ("as 'high'"), so only backticks mark a name there.
+_NAME_AFTER_AS = rf"(?P<quote>`?){_WORD}"
+_NOT_A_NAME = frozenset(
+    "new column data a an the in on of by for from to with is it this that before after well usual and or but so if "
+    "not no like again instead please something anything else differently whatever my your our their its too better "
+    "using".split()
 )
+# Words for an earlier request or a type ("as above", "as text"); "a column called last" is still a name.
+_POINTS_ELSEWHERE = _NOT_A_NAME | frozenset(
+    "above below earlier previous previously last always follows soon long much many i you we they requested asked "
+    "discussed mentioned described shown needed possible separate text string number integer".split()
+)
+# In a later message also kinds of values and files, and words for how a column is made ("as currency", "as agreed").
+_KIND_OR_MANNER = _POINTS_ELSEWHERE | frozenset(
+    "strings numbers integers numeric int float double decimal decimals date dates datetime time boolean bool currency "
+    "money percent percentage null nulls none empty zero one csv json excel xlsx parquet file table agreed given known "
+    "said told written seen per some other another extra additional similar different single second third normal "
+    "necessary appropriate useful helper simple own there here now then default missing positive negative nullable "
+    "lowercase uppercase input output".split()
+)
+_ASIDE = r"(?:instead|please|now|again|too|and|or|but|then|not|for)\b"
+_ENDS_CLAUSE = rf"(?=\s*(?:$|[.,;:!?)\n]|{_ASIDE}))"
+_COLUMN = r"(?:(?:the|this|that)\s+(?:new\s+|output\s+)?(?:column|result|field)|it|this|that)"
+_MAKES = (
+    r"\b(?:add|save|store|put|write|keep|create|return|output|label|compute|calculate|derive|do|round|multiply|divide|"
+    r"subtract|sum|lowercase|uppercase)\b"
+)
+# Wordings that give a column its name in any message, each with the words that are no name where it matches.
+_NAMING_PATTERNS: tuple[tuple[re.Pattern[str], frozenset[str]], ...] = tuple(
+    (re.compile(pattern, re.IGNORECASE), no_names)
+    for pattern, no_names in (
+        (rf"(?<!not )(?<!n't )(?<!never )\b(?:re)?name\s+{_COLUMN}\s+(?:(?:to|as)\s+)?{_NAME}", _NOT_A_NAME),
+        (rf"(?<!not )(?<!n't )(?<!never )\bcall\s+{_COLUMN}\s+{_NAME}", _NOT_A_NAME),
+        (rf"\b(?:column|(?:should|must|has\s+to)\s+be)\s+(?:called|named)\s+{_NAME}", _NOT_A_NAME),
+        (rf"\bas\s+(?P<quote>`){_WORD}", frozenset()),
+        (rf"\b(?:save|store|label)\s+{_COLUMN}\s+as\s+{_NAME_AFTER_AS}", _KIND_OR_MANNER),
+    )
+)
+# In a message after the first only where the words around it say a column is made and named.
+_LATER_PATTERNS = _NAMING_PATTERNS + tuple(
+    (re.compile(pattern, re.IGNORECASE), _KIND_OR_MANNER)
+    for pattern in (
+        rf"{_MAKES}(?:(?!\bsame\s+(?:\w+\s+)?as\b)(?:[^.,;:!?\n]|[.,](?=\d))){{0,200}}?\bas\s+{_NAME_AFTER_AS}{_ENDS_CLAUSE}",
+        rf"\b(?:add|create)\s+an?\s+(?:new\s+)?{_NAME}\s+column\b",
+        rf"\bnew\s+column\s+{_NAME}{_ENDS_CLAUSE}",
+    )
+)
+_FIRST_PATTERNS = _NAMING_PATTERNS + tuple(
+    (re.compile(pattern, re.IGNORECASE), no_names)
+    for pattern, no_names in (
+        (rf"\bas\s+{_NAME_AFTER_AS}", _POINTS_ELSEWHERE),
+        (rf"\ba\s+{_NAME}\s+column\b", _POINTS_ELSEWHERE),
+        (rf"\bnew\s+column\s+{_NAME}", _NOT_A_NAME),
+    )
+)
+# "as suggested", "a rounded column": how a column is made, never where a message says what it is called.
+_PARTICIPLE = re.compile(r"[a-z]{2,}[^e\W]ed", re.IGNORECASE)
 
 
-def _derive_formula_output_column_name(user_prompt: str) -> str:
+def _named_column(text: str, patterns: tuple[tuple[re.Pattern[str], frozenset[str]], ...]) -> str | None:
+    """The column name ``text`` gives in one of ``patterns``, the first that gives one."""
+    for pattern, no_names in patterns:
+        for m in pattern.finditer(text):
+            name = m["name"]
+            manner = no_names is _KIND_OR_MANNER and _PARTICIPLE.fullmatch(name)
+            if m["quote"] or not (manner or name.lower() in no_names):
+                return name
+    return None
+
+
+def _derive_formula_output_column_name(user_prompt: str | Sequence[str]) -> str:
     """Best-effort extraction of the user's intended output-column name
     for the formula bare-string coercion. Falls back to ``"derived"``
     when no recognizable pattern fires.
+
+    ``user_prompt`` is one message, or the person's messages with the latest
+    first: the first message that names a column wins, so a follow-up is not
+    answered with an older request's name. A stopword (*"as before"*, *"same
+    as above"*) counts as a name only in backticks or quotes.
+
+    The message a run started on is read loosely, since nothing else can name
+    the column. A later one mostly says what to do differently (*"the result
+    is not as expected"*, *"a rounded column"*), so it names a column only in
+    words that make or name one (:data:`_LATER_PATTERNS`); otherwise the older
+    name stays.
     """
-    text = (user_prompt or "").strip()
-    if not text:
-        return "derived"
-    for pattern, group in _FORMULA_NAME_PATTERNS:
-        m = re.search(pattern, text, flags=re.IGNORECASE)
-        if m is not None:
-            candidate = m.group(group)
-            if candidate and candidate.lower() not in {"new", "column", "data"}:
-                return candidate
+    messages = [user_prompt] if isinstance(user_prompt, str) else list(user_prompt or ())
+    for i, text in enumerate(messages, start=1):
+        patterns = _FIRST_PATTERNS if i == len(messages) else _LATER_PATTERNS
+        if (name := _named_column(text or "", patterns)) is not None:
+            return name
     return "derived"
 
 
 def _coerce_formula_bare_string_args(
     tool_args: dict[str, Any],
     *,
-    user_prompt: str,
+    user_prompt: str | Sequence[str],
 ) -> dict[str, Any]:
     """Auto-coerce the LLM's *bare-expression-string* shape for
     ``add_formula`` at agent_staged ``fill_settings``.
@@ -67,8 +139,8 @@ def _coerce_formula_bare_string_args(
       the value is a non-empty string (the formula text).
     * Synthesize ``{"field": {"name": <derived>, "data_type":
       "String"}, "function": <the string>}``.
-    * ``field.name`` is derived from the user prompt (best-effort
-      extraction of *"as <name>"* / *"a <name> column"*); falls
+    * ``field.name`` is derived from the user prompt, the latest
+      message first (best-effort extraction of *"as <name>"* / *"a <name> column"*); falls
       back to ``"derived"`` so the user can rename in the diff
       review.
     * The result is the OUTER envelope (``{"function": {...}}``).

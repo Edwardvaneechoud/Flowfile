@@ -202,6 +202,7 @@ beforeEach(async () => {
       exportState: () => ({}),
       mirror: () => true,
       takeBack: () => undefined,
+      noteHistoryStep: () => undefined,
       rehydrateSettings: () => undefined,
       onSettingsSaved: () => () => undefined,
       setRemoteBusy: () => undefined,

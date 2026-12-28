@@ -668,6 +668,61 @@ async def test_the_router_reads_more_of_a_long_chat_on_a_cloud_model_and_is_told
     assert sent["local"][0].content == sent["fake"][0].content
 
 
+def _most_tokens(messages: list[Message]) -> float:
+    """The most tokens the on-device request can take: our instructions and note at the rate they count at, the chat
+    and the message as they count (:func:`test_typed_text_counts_at_no_less_than_the_model_reads`), and what the
+    template writes around each earlier turn."""
+    typed = sum(intent_router._typed_tokens(m.content) for m in [*messages[1:-2], messages[-1]])
+    ours = len(messages[0].content) + len(messages[-2].content)
+    return ours / intent_router.LOCAL_FIXED_CHARS_PER_TOKEN + typed + 5 * len(messages[1:-2])
+
+
+_PROSE = "Can you add up the revenue per region, and then show the ten customers with the highest value? "
+
+
+@pytest.mark.parametrize(
+    ("text", "tokens"),
+    [
+        (_PROSE * 10, 201),
+        ("Kun je de omzet per regio optellen en de lege regels verwijderen? " * 10, 152),
+        ("Bitte die Lieferverzögerungen getrennt auflisten, mit den Rückerstattungen. " * 10, 201),
+        ("17,482.10,NORTH,2024-03-11\n" * 50, 1150),
+        ("3f2b8c1e-9a4d-4e77-b1c0-5d2e8f6a7b90\n" * 20, 720),
+        ("[amount] * 1.21\nif [region] == 'EU' then 1 else 0 endif\n" * 20, 520),
+        ("w" * 380, 190),
+        ("12 " * 200, 600),
+    ],
+)
+def test_typed_text_counts_at_no_less_than_the_model_reads(text: str, tokens: int) -> None:
+    """``tokens`` is what Qwen3.5's vocabulary makes of the text; words may count at most twice that."""
+    counted = intent_router._typed_tokens(text)
+    assert tokens <= counted
+    assert len(text) / tokens < 3 or counted <= 2 * tokens
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("has_flow", "page", "length"), [(True, "designer", 3_000), (False, None, 5_000), (False, None, 8_000)]
+)
+async def test_a_long_message_in_words_and_the_chat_before_it_go_whole_on_the_on_device_model(
+    monkeypatch: pytest.MonkeyPatch, has_flow: bool, page: str | None, length: int
+) -> None:
+    from flowfile_core.ai.local_model import manager
+
+    monkeypatch.setattr(manager, "get_ctx_size", lambda: 16_384)
+    provider = _FakeProvider(content=_payload("build", 0.9, "..."))
+    provider.name = "local"
+    history = [Message(role="user", content=(_PROSE * 4)[:380]) for _ in range(20)]
+    message = (_PROSE * 90)[:length]
+
+    await classify_intent(message, history=history, provider=provider, has_flow=has_flow, page_name=page)
+
+    messages = provider.last_call_kwargs["messages"]
+    assert messages[-1].content == message.strip()
+    assert sum(len(m.content) for m in messages[1:-2]) > 3_000
+    assert _most_tokens(messages) <= 16_384 - intent_router.DEFAULT_MAX_TOKENS
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("window", "message", "fits"),
@@ -687,13 +742,13 @@ async def test_the_on_device_chat_is_sized_from_the_models_window(
     await classify_intent(message, history=history, provider=provider, has_flow=True, page_name="designer", sent=sent)
 
     messages = provider.last_call_kwargs["messages"]
-    size = sum(len(m.content) for m in messages)
+    size = _most_tokens(messages)
     chat = sum(len(turn.content) for turn in sent)
-    room = (window - intent_router.DEFAULT_MAX_TOKENS) * intent_router.LOCAL_CHARS_PER_TOKEN
+    room = window - intent_router.DEFAULT_MAX_TOKENS
     assert [m.content for m in messages[1:-2]] == [turn.content for turn in sent]
     # what is said last always goes, at an old reply's length; anything more only where the window has it
     assert 0 < chat <= intent_router.LOCAL_HISTORY_CHARS and sent[-1].content.startswith("24 ")
-    assert size <= room or chat <= memory.OLD_REPLY_CHARS
+    assert size <= room or (window == 8_192 and chat <= memory.OLD_REPLY_CHARS)
     assert (chat > 3_000) is fits
 
 
@@ -705,10 +760,10 @@ async def test_a_message_the_on_device_window_cannot_hold_goes_without_its_middl
 ) -> None:
     from flowfile_core.ai.local_model import manager
 
-    window = 16_384 if turns else 13_000
+    window = 16_384 if turns else 14_500
     monkeypatch.setattr(manager, "get_ctx_size", lambda: window)
     history = [Message(role="user", content=f"{i} " + "w" * 380) for i in range(turns)]
-    message = "Clean this list: " + "row, " * 1_990 + "and add it as a step."
+    message = "Clean this list: " + "1,7," * 1_990 + "and add it as a step."
 
     async def sent(name: str, text: str) -> list[Message]:
         provider = _FakeProvider(content=_payload("build", 0.9, "..."))
@@ -718,13 +773,61 @@ async def test_a_message_the_on_device_window_cannot_hold_goes_without_its_middl
 
     messages = await sent("local", message)
     said = messages[-1].content
-    room = (window - intent_router.DEFAULT_MAX_TOKENS) * intent_router.LOCAL_CHARS_PER_TOKEN
-    assert sum(len(m.content) for m in messages) <= room
+    assert _most_tokens(messages) <= window - intent_router.DEFAULT_MAX_TOKENS
     assert intent_router.LOCAL_MESSAGE_CHARS <= len(said) < len(message)
     assert said.startswith("Clean this list: ") and said.endswith("and add it as a step.")
     assert "\n(The middle of this message is left out.)\n" in said
     assert (await sent("local", message[:900]))[-1].content == message[:900]
     assert (await sent("openai", message))[-1].content == message
+
+
+_THREE_IDEAS = "Here are three ideas for this flow:\n\n" + "\n".join(
+    f"{i}. **{name}**: {'; '.join(['group the rows, sum what each one adds up to and keep the ten highest'] * 2)}"
+    for i, name in enumerate(("Total per city", "Top customers", "Late orders"), start=1)
+)
+
+
+@pytest.mark.asyncio
+async def test_the_on_device_router_sees_the_whole_list_the_message_picks_from(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A flow open, a catalog step selected and a file attached, at the default window: the page's rules, the rules on
+    a selection and the one on steps all go, and counted at 3 characters a token they left the chat 240."""
+    from flowfile_core.ai.local_model import manager
+
+    monkeypatch.setattr(manager, "get_ctx_size", lambda: 16_384)
+    provider = _FakeProvider(content=_payload("build", 0.9, "..."))
+    provider.name = "local"
+    history = [Message(role="user", content="what can I do with this?"), Message(role="assistant", content=_THREE_IDEAS)]
+
+    await classify_intent(
+        "build the third one", history=history, provider=provider, has_flow=True, page_name="designer",
+        page_kinds=["table"], selected_nodes=1, sources_in_context=1, files_in_context=1, steps_addable=False,
+    )  # fmt: skip
+
+    messages = provider.last_call_kwargs["messages"]
+    assert [m.content for m in messages[1:-2]] == [turn.content for turn in history]
+    assert "3. **Late orders**" in messages[2].content
+    note = messages[-2].content
+    assert "SELECTED STEP RULE." in note and "STEPS RULE." in note and "attached files" in note
+    assert _most_tokens(messages) <= 16_384 - intent_router.DEFAULT_MAX_TOKENS
+
+
+@pytest.mark.asyncio
+async def test_a_chat_of_very_many_one_word_turns_stays_in_the_on_device_window(monkeypatch: pytest.MonkeyPatch) -> None:
+    from flowfile_core.ai.local_model import manager
+
+    monkeypatch.setattr(manager, "get_ctx_size", lambda: 16_384)
+    provider = _FakeProvider(content=_payload("build", 0.9, "..."))
+    provider.name = "local"
+    history = [Message(role=role, content="12") for role in ("user", "assistant")] * 250
+
+    await classify_intent(
+        "build the third one", history=history, provider=provider, has_flow=True, page_name="designer",
+        page_kinds=["table"], selected_nodes=1, sources_in_context=1, files_in_context=1, steps_addable=False,
+    )  # fmt: skip
+
+    messages = provider.last_call_kwargs["messages"]
+    assert _most_tokens(messages) <= 16_384 - intent_router.DEFAULT_MAX_TOKENS
+    assert "earlier messages are left out" in messages[-2].content
 
 
 _ALWAYS = (

@@ -87,9 +87,9 @@ A run that only adds steps (``session.adds_only``: a question about the data, an
 out) keeps every canvas cell as it is, whatever the reply leaves out, reuses the name of or names on its removes
 line, and refuses a change that would still remove or alter one; when the reply left a step out or reused its name,
 the change says in the app's words that every step stays, since the script's comment may describe the removal. A step
-the change adds never takes the name of a step that stays. Such a run comes here also when steps are picked on the
-canvas (any other run with a pick takes the stages): the message then names, in the app's words, the statements that
-hold the picked steps (:func:`selected_steps`), so "this step" and "the input" can be read.
+the change adds never takes the name of a step that stays. A run comes here also when steps are picked on the
+canvas: the message then names, in the app's words, the statements that hold the picked steps
+(:func:`selected_steps`), so "this step" and "the input" can be read.
 """
 
 from __future__ import annotations
@@ -256,9 +256,6 @@ _UNSENT_INTRO = "These are about joins and about text, dates and numbers written
 _UNSENT_END = "What failed in your script is said after them."
 _OF_THE_DATA: frozenset[str] = frozenset({"dates", "look_up", "spelling", "typed_text"})
 """The conditions of the sections chosen by what the sources hold (:func:`applying`)."""
-NO_SCHEMA_HEADING = "## Saving in the catalog"
-"""Above the sentence that says why nothing can be saved. Not the heading of the schemas a run may write to: the
-instructions tell the model to answer when the message has no such section."""
 FORMULA_CALL = 'with_columns(flowfile_formulas=["<formula>"], output_column_names=["<column>"])'
 SAVE_CALL = f'{WRITE_CALL}("<table>", namespace_full_name="<schema>", write_mode="error")'
 _ALL_WRITES = "write_*, sink_*"
@@ -1870,7 +1867,7 @@ async def _events(
     if targets := catalog_targets.listed(prepared.schemas):
         asked = f"{asked}\n{targets}"
     elif session.no_catalog_schema:
-        asked = f"{asked}\n{NO_SCHEMA_HEADING}\n{session.no_catalog_schema}"
+        asked = f"{asked}\n{catalog_targets.NO_SCHEMA_HEADING}\n{session.no_catalog_schema}"
     if more := of_the_message(prepared):
         asked = f"{more}\n\n{REQUEST_HEADING}\n{asked}"
     messages = [Message(role="system", content=system_prompt(prepared)), Message(role="user", content=asked)]

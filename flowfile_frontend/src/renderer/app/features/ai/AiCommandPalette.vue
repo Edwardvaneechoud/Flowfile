@@ -202,7 +202,7 @@ const _disabled = computed(() => aiSettings.aiDisabled);
           Press <kbd>Enter</kbd> to run · <kbd>Esc</kbd> to close
         </div>
         <div v-if="palette.refused.length > 0" class="ai-cmdk__refused">
-          <div class="ai-cmdk__refused-title">Some proposals were refused:</div>
+          <div class="ai-cmdk__refused-title">Some changes were refused:</div>
           <ul>
             <li v-for="(refusal, idx) in palette.refused" :key="idx">
               <code>{{ refusal.toolName }}</code>

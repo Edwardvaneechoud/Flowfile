@@ -4,6 +4,7 @@ words, one that may fail is staged with a warning on the change, and a step that
 from __future__ import annotations
 
 import ast
+import asyncio
 import threading
 from collections.abc import Iterator
 from pathlib import Path
@@ -13,7 +14,11 @@ import polars as pl
 import pytest
 
 from flowfile_core.ai import diff as diff_module
-from flowfile_core.ai import diff_checks, safety
+from flowfile_core.ai import diff_checks, diff_routes, safety, sessions
+from flowfile_core.ai.agents.planner import run_planner_session
+from flowfile_core.ai.command_palette import CommandPaletteInsertionContext, run_command_palette
+from flowfile_core.ai.local_model import oneshot
+from flowfile_core.ai.providers.base import ToolCall
 from flowfile_core.ai.tools import executor, formula_check, predictor
 from flowfile_core.ai.tools.executor import InsertionContext, execute_tool_call
 from flowfile_core.configs import node_store
@@ -22,6 +27,7 @@ from flowfile_core.flowfile.flow_data_engine.flow_file_column.main import Flowfi
 from flowfile_core.flowfile.flow_graph import FlowGraph, add_connection, connections
 from flowfile_core.flowfile.node_designer import CustomNodeBase, NodeSettings, Section, TextInput
 from flowfile_core.schemas import input_schema, schemas
+from tests.ai.fake_providers import ScriptedProvider
 
 _FLOW_ID = 9917
 _ADD = "flowfile.graph.add_"
@@ -575,6 +581,56 @@ def test_only_the_last_staging_of_a_step_keeps_its_warning() -> None:
     assert diff_module.bundle_staged_results(entries).warnings == []
 
 
+_ALL_ONE_NAME = {"dynamic_rename_input": {"rename_mode": "formula", "formula": "'x'"}}
+
+
+@pytest.mark.parametrize(
+    ("node_type", "body", "said"),
+    [
+        ("record_id", {"record_id_input": {"output_column_name": "amount"}}, "duplicate column name amount"),
+        ("dynamic_rename", _ALL_ONE_NAME, "duplicate column name(s): x"),
+    ],
+)
+@pytest.mark.parametrize("staged_input", [False, True], ids=["on the canvas", "on a staged step"])
+def test_a_step_that_gives_two_columns_one_name_is_refused(flow, node_type, body, said, staged_input) -> None:
+    columns = [FlowfileColumn.from_input(name, dtype) for name, dtype in ORDERS]
+    on_staged = {"upstream": [40], "extra_upstream_schemas": {40: columns}} if staged_input else {}
+
+    result = _stage(flow, node_type, body, **on_staged)
+
+    assert (result.status, result.refusal_reason) == ("rejected", "settings_validation")
+    assert result.refusal_detail.startswith("This step cannot run: ") and said in result.refusal_detail
+
+
+def test_a_dynamic_rename_tells_its_columns_unless_it_takes_them_from_the_first_row(flow: FlowGraph) -> None:
+    prefixed = _stage(flow, "dynamic_rename", {"dynamic_rename_input": {"rename_mode": "prefix", "prefix": "o_"}})
+    from_data = _stage(flow, "dynamic_rename", {"dynamic_rename_input": {"rename_mode": "first_row"}})
+
+    assert _columns(prefixed) == [f"o_{name}" for name, _ in ORDERS] and prefixed.warnings == []
+    assert from_data.status == "staged" and _columns(from_data) == []
+
+
+@pytest.mark.parametrize(
+    ("node_type", "body"),
+    [
+        ("text_to_rows", {"text_to_rows_input": {"column_to_split": "gone"}}),
+        (
+            "text_to_rows",
+            {
+                "text_to_rows_input": {
+                    "column_to_split": "region", "split_by_fixed_value": False, "split_by_column": "gone"
+                }
+            },
+        ),
+        ("graph_solver", {"graph_solver_input": {"col_from": "order_id", "col_to": "gone"}}),
+    ],
+)
+def test_a_step_that_is_not_predicted_is_refused_for_a_column_that_is_not_there(flow, node_type, body) -> None:
+    result = _stage(flow, node_type, body)
+
+    assert (result.refusal_reason, result.refusal_detail) == ("unknown_columns", "missing columns: gone")
+
+
 def test_an_update_that_cannot_run_is_refused_with_the_error(flow: FlowGraph) -> None:
     ok = {"agg_cols": [{"old_name": "region", "agg": "groupby"}, {"old_name": "amount", "agg": "sum"}]}
     flow.add_group_by(
@@ -949,6 +1005,237 @@ def test_a_check_the_worker_answers_after_all_takes_the_note_back(flow: FlowGrap
     assert change.warnings == []
 
 
+# One budget for a whole run
+
+_FILTER = {"filter_input": {"filter_type": "advanced", "advanced_filter": "[region] == 'EU'"}}
+
+
+def _run_adds(flow: FlowGraph, session: sessions.AgentSession, adds: int) -> diff_module.GraphDiff:
+    """Run the agent of ``session`` with a model that adds ``adds`` filters on the orders, and its proposed change."""
+    asked = [("flowfile.graph.add_filter", {**_FILTER, "upstream_node_ids": [1]})]
+    if session.surface == "agent_staged":
+        session.stage = "classify"
+        asked = [
+            ("flowfile.meta.classify_intent", {"op_kind": "add"}),
+            ("flowfile.meta.pick_node_type", {"node_type": "filter"}),
+            ("flowfile.meta.pick_upstream", {"upstream_node_ids": [1]}),
+            ("flowfile.graph.add_filter", _FILTER),
+        ]
+    calls = [ToolCall(id=f"t{i}", name=name, arguments=args) for i, (name, args) in enumerate(asked * adds)]
+    provider = ScriptedProvider([(None, [call]) for call in calls])
+
+    async def drain() -> None:
+        async for _ in run_planner_session(session=session, flow=flow, provider=provider):
+            pass
+
+    asyncio.run(drain())
+    assert session.status == "completed"
+    return diff_module.get_diff(session.diff_id)
+
+
+def _session(flow: FlowGraph, surface: str) -> sessions.AgentSession:
+    return sessions.AgentSession(
+        flow_id=flow.flow_id,
+        user_id=1,
+        user_prompt="filter to EU rows",
+        surface=surface,
+        provider_name="fake",
+        snapshot=sessions.capture_graph_snapshot(flow),
+        max_steps=40,
+    )
+
+
+@pytest.mark.parametrize("surface", ["agent_staged", "agent_complex"])
+def test_a_run_waits_once_for_a_worker_that_hangs_and_the_next_run_waits_again(
+    flow: FlowGraph, silent_worker: _SilentWorker, monkeypatch: pytest.MonkeyPatch, surface: str
+) -> None:
+    monkeypatch.setattr(predictor, "ZERO_ROW_TIMEOUT_SECONDS", 0.3)
+
+    change = _run_adds(flow, _session(flow, surface), 4)
+
+    assert len(change.additions) == 4
+    assert [(w.kind, w.message) for w in change.warnings] == [("note", predictor.TYPES_NOT_CHECKED)]
+    assert len(silent_worker.asked) == 1
+
+    _run_adds(flow, _session(flow, surface), 1)
+
+    assert len(silent_worker.asked) == 2
+
+
+def _moves_a_sql_step(flow: FlowGraph) -> list[tuple[str, dict[str, Any]]]:
+    """A SQL step of the canvas on the orders, and the calls that move it to the customers."""
+    sql = {"flow_id": _FLOW_ID, "node_id": 20, "depending_on_ids": [1]}
+    sql["sql_query_input"] = {"sql_code": "SELECT * FROM input_1"}
+    flow.add_sql_query(input_schema.NodeSqlQuery.model_validate(sql))
+    add_connection(flow, input_schema.NodeConnection.create_from_simple_input(1, 20))
+    flow.get_node(20).node_schema.predicted_schema = [FlowfileColumn.from_input("region", "String")]
+    return [
+        ("flowfile.graph.delete_connection", {"from_node_id": 1, "to_node_id": 20}),
+        ("flowfile.graph.connect", {"from_node_id": 2, "to_node_id": 20}),
+    ]
+
+
+def _run_calls(flow: FlowGraph, calls: list[tuple[str, dict[str, Any]]]) -> sessions.AgentSession:
+    session = _session(flow, "agent_complex")
+    asked = [(None, [ToolCall(id=f"t{i}", name=name, arguments=args)]) for i, (name, args) in enumerate(calls)]
+
+    async def drain() -> None:
+        async for _ in run_planner_session(session=session, flow=flow, provider=ScriptedProvider(asked)):
+            pass
+
+    asyncio.run(drain())
+    assert session.status == "completed"
+    return session
+
+
+_SQL_ADD = ("flowfile.graph.add_sql_query", {"sql_query_input": {"sql_code": "SELECT * FROM input_1"}})
+
+
+@pytest.mark.parametrize("moved", [True, False])
+def test_a_run_waits_once_for_the_columns_of_sql_steps_from_a_worker_that_hangs(
+    flow: FlowGraph, silent_worker: _SilentWorker, monkeypatch: pytest.MonkeyPatch, moved: bool
+) -> None:
+    from flowfile_core.flowfile.flow_graph.builders import code
+
+    monkeypatch.setattr(predictor, "CHANGE_CHECK_SECONDS", 0.3)
+    calls = _moves_a_sql_step(flow) if moved else []
+    monkeypatch.setattr(code, "FLOWFILE_COMPUTE_PROTOCOL", False)
+    monkeypatch.setattr(code, "execute_sql_query", lambda *_, **__: silent_worker())
+    name, sql = _SQL_ADD
+    calls += [(name, {**sql, "upstream_node_ids": [1]})] * 2
+    calls += [("flowfile.graph.add_filter", {**_FILTER, "upstream_node_ids": [1]})] * 2
+
+    session = _run_calls(flow, calls)
+
+    change = diff_module.get_diff(session.diff_id)
+    assert len(change.additions) == 4
+    assert [(w.kind, w.message) for w in change.warnings] == [("note", predictor.TYPES_NOT_CHECKED)]
+    assert len(silent_worker.asked) == 1
+
+
+def test_a_run_asks_for_the_columns_of_a_moved_sql_step_once(flow: FlowGraph, monkeypatch: pytest.MonkeyPatch) -> None:
+    from flowfile_core.flowfile.flow_graph.builders import code
+
+    asked: list[Any] = []
+    execute = code.execute_sql_query
+
+    def counted(*tables: Any, sql_code: str) -> Any:
+        asked.append(sql_code)
+        return execute(*tables, sql_code=sql_code)
+
+    calls = _moves_a_sql_step(flow)
+    monkeypatch.setattr(code, "FLOWFILE_COMPUTE_PROTOCOL", False)
+    monkeypatch.setattr(code, "execute_sql_query", counted)
+    calls += [("flowfile.graph.add_filter", {**_FILTER, "upstream_node_ids": [1]})] * 3
+    on_customers = {"filter_input": {"filter_type": "advanced", "advanced_filter": "[country] == 'NL'"}}
+    calls += [("flowfile.graph.add_filter", {**on_customers, "upstream_node_ids": [20]})]
+
+    session = _run_calls(flow, calls)
+
+    assert len(diff_module.get_diff(session.diff_id).additions) == 4
+    assert len(asked) == 1
+
+
+def test_a_resumed_run_asks_the_worker_again(
+    flow: FlowGraph, silent_worker: _SilentWorker, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(predictor, "ZERO_ROW_TIMEOUT_SECONDS", 0.3)
+    session = _session(flow, "agent_complex")
+    _run_adds(flow, session, 2)
+    assert len(silent_worker.asked) == 1
+
+    session.status = "paused_drift"
+    _run_adds(flow, session, 2)
+
+    assert len(silent_worker.asked) == 2
+
+
+def test_an_update_does_not_wait_again_after_an_add_got_no_answer(
+    flow: FlowGraph, silent_worker: _SilentWorker, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(predictor, "ZERO_ROW_TIMEOUT_SECONDS", 0.3)
+    _chain(flow, 1)
+    run = predictor.ZeroRowBudget()
+    changed = _formula(10, 1, "[amount] + 2").model_dump(mode="json")
+    missing = _formula(10, 1, "[nowhere] + 2").model_dump(mode="json")
+
+    results = [
+        _stage(flow, "formula", _formula(9, 1).model_dump(mode="json"), run_budget=run),
+        _update(flow, {"node_id": 10, "settings": changed}, run_budget=run),
+    ]
+    refused = _update(flow, {"node_id": 10, "settings": missing}, run_budget=run)
+
+    assert len(silent_worker.asked) == 1
+    for result in results:
+        assert result.status == "staged"
+        assert [w["message"] for w in result.staged_node_payload["diff_warnings"]] == [predictor.TYPES_NOT_CHECKED]
+    assert refused.status == "rejected" and "nowhere" in refused.refusal_detail
+
+
+def test_a_change_to_a_step_the_run_staged_itself_does_not_wait_again(
+    flow: FlowGraph, silent_worker: _SilentWorker, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(predictor, "ZERO_ROW_TIMEOUT_SECONDS", 0.3)
+    run = predictor.ZeroRowBudget()
+    staged = _stage(flow, "formula", _formula(9, 1).model_dump(mode="json"), run_budget=run).staged_node_payload
+
+    for text in ("[amount] + 2", "[amount] + 3"):
+        change = {"node_id": 9, "settings": _formula(9, 1, text).model_dump(mode="json")}
+        assert _update(flow, change, staged_steps={9: staged}, run_budget=run).status == "staged"
+
+    assert len(silent_worker.asked) == 1
+
+
+def test_the_time_a_run_takes_between_its_steps_does_not_end_its_checks(
+    flow: FlowGraph, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(predictor, "CHANGE_CHECK_SECONDS", 0.0)
+    run = predictor.ZeroRowBudget()
+    monkeypatch.undo()
+    assert run.spent
+
+    result = _stage(flow, "formula", _formula(9, 1).model_dump(mode="json"), run_budget=run)
+
+    assert result.status == "staged"
+    assert "diff_warnings" not in result.staged_node_payload
+
+
+@pytest.mark.parametrize("place", ["command_palette", "simple_build", "stage_route"])
+def test_every_place_that_stages_several_steps_waits_once(
+    flow: FlowGraph, silent_worker: _SilentWorker, monkeypatch: pytest.MonkeyPatch, place: str
+) -> None:
+    monkeypatch.setattr(predictor, "ZERO_ROW_TIMEOUT_SECONDS", 0.3)
+    if place == "command_palette":
+        body = {**_FILTER, "flow_id": _FLOW_ID, "node_id": 0, "depending_on_id": 1}
+        calls = [ToolCall(id=f"t{i}", name=f"{_ADD}filter", arguments=body) for i in range(3)]
+        asked = run_command_palette(
+            flow,
+            prompt="filter",
+            provider=ScriptedProvider([(None, calls)]),
+            session_id="s",
+            user_id=1,
+            insertion_context=CommandPaletteInsertionContext(upstream_node_ids=[1]),
+        )
+        staged = len(asyncio.run(asked).diff.additions)
+    elif place == "simple_build":
+        source = flow.get_node(1).setting_input.raw_data_format.model_dump(mode="json")
+        nodes = [{"id": "a", "type": "manual_input", "settings": {"raw_data_format": source}}]
+        nodes += [{"id": name, "type": "filter", "settings": _FILTER} for name in "bcd"]
+        spec = {"nodes": nodes, "edges": [{"source": "a", "target": name} for name in "bcd"]}
+        staged = oneshot._stage_flow(flow=flow, flow_id=_FLOW_ID, user_id=1, spec=spec)["op_count"] - 1
+    else:
+        run = predictor.ZeroRowBudget()
+        run.no_answer()
+        steps = [_stage(flow, "filter", _FILTER, node_id=node_id, run_budget=run) for node_id in (50, 51, 52)]
+        entries = [{"tool_name": s.tool_name, "staged_node_payload": s.staged_node_payload} for s in steps]
+        assert silent_worker.asked == []
+        body = diff_routes.StageDiffRequest(session_id="step-checks", flow_id=_FLOW_ID, staged_results=entries)
+        staged = len(diff_routes._replay_staged_results(flow, body, 1))
+
+    assert staged == 3
+    assert len(silent_worker.asked) == 1
+
+
 # What a refusal calls its reason
 
 
@@ -992,3 +1279,53 @@ def test_an_input_that_is_nowhere_is_refused_with_the_sentence_that_says_what_to
         assert (result.status, result.refusal_reason) == ("rejected", "reconnect_invalid")
         assert "depending_on_id 77 names no node on the canvas" in result.refusal_detail
         assert f"to re-connect node {node_id}, set it to the id" in result.refusal_detail
+
+
+_REGION = [FlowfileColumn.from_input("region", "String")]
+
+
+def test_an_answer_that_comes_after_the_wait_is_kept_and_the_worker_is_asked_again(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import time
+
+    monkeypatch.setattr(predictor, "_ZERO_ROW_EXECUTOR", None)
+    monkeypatch.setattr(predictor, "CHANGE_CHECK_SECONDS", 0.05)
+    run, release = predictor.ZeroRowBudget(), threading.Event()
+
+    def slow() -> predictor.Prediction:
+        release.wait(10)
+        return _REGION, None
+
+    try:
+        assert predictor._asked_once(run.for_step(), "sql", 1, slow) == (None, None)
+        assert run.for_step().spent
+        release.set()
+        ends = time.monotonic() + 5
+        while "sql" not in run._answers and time.monotonic() < ends:
+            time.sleep(0.01)
+
+        step = run.for_step()
+        assert not step.spent
+        assert predictor._asked_once(step, "sql", 1, lambda: pytest.fail("asked again")) == (_REGION, None)
+    finally:
+        release.set()
+        predictor._ZERO_ROW_EXECUTOR.shutdown(wait=True)
+
+
+def test_a_failure_of_the_worker_is_not_kept_for_the_run_and_a_fault_of_the_step_is(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(predictor, "_ZERO_ROW_EXECUTOR", None)
+    run = predictor.ZeroRowBudget()
+    passing = predictor.PredictionProblem("unknown", "the worker's process ended")
+    own = predictor.PredictionProblem("code", "sql parser error")
+    answers = iter([(None, passing), (_REGION, None), (None, own)])
+
+    try:
+        assert predictor._asked_once(run.for_step(), "a", 1, lambda: next(answers)) == (None, passing)
+        assert predictor._asked_once(run.for_step(), "a", 1, lambda: next(answers)) == (_REGION, None)
+        assert predictor._asked_once(run.for_step(), "b", 2, lambda: next(answers)) == (None, own)
+        assert predictor._asked_once(run.for_step(), "b", 2, lambda: pytest.fail("asked again")) == (None, own)
+    finally:
+        predictor._ZERO_ROW_EXECUTOR.shutdown(wait=True)

@@ -3112,6 +3112,87 @@ def test_fill_settings_formula_bare_string_coercion_emits_the_outer_envelope() -
     assert coerced["function"]["field"]["name"]
 
 
+@pytest.mark.parametrize(
+    ("words", "name"),
+    [
+        (["save it as gross", "add the net amount as net"], "gross"),
+        (["round it as before", "add the net amount as net"], "net"),
+        (["do it again, same as above", "add amount plus one as net"], "net"),
+        (["now do the same for tax as gross", "add amount plus one as net"], "gross"),
+        (["round it the same way as tax", "add amount plus one as net"], "net"),
+        (["return nulls as missing", "add amount plus one as net"], "net"),
+        (["name it better", "add amount plus one as net"], "net"),
+        (["again on the sorted rows, as last time", "add amount plus one as net"], "net"),
+        (["as I asked, as previously discussed", "add amount plus one as net"], "net"),
+        (["the same, but make it a text column", "add amount plus one as net"], "net"),
+        (["add a column called last"], "last"),
+        (["add it as `above`"], "above"),
+        (["same as in the other flow"], "derived"),
+        (["as in the other flow, in a new column total"], "total"),
+        ("same as before, as margin", "margin"),
+        ("add it as `before`", "before"),
+        ('add a column called "in"', "in"),
+        ("add a column called level as 'high' above ten", "level"),
+        ([], "derived"),
+        *(
+            ([later, "add amount plus one as net"], "net")
+            for later in (
+                "the result is not as expected",
+                "not the same as my first request",
+                "do it again, as suggested",
+                "do it again as suggested",
+                "same as your last answer",
+                "do it again but as there are nulls use an empty text",
+                "as per the plan",
+                "do it as agreed",
+                "do it as instructed, as stated",
+                "add it as amount is a string",
+                "do it as step 2",
+                "add a second column",
+                "make it a rounded column",
+                "add a rounded column",
+                "add a new column which doubles amount",
+                "a new column using the tax",
+                "save it as text",
+                "treat nulls as zero",
+                "show it as currency",
+                "make it the same as gross",
+                "add it the same as gross",
+                "don't call it gross",
+                "call it something else",
+                "name it differently",
+            )
+        ),
+        *(
+            ([later, "add amount plus one as net"], "gross")
+            for later in (
+                "call it gross",
+                "name it gross instead",
+                "rename it to gross instead of net",
+                "the column should be called gross",
+                "call the column gross, not net",
+                "as `gross`",
+                "add the amount with tax as gross, please",
+                "add amount times two as gross and sort on it",
+                "now add a gross column",
+                "add the tax in a new column gross",
+                "save it as gross for every region",
+                "rename that column to gross",
+                "it should be called gross",
+                "multiply by 1.21 as gross",
+            )
+        ),
+        (["call it rounded", "add amount plus one as net"], "rounded"),
+        (["the result is not as expected", "again, same as above", "add amount plus one as net"], "net"),
+    ],
+)
+def test_the_latest_message_names_the_column_and_a_stopword_is_no_name(words, name) -> None:
+    from flowfile_core.ai.agents.planner.coercions import _coerce_formula_bare_string_args
+
+    coerced = _coerce_formula_bare_string_args({"function": "[a] + 1"}, user_prompt=words)
+    assert coerced["function"]["field"]["name"] == name
+
+
 def test_stage_three_formula_tool_spec_exposes_both_shapes() -> None:
     from flowfile_core.ai.tools.registry import build_staged_fill_tool_spec
 

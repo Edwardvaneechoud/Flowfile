@@ -21,9 +21,9 @@ for the older replies short from the start (``short_replies``): nothing of that 
 reply cut there costs no cache, and in a long chat most of the section was the assistant's own old replies.
 
 A run of several calls reads the whole chat once, in its first call. Its later calls get the shorter request of
-:func:`later_request`: the person's latest message after what they themselves said before it, or, in a run without a
-plan, after the chat in a smaller size, where every reply gives way before any of the person's words
-(``words_last``).
+:func:`later_request`: the person's latest message after the chat in a smaller size, where the replies give way before
+the person's words but for the latest ones, which "do it" answers (``words_last``), or, where a plan already says what
+to do and the call writes nothing, after what the person themselves said, once the chat is too long for that size.
 
 The caller applies the values rule (:func:`flowfile_core.ai.data_rule.turns_that_may_go`) first, on the turns as the
 browser sent them: this module shortens and joins turns, so the app's fixed lines may no longer read the same after it.
@@ -228,6 +228,11 @@ def _shorter_list(text: str) -> str:
     return min(text, _fit(text, OLD_REPLY_CHARS, len(text)), key=len)
 
 
+def _latest_reply(text: str, room: int) -> str:
+    """A reply the person's next words most likely answer, in ``room`` characters; a list longer than that whole."""
+    return max(_fit(text, room, OLD_REPLY_CHARS), _shorter_list(text), key=len)
+
+
 @dataclass
 class _Said:
     role: str
@@ -335,10 +340,12 @@ def remember(
     then a last reply is shortened to what is left, and only then the person's newest words go, the last turn never.
 
     ``words_last`` is for a small room, which two new replies with a long list can fill: the newest replies then give
-    way before the person's older words too, and a last reply is given what they leave. Only the newest list stays, when
-    it is among the newest turns, since it is the one the latest message most likely points at; it goes after the
-    person's older words. Of those the turns that only ask something go first: a question says nothing a later step
-    has to follow, where "25 means 25 percent", said once and early, does. "Can you leave returns out?" is an order.
+    way before the person's older words too. A quarter of the room is kept for the latest of them, since "do it" says
+    nothing without the reply it answers: the newest reply is cut to that, and the one before it stays when it fits
+    beside it. The newest list stays too, when it is among the newest turns. These go after the person's older words,
+    and a last reply gets back what is left. Of the older words the turns that only ask something go first: a question
+    says nothing a later step has to follow, where "25 means 25 percent", said once and early, does. "Can you leave
+    returns out?" is an order.
 
     The answer also says whether a turn that goes was cut short, and which marks the turns that go carry."""
     list_room = min(LIST_CHARS, room // 2)
@@ -369,14 +376,22 @@ def remember(
         for i in older:
             if kinds[i] == "user" and _ONE_QUESTION.fullmatch(said[i].content):
                 kinds[i] = "question"
+        latest: list[int] = []
+        spare = kept_for_latest = room // 4
+        for i in (*last, *reversed(newest)):
+            if kinds[i] != "user" and (not latest or len(kept[i].content) <= spare):
+                latest.append(i)
+                spare -= len(kept[i].content)
+        others = [i for i in newest if i not in latest]
         newest_list = next((i for i in (*last, *reversed(newest)) if kinds[i] == "list"), None)
         steps = [
             *((older, *step) for step in replies),
-            *((newest, *step) for step in replies[:3]),
-            *((last, *step) for step in replies[:2]),
-            ([i for i in newest if i != newest_list], "list", None),
+            *((others, *step) for step in replies[:3]),
+            *((latest, kind, lambda text: _latest_reply(text, kept_for_latest)) for kind in ("reply", "list")),
+            ([i for i in others if i != newest_list], "list", None),
             (older, "question", None),
             *((older, *step) for step in words),
+            (newest, "reply", None),
             (newest, "list", None),
         ]
     ending = kept[-1] if kept else None
@@ -531,8 +546,9 @@ def follow_up_prompt(message: str, turns: Sequence[Any], unseen: bool = False) -
 
 
 class LaterRequest(BaseModel):
-    """What the calls of a run after the first get for the request that call read with the whole chat: with the run's
-    plan in their history (``planned``) and without one (``unplanned``)."""
+    """What the calls of a run after the first get for the request that call read with the whole chat: ``planned``
+    where the run's plan in their history is enough, ``unplanned`` where there is no plan or the call needs what the
+    plan leaves out (the formula a reply gave, the input it named)."""
 
     planned: str
     unplanned: str
@@ -546,14 +562,18 @@ def later_request(message: str, turns: Sequence[Any], unseen: bool = False, *, s
     """The request for the calls after the one that read ``message`` with the whole chat (:func:`agent_prompt`, or
     with ``since`` :func:`follow_up_prompt`), each in :data:`LATER_CHARS` of chat.
 
-    A plan says what a pointer in the message meant, so with one only the person's words go again, without the app's
-    lines on an accepted change. Without a plan no call says so: the first one answers which kind of step it is and
-    nothing of what "the second idea" was, so the chat goes to every call, cut by the rules of :func:`remember` with the
-    person's words last, and is the first call's own text when it fits. Either way a call whose chat is
-    cut is told to ask and not guess."""
+    ``unplanned`` is the chat cut by the rules of :func:`remember` with the person's words last, and the first call's
+    own text when it fits. Every call of a run without a plan gets it, since its first call answers which kind of step
+    it is and nothing of what "the second idea" was. In a run with a plan the calls that write get it: a plan says
+    which steps, and is told to leave expressions and other settings out.
+
+    ``planned`` is the same text while the chat fits. Of a longer chat only the person's words go again, without the
+    app's lines on an accepted change. Either way a call whose chat is cut is told to ask and not guess."""
     said = _said(turns)
     chat = _for_later(said)
     unplanned = _framed(message, chat, _since(chat, unseen) if since else _opening(chat, unseen))
+    if chat.whole:
+        return LaterRequest(planned=unplanned, unplanned=unplanned)
     words = _for_later([s for s in said if s.role == "user" and not _DECIDED.match(s.content)])
     lines = [_LATER, ONLY_LATEST]
     if ELSEWHERE in words.marks:

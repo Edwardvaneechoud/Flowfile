@@ -33,6 +33,7 @@ from flowfile_core.ai.tools.predictor import (
     schema_to_dict_list,
     with_steps_below,
 )
+from flowfile_core.flowfile.flow_data_engine.polars_code_parser import polars_code_parser
 from flowfile_core.flowfile.flow_graph import add_connection, delete_connection, validate_connection
 from flowfile_core.flowfile.flow_node.flow_node import SETTINGS_DIGEST_EXCLUDE
 from flowfile_core.schemas import input_schema
@@ -83,6 +84,8 @@ def _handle_update_node_settings(
     send_values: bool = False,
     staged_steps: dict[int, dict[str, Any]] | None = None,
     staged_changes: dict[int, dict[str, Any]] | None = None,
+    staged_inputs: dict[int, dict[str, list[int]]] | None = None,
+    run_budget: ZeroRowBudget | None = None,
 ) -> ToolExecutionResult:
     """Modify an existing node's settings.
 
@@ -94,6 +97,10 @@ def _handle_update_node_settings(
     A node the caller's session staged and has not applied (``staged_steps``) is no node of the canvas yet: its
     change is the step staged again with the new settings (:func:`_restage_own_step`). Settings that equal the canvas's
     take back the change the session staged for the node (``staged_changes``), told by ``extra["reverted_node_id"]``.
+
+    A node whose inputs the session's staged connections change (``staged_inputs``) is checked against the columns of
+    the inputs it then has, and against none while it has fewer than on the canvas: a connection may still follow.
+    Its Polars code may fit the inputs it then has or those of the canvas (:func:`_input_count`).
     """
     node_id_raw = tool_args.get("node_id")
     node_id = _coerce_to_int_or_none(node_id_raw)
@@ -139,6 +146,8 @@ def _handle_update_node_settings(
             dry_run_cache=dry_run_cache,
             staged_steps=staged_steps,
             extra_upstream_schemas=extra_upstream_schemas,
+            inputs=(staged_inputs or {}).get(node_id),
+            run_budget=run_budget,
         )
     if target_node is None:
         return _reject_and_audit(
@@ -309,6 +318,8 @@ def _handle_update_node_settings(
             ),
         )
 
+    rewired = (staged_inputs or {}).get(node_id)
+
     # --- Refusal stage 2: network egress (code-bearing nodes only) ---
     code = _extract_code(node_type, new_settings)
     if code is not None:
@@ -325,6 +336,7 @@ def _handle_update_node_settings(
             )
 
         # --- Refusal stage 2.5: polars_code sandbox validation ---
+        on_canvas = len(getattr(target_node.node_inputs, "main_inputs", None) or [])
         polars_rejection = _validate_polars_code_body_or_reject(
             node_type=node_type,
             code=code,
@@ -333,7 +345,7 @@ def _handle_update_node_settings(
             session_id=session_id,
             user_id=user_id,
             flow_id=flow.flow_id,
-            num_inputs=len(getattr(target_node.node_inputs, "main_inputs", None) or []),
+            num_inputs=on_canvas if rewired is None else _input_count(code, len(rewired.get("input-0", [])), on_canvas),
         )
         if polars_rejection is not None:
             return polars_rejection
@@ -351,7 +363,7 @@ def _handle_update_node_settings(
         if script_rejection is not None:
             return script_rejection
 
-    # Upstreams come off the live node; only a changed depending_on_id re-connects it (_new_primary_input).
+    # Upstreams come off the live node or the staged wiring; a changed depending_on_id re-connects it.
     main_input_ids: list[int] = []
     main_inputs = getattr(target_node.node_inputs, "main_inputs", None) or []
     for upstream in main_inputs:
@@ -359,6 +371,8 @@ def _handle_update_node_settings(
             main_input_ids.append(int(upstream.node_id))
         except (TypeError, ValueError, AttributeError):
             continue
+    if rewired is not None:
+        main_input_ids = list(rewired.get("input-0", []))
     reconnect_from = _new_primary_input(
         getattr(current_settings, "depending_on_id", None),
         getattr(new_settings, "depending_on_id", None),
@@ -399,11 +413,17 @@ def _handle_update_node_settings(
             right_input_id = int(right_input_obj.node_id)
         except (TypeError, ValueError, AttributeError):
             right_input_id = None
+    short = False
+    if rewired is not None:
+        held = len(main_inputs) + (right_input_id is not None)
+        right_input_id = next(iter(rewired.get("input-1", [])), None)
+        short = len(main_input_ids) + (right_input_id is not None) < held
 
     upstream_ids = list(main_input_ids)
     if right_input_id is not None and right_input_id not in upstream_ids:
         upstream_ids.append(right_input_id)
-    extra_upstream_schemas = with_steps_below(flow, extra_upstream_schemas, upstream_ids)
+    run_budget = run_budget or ZeroRowBudget()
+    extra_upstream_schemas = with_steps_below(flow, extra_upstream_schemas, upstream_ids, budget=run_budget.for_step())
     upstream_schemas, warnings = _resolve_upstream_schemas(flow, upstream_ids, staged_schemas=extra_upstream_schemas)
 
     formula_rejection = _validate_formula_entries_or_reject(
@@ -424,7 +444,7 @@ def _handle_update_node_settings(
     # --- Refusal stage 3: column refs ---
     # With an input whose columns are not known, a name may be a column of that input.
     refs = collect_column_refs(node_type, new_settings)
-    if refs and upstream_schemas and all(uid in upstream_schemas for uid in upstream_ids):
+    if refs and upstream_schemas and not short and all(uid in upstream_schemas for uid in upstream_ids):
         available: list[str] = []
         seen: set[str] = set()
         for cols in upstream_schemas.values():
@@ -452,10 +472,12 @@ def _handle_update_node_settings(
             )
 
     # --- Predict output schema ---
-    node_class = classify_node_type(node_type)
+    node_class = classify_node_type(node_type, new_settings)
     predicted: list[Any] | None = None
     diff_warnings: list[dict[str, Any]] = []
-    if node_class == "dynamic":
+    if short:
+        warnings.append(f"node {node_id} is disconnected from an input: its columns are known once it is reconnected")
+    elif node_class == "dynamic":
         if code is None:
             warnings.append(f"dynamic node {node_type} has no code-bearing field; output schema cannot be predicted")
         elif not upstream_schemas and main_input_ids:
@@ -481,11 +503,12 @@ def _handle_update_node_settings(
                 logger.warning("dry-run failed for %s/%s on update: %s", node_type, node_id, exc)
                 warnings.append(f"kernel dry-run failed: {exc}; output schema deferred")
     else:
-        budget = ZeroRowBudget()
+        budget = run_budget.for_step()
         predicted, problem = predict_schema_checked(
             node_type,
             new_settings,
             upstream_schemas,
+            main_input_node_ids=main_input_ids,
             right_input_node_id=right_input_id,
             flow=flow,
             check_types=True,
@@ -602,6 +625,20 @@ def _handle_update_node_settings(
     )
 
 
+def _input_count(code: str, now: int, before: int) -> int | None:
+    """The number of inputs to check Polars ``code`` against while staged connections change its step's inputs from
+    ``before`` to ``now``; ``None``, for not known, while it has none.
+
+    The change may come between a disconnection and the connection that replaces it, in either order, so code that
+    fits only the ``before`` inputs is checked against those. The finished change is checked against the inputs it ends
+    with (``diff_checks._code_problem``).
+    """
+    count = now or None
+    if polars_code_parser.contract_error(code, count) and polars_code_parser.contract_error(code, before) is None:
+        return before
+    return count
+
+
 def _restage_own_step(
     *,
     staged: dict[str, Any],
@@ -615,13 +652,18 @@ def _restage_own_step(
     dry_run_cache: DryRunCache,
     staged_steps: dict[int, dict[str, Any]],
     extra_upstream_schemas: dict[int, Any] | None,
+    inputs: dict[str, list[int]] | None = None,
+    run_budget: ZeroRowBudget | None = None,
 ) -> ToolExecutionResult:
     """Change a step the session staged itself: stage it again with the new settings, through the checks of a new
     step, under its own id and where it was placed.
 
     The result is that of the step's ``flowfile.graph.add_<type>`` tool, whose name it carries, so the change the
     person reviews holds the step once, as an added step with its latest settings, and never as a changed or removed
-    one. A ``depending_on_id`` that names another step re-points a step with one input.
+    one. A ``depending_on_id`` that names another step re-points a step with one input. ``inputs`` are the ones staged
+    connections give the step, in place of those it was staged with. While they are fewer, a connection may still
+    follow: the step keeps the inputs it was staged with, which the staged disconnection takes away at accept, and is
+    not judged by their columns. Polars code is judged by the number of its inputs (:func:`_input_count`).
     """
     from .._internal import InsertionContext
     from .add import _handle_add_node
@@ -655,6 +697,19 @@ def _restage_own_step(
                 "Change the setting that needs fixing, or stop without editing the node."
             ),
         )
+    if inputs is not None:
+        before = [*(context.get("upstream_node_ids") or []), context.get("right_input_node_id")]
+        before = [uid for uid in before if uid is not None]
+        main, right = list(inputs.get("input-0", [])), next(iter(inputs.get("input-1", [])), None)
+        if node_type == "polars_code":
+            code = str((new_settings.get("polars_code_input") or {}).get("polars_code") or "")
+            moved = not before or _input_count(code, len(main), len(before)) == (len(main) or None)
+        else:
+            moved = len(main) + (right is not None) >= len(before)
+            if not moved:
+                extra_upstream_schemas = {**(extra_upstream_schemas or {}), **{uid: [] for uid in before}}
+        if moved:
+            context["upstream_node_ids"], context["right_input_node_id"] = main, right
     upstream = [uid for uid in context.get("upstream_node_ids") or [] if isinstance(uid, int)]
     wanted = new_settings.get("depending_on_id")
     if (
@@ -708,6 +763,7 @@ def _restage_own_step(
         dry_run_cache=dry_run_cache,
         extra_upstream_schemas=own_schema_left_out or None,
         staged_steps=staged_steps,
+        run_budget=run_budget,
     )
     if result.status != "rejected":
         if isinstance(result.staged_node_payload, dict):

@@ -5,7 +5,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Pinia } from "pinia";
 import type { Ref } from "vue";
-import type { PopoutCommand, PopoutMessage } from "../../../lib/popoutWindow";
+import { POPOUT_ROUTES, type PopoutCommand, type PopoutMessage } from "../../../lib/popoutWindow";
 import type { AssistantTask } from "../../api/assistant.api";
 import type { ChatMessage } from "../../stores/ai-store";
 import type { GraphDiffPayload } from "../ai/aiDiffTypes";
@@ -112,16 +112,19 @@ interface Win {
 
 const AI_REF = { kind: "ai" as const, flowId: 0 };
 
-/** Runs `fn` as window `w`: its Pinia active and its sessionStorage the one written. */
+/** Runs `fn` as window `w`: its Pinia active, its address and its sessionStorage the ones used. */
 const as = <T>(w: Win, fn: () => T): T => {
   const before = h.state.current;
   const beforePinia = w.m.pinia.getActivePinia();
   h.state.current = w.name;
+  const beforeHash = window.location.hash;
+  window.location.hash = w.name === "ai" ? `#${POPOUT_ROUTES.ai}` : "";
   w.m.pinia.setActivePinia(w.pinia);
   try {
     return fn();
   } finally {
     h.state.current = before;
+    window.location.hash = beforeHash;
     if (beforePinia) w.m.pinia.setActivePinia(beforePinia);
   }
 };
@@ -468,6 +471,217 @@ describe("the assistant across the main window and the AI window", () => {
     as(main, () => back.chat.appendMessages({ role: "user", content: "Back here" }));
     await settle(main);
     expect(writesBy("main").length).toBeGreaterThan(0);
+  });
+
+  const LABEL = "AI diff: Adds a filter";
+  const acceptedRun = (w: Win): void =>
+    as(w, () => {
+      const { chat } = stores(w);
+      chat.keepAgentEnding(3, 100, { diff_id: "a", op_count: 1 }, "Sales");
+      chat.noteRunChange("a", "accepted", 4, LABEL);
+    });
+  const runChange = (w: Win) =>
+    stores(w).chat.messages.find((m) => m.agentDiffId === "a")?.agentChange;
+  const stepInMain = (action: "undo" | "redo", seq: number): void =>
+    as(main, () => {
+      (mainHost.host.context as { historyStep: unknown }).historyStep = {
+        flowId: 3,
+        action,
+        description: LABEL,
+        seq,
+      };
+    });
+  const undoInMain = (): void => stepInMain("undo", 1);
+
+  it("marks a change undone in the AI window when the undo came while it was opening", async () => {
+    acceptedRun(main);
+    as(main, () => {
+      mainOut.value = true;
+      main.m.mainBridge.holdAssistantHandoff();
+    });
+    await settle(main);
+    undoInMain();
+    await openAi();
+    expect(runChange(ai!)).toBe("undone");
+  });
+
+  it("marks a change undone in the app window when the undo came during Dock back", async () => {
+    acceptedRun(main);
+    await popOut();
+    const docked = as(ai!, () =>
+      aiSession!.dockBack(async () => {
+        undoInMain();
+        windowGone();
+      }),
+    );
+    await settle(main);
+    expect(await docked).toBe(true);
+    expect(runChange(main)).toBe("undone");
+  });
+
+  const changeOf = (w: Win, diffId: string) =>
+    stores(w).chat.messages.find((m) => m.agentDiffId === diffId)?.agentChange;
+  /** Two accepted changes under one label, known only from the chat, as after a page reload. */
+  const acceptedTwins = (): void => {
+    acceptedRun(main);
+    as(main, () => {
+      const { chat } = stores(main);
+      chat.keepAgentEnding(3, 200, { diff_id: "b", op_count: 1 }, "Sales");
+      chat.noteRunChange("b", "accepted", 4, LABEL);
+    });
+  };
+
+  it.each([
+    ["before it sent a newer state", false, 100],
+    ["in the middle of a reply", true, 2000],
+  ])("marks an undo the AI window took once when that window goes %s", async (_, replying, ms) => {
+    acceptedTwins();
+    await popOut();
+    if (replying) as(ai!, () => (stores(ai!).chat.streamingState = "streaming"));
+    await settle(ai!);
+    undoInMain();
+    await settle(ai!, ms);
+    expect([changeOf(ai!, "a"), changeOf(ai!, "b")]).toEqual(["accepted", "undone"]);
+    windowGone();
+    await settle(main);
+    expect([changeOf(main, "a"), changeOf(main, "b")]).toEqual(["accepted", "undone"]);
+    expect(stores(main).diff.undoneDiffIds).toEqual(["b"]);
+  });
+
+  it("marks the change the AI window undid, not an older one the last state knew", async () => {
+    acceptedRun(main);
+    await popOut();
+    as(ai!, () => {
+      const { chat } = stores(ai!);
+      chat.streamingState = "streaming";
+      chat.keepAgentEnding(3, 200, { diff_id: "b", op_count: 1 }, "Sales");
+      chat.noteRunChange("b", "accepted", 4, LABEL);
+    });
+    await settle(ai!);
+    undoInMain();
+    await settle(ai!, 2000);
+    windowGone();
+    await settle(main);
+    expect([changeOf(main, "a"), changeOf(main, "b")]).toEqual(["accepted", "undone"]);
+    expect(stores(main).diff.undoneDiffIds).toEqual(["b"]);
+  });
+
+  const marks = (w: Win) => [changeOf(w, "a"), changeOf(w, "b")];
+
+  it("marks an undo the window was already gone for, before the app window noticed", async () => {
+    acceptedRun(main);
+    await popOut();
+    await settle(ai!, 600);
+    aiRemote!.receive = () => undefined;
+    undoInMain();
+    await settle(main);
+    windowGone();
+    await settle(main);
+    expect(changeOf(main, "a")).toBe("undone");
+    expect(stores(main).diff.undoneDiffIds).toEqual(["a"]);
+  });
+
+  it("marks an undo the window took but closed on before its chat was saved", async () => {
+    acceptedTwins();
+    await popOut();
+    undoInMain();
+    windowGone();
+    await settle(main);
+    expect(marks(main)).toEqual(["accepted", "undone"]);
+    expect(stores(main).diff.undoneDiffIds).toEqual(["b"]);
+  });
+
+  it("marks only the undos the saved chat lacks when the window closes between two", async () => {
+    acceptedTwins();
+    await popOut();
+    undoInMain();
+    await settle(ai!, 100);
+    expect(marks(ai!)).toEqual(["accepted", "undone"]);
+    stepInMain("undo", 2);
+    windowGone();
+    await settle(main);
+    expect(marks(main)).toEqual(["undone", "undone"]);
+    stepInMain("redo", 3);
+    as(main, () => stores(main).diff.noteHistoryStep(3, "redo", LABEL));
+    expect(marks(main)).toEqual(["accepted", "undone"]);
+  });
+
+  it("marks the newest change of the saved chat when no window took the undo", async () => {
+    acceptedRun(main);
+    as(main, () => {
+      stores(main).diff.acceptedChanges = [{ diffId: "a", flowId: 3, label: LABEL, answerStep: 4 }];
+    });
+    await popOut();
+    as(ai!, () => {
+      const { chat } = stores(ai!);
+      chat.streamingState = "streaming";
+      chat.keepAgentEnding(3, 200, { diff_id: "b", op_count: 1 }, "Sales");
+      chat.noteRunChange("b", "accepted", 4, LABEL);
+    });
+    await settle(ai!, 2000);
+    aiRemote!.receive = () => undefined;
+    undoInMain();
+    windowGone();
+    await settle(main);
+    expect(marks(main)).toEqual(["accepted", "undone"]);
+    expect(stores(main).diff.undoneDiffIds).toEqual(["b"]);
+  });
+
+  it("marks the newest change after the window closed, not an older one known only from the chat", async () => {
+    acceptedTwins();
+    as(main, () => {
+      stores(main).diff.acceptedChanges = [{ diffId: "b", flowId: 3, label: LABEL, answerStep: 4 }];
+    });
+    await popOut();
+    await settle(ai!, 2000);
+    windowGone();
+    await settle(main);
+    as(main, () => stores(main).diff.noteHistoryStep(3, "undo", LABEL));
+    expect(marks(main)).toEqual(["accepted", "undone"]);
+  });
+
+  it("marks an undo made while the last state of a Dock back was on its way", async () => {
+    acceptedTwins();
+    await popOut();
+    await settle(ai!, 600);
+    const take = mainCommand!;
+    mainCommand = (event) => {
+      if (event.message.final === true) undoInMain();
+      take(event);
+    };
+    const docked = as(ai!, () => aiSession!.dockBack(async () => windowGone()));
+    await settle(main);
+    expect(await docked).toBe(true);
+    expect(marks(main)).toEqual(["accepted", "undone"]);
+  });
+
+  it("marks nothing again on Dock back for an undo the last state holds", async () => {
+    acceptedTwins();
+    await popOut();
+    undoInMain();
+    await settle(ai!, 600);
+    const docked = as(ai!, () => aiSession!.dockBack(async () => windowGone()));
+    await settle(main);
+    expect(await docked).toBe(true);
+    expect(marks(main)).toEqual(["accepted", "undone"]);
+    expect(stores(main).diff.undoneDiffIds).toEqual(["b"]);
+  });
+
+  it("marks an undo once when the window dies with a message still unanswered", async () => {
+    acceptedTwins();
+    await popOut();
+    as(ai!, () => {
+      const { chat } = stores(ai!);
+      chat.streamingState = "streaming";
+      chat.appendMessages({ role: "user", content: "And the totals?" });
+    });
+    await settle(ai!);
+    undoInMain();
+    await settle(ai!, 2000);
+    windowGone();
+    await settle(main);
+    expect(stores(main).chat.messages.at(-1)?.content).toBe("[cancelled]");
+    expect(marks(main)).toEqual(["accepted", "undone"]);
   });
 
   it("refuses Dock back while a response is under way", async () => {

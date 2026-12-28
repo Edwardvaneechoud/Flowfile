@@ -180,6 +180,10 @@ class AgentSession(BaseModel):
     needed_steps: list[str] = Field(default_factory=list)
     # What the one-call path read from the sources before it handed the run over, as its message said it; "" when none.
     source_facts_text: str = ""
+    # The flow's own sources and the named files (columns each) whose values that message showed; the messages since
+    # may quote them, so they stay for the record after the text above is gone.
+    shown_sources: list[tuple[str, int | None, int]] = Field(default_factory=list)
+    shown_files: dict[str, int] = Field(default_factory=dict)
     samples_mode: SamplesMode = "off"
     # Whether the flow's context may carry data values; every start, follow-up and resume sets it.
     send_values: bool = False
@@ -212,6 +216,8 @@ class AgentSession(BaseModel):
     adds_only: bool = False
     # The person's own words for the run (their message, then each message they type after it); None on older sessions.
     own_words: str | None = None
+    # The same words message by message, oldest first; empty until a second message is typed.
+    typed_messages: list[str] = Field(default_factory=list)
     # How many chat turns stood before the message the last run was for, and whether a turn it got may quote data.
     chat_length: int | None = None
     # The app's chat line for the rejection the last run answered; None when that run was for a typed message.
@@ -261,7 +267,14 @@ class AgentSession(BaseModel):
 
     def take_typed(self, text: str) -> None:
         """A message the person typed after the start counts as their words too."""
+        self.typed_messages = [*(self.typed_messages or [self.own_words or ""]), text]
         self.own_words = "\n".join(part for part in (self.own_words, text) if part)
+
+    def words_newest_first(self) -> list[str]:
+        """Each message the person typed for this run, the latest first: the reason of the rejection the run answers,
+        then what they typed, back to the message it started on."""
+        typed = self.typed_messages or [self.person_words()]
+        return [words for words in (self.last_rejection, *reversed(typed)) if words]
 
 
 def reset_stage_state(session: AgentSession) -> None:

@@ -1982,7 +1982,7 @@ def test_two_requests_on_one_flow_share_one_system_message(client, opened, monke
     assert more.endswith("```") and f"under `{one_call.REQUEST_HEADING}`." in more.splitlines()[1]
     assert prompts[2] in asked and one_call.REQUEST_HEADING not in first[1].content + first[0].content
     assert "drop the column selection" in first[0].content and "`ff.fixed_step" not in first[0].content
-    assert catalog_targets.HEADING in first[1].content and one_call.NO_SCHEMA_HEADING not in first[1].content
+    assert catalog_targets.HEADING in first[1].content and catalog_targets.NO_SCHEMA_HEADING not in first[1].content
     assert f"- .{one_call.SAVE_CALL}\n" in first[0].content
 
 
@@ -2102,8 +2102,8 @@ def test_a_person_with_no_schema_to_write_to_is_told_under_a_heading_of_its_own(
     provider = _Scripted(_STRONG, _editing(lambda block: block.replace("> 1", "> 2")))
     _start(client, monkeypatch, provider, send_values=True)
     system, asked = (message.content for message in provider.calls[0][0])
-    assert asked.endswith(f"\n{one_call.NO_SCHEMA_HEADING}\n{catalog_targets.KEPT_ON_A_HUB}")
-    assert catalog_targets.HEADING not in asked and one_call.NO_SCHEMA_HEADING != catalog_targets.HEADING
+    assert asked.endswith(f"\n{catalog_targets.NO_SCHEMA_HEADING}\n{catalog_targets.KEPT_ON_A_HUB}")
+    assert catalog_targets.HEADING not in asked and catalog_targets.NO_SCHEMA_HEADING != catalog_targets.HEADING
     assert "When the message has no such section, send the `answer` block and say why: the message tells it" in system
     assert one_call.SAVE_CALL not in system.split("## Available calls")[1]
 
@@ -2252,6 +2252,78 @@ def test_a_hand_over_takes_what_was_read_of_the_sources_named_by_their_step(clie
 
     _follow_up(client, closing["session_id"], action="user_message", message="and now?", send_values=False)
     assert sessions.get_session(closing["session_id"]).source_facts_text == ""
+
+
+def _hand_over_a_named_file(client, monkeypatch, tmp_path, **body: Any) -> tuple[_Tooled, dict[str, Any]]:
+    """A run on an empty canvas whose one-call reply hands over; the staged run adds the file and quotes a cell."""
+    names = tmp_path / "names.csv"
+    names.write_text("code;name\nab;Zutphen\ncd;Delft\n")
+    received = input_schema.ReceivedTable.create_from_path(str(names), "csv")
+    received.table_settings.delimiter = ";"
+    read = ToolCall(id="r", name="flowfile.graph.add_read", arguments={"received_file": received.model_dump(mode="json")})
+    steps = [[read], "The first name is Zutphen."]
+    if not body["send_values"]:
+        steps = [_classify("add"), [_picks("read")], [read], _classify("other"), "Added the file."]
+    provider = _Tooled(_STRONG, steps)
+    provider.reply = lambda _messages: '```json\n{"needs_other_steps": "Stacks them.", "steps": ["union"]}\n```'
+    started = _start(client, monkeypatch, provider, prompt=f"stack {names} twice", skip_plan=True, **body)
+    return provider, _closing(started)
+
+
+def _picks(node_type: str) -> ToolCall:
+    return ToolCall(id="p", name="flowfile.meta.pick_node_type", arguments={"node_type": node_type, "rationale": "x"})
+
+
+def test_the_record_of_a_follow_up_still_says_values_after_a_hand_over_that_showed_them(
+    client, opened, monkeypatch, tmp_path
+):
+    opened(FlowGraph(flow_settings=_settings(), name="empty"))
+    provider, first = _hand_over_a_named_file(client, monkeypatch, tmp_path, send_values=True)
+    assert first["path"] == "staged" and first["sent"]["level"] == "values"
+    ran = len(provider.calls)
+
+    body = {"action": "user_message", "message": "and now?"}
+    second = _closing(_follow_up(client, first["session_id"], send_values=True, **body))
+
+    assert any("The first name is Zutphen." in str(m.content) for m in provider.calls[ran][0])
+    for sent in (first["sent"], second["sent"], record.read(_USER.id, second["record_id"])["sent"]):
+        [file] = [s for s in sent["sources"] if s["kind"] == "file"]
+        assert (sent["level"], file["name"], file["columns"], file["rows_sampled"]) == ("values", "names.csv", 2, 12)
+
+    ran = len(provider.calls)
+    off = _closing(_follow_up(client, first["session_id"], send_values=False, **body))
+    assert not [m for messages, _ in provider.calls[ran:] for m in messages if "Zutphen" in str(m.content)]
+    assert off["sent"]["level"] != "values" and not any(s["rows_sampled"] for s in off["sent"]["sources"])
+
+
+def test_the_record_of_a_follow_up_keeps_the_rows_shown_of_a_source_on_the_canvas(
+    client, opened, monkeypatch, tmp_path
+):
+    opened(_file_canvas(_amounts(tmp_path)))
+    needs = '```json\n{"needs_other_steps": "Stacks them.", "steps": ["union"]}\n```'
+    provider = _Scripted(_STRONG, lambda m: needs if _is_one_call(m) else "Which?")
+    first = _closing(_start(client, monkeypatch, provider, prompt="stack it", send_values=True, skip_plan=True))
+    body = {"action": "user_message", "message": "and now?", "send_values": True}
+    second = _closing(_follow_up(client, first["session_id"], **body))
+
+    assert first["path"] == "staged"
+    for sent in (first["sent"], second["sent"]):
+        [file] = [s for s in sent["sources"] if s["kind"] == "file"]
+        assert (sent["level"], file["name"], file["rows_sampled"]) == ("values", "amounts.csv", 12)
+
+
+def test_the_record_of_a_follow_up_says_structure_when_the_hand_over_showed_no_values(
+    client, opened, monkeypatch, tmp_path
+):
+    opened(FlowGraph(flow_settings=_settings(), name="empty"))
+    provider, first = _hand_over_a_named_file(client, monkeypatch, tmp_path, send_values=False)
+    second = _closing(
+        _follow_up(client, first["session_id"], action="user_message", message="and now?", send_values=False)
+    )
+
+    assert first["path"] == "staged" and "Zutphen" not in str(provider.calls)
+    [file] = second["sent"]["sources"]
+    assert (second["sent"]["level"], file["name"], file["rows_sampled"]) == ("structure", "names.csv", 0)
 
 
 def test_a_run_that_could_not_be_prepared_hands_over_no_facts(client, opened, monkeypatch):

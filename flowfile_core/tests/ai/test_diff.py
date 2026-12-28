@@ -1527,6 +1527,23 @@ def test_the_replay_judges_a_step_by_the_columns_a_change_before_it_gives(authed
     assert gone.status_code == 422 and "missing columns: region" in gone.json()["detail"]
 
 
+def test_the_replay_judges_a_step_by_the_inputs_a_connection_before_it_gives(authed_client, selected_flow) -> None:
+    makes_total = {"functions": [{"field": {"name": "total"}, "function": "[order_id] * 2"}]}
+
+    def wire(source: int) -> dict[str, Any]:
+        return input_schema.NodeConnection.create_from_simple_input(source, 3).model_dump()
+
+    cut = {"tool_name": "flowfile.graph.delete_connection", "staged_node_payload": {"delete_connection": wire(2)}}
+    connected = {"tool_name": "flowfile.graph.connect", "staged_node_payload": {"connection": wire(9)}}
+    uses = _change(3, "sort", {"depending_on_id": 2, **_by("total")})
+    formula = _add(9, "formula", 2, **makes_total)
+
+    response = _replayed(authed_client, formula, cut, connected, uses, _add(10, "sort", 3, **_by("total")))
+    assert response.status_code == 200, response.text
+    not_connected = _replayed(authed_client, formula, uses)
+    assert not_connected.status_code == 422 and "missing columns: total" in not_connected.json()["detail"]
+
+
 def test_the_replay_refuses_a_step_below_one_that_has_no_output(authed_client, selected_flow) -> None:
     response = _replayed(authed_client, _add(9, "explore_data", 3), _add(10, "sort", 9, **_by("region")))
 

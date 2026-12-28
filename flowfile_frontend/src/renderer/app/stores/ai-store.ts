@@ -709,6 +709,9 @@ export const useAiStore = defineStore("ai", () => {
   const wasWithdrawn = (at: number): boolean =>
     withdrawals.value.some(({ from, to }) => at >= from && at <= to);
 
+  // The last undo or redo of the app window marked in this chat by the assistant's own window (its `seq`).
+  const heardStep = ref<number | null>(null);
+
   // ----- Hydrate from localStorage -----
   // Order matters: hydrate refs BEFORE wiring the watch so the initial
   // assignment doesn't trigger a redundant write of what we just read.
@@ -727,6 +730,7 @@ export const useAiStore = defineStore("ai", () => {
   };
   const _hydrated = loadPersistedAiState(undefined, undefined, storageOwner);
   _hydrate(_hydrated);
+  heardStep.value = _hydrated.heardStep ?? null;
   if (asks.files.length + asks.pickedTables.length === 0) {
     asks.restoreAdded(_hydrated.attachments);
   }
@@ -751,6 +755,7 @@ export const useAiStore = defineStore("ai", () => {
       messages: messages.value,
       agentModeAccepted: agentModeAccepted.value,
       attachments: _attachments(),
+      heardStep: heardStep.value,
     };
     persistAiState(chat, undefined, undefined, storageOwner);
   };
@@ -869,6 +874,7 @@ export const useAiStore = defineStore("ai", () => {
     lastInteractionKind.value = null;
     askLines.value = {};
     _hydrate(state);
+    heardStep.value = state.heardStep ?? null;
     if (state.agentModeAccepted) agentModeAccepted.value = true;
     if (state.mode === undefined) return;
     mode.value = state.mode;
@@ -905,6 +911,7 @@ export const useAiStore = defineStore("ai", () => {
       promotionBanner: promotionBanner.value,
       withdrawals: withdrawals.value,
       attachments: _attachments(),
+      heardStep: heardStep.value,
     };
     return toPlainJson(serializeChat(chat, variant));
   };
@@ -938,7 +945,7 @@ export const useAiStore = defineStore("ai", () => {
       promotionBanner: promotionBanner.value,
       withdrawals: withdrawals.value,
     };
-    _replaceChat({ ...kept, messages: next.messages });
+    _replaceChat({ ...kept, messages: next.messages, heardStep: next.heardStep });
     _dropSave();
   };
 
@@ -2818,6 +2825,7 @@ export const useAiStore = defineStore("ai", () => {
     mode,
     agentModeAccepted,
     promotionBanner,
+    heardStep,
     pageContext,
     askLines,
     // computed

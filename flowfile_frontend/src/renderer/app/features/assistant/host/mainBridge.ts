@@ -7,6 +7,7 @@ import { desktop, type PopoutCommandEvent, type PopoutRef } from "../../../../li
 import { FLOWLESS_FLOW_ID, type AssistantMessage } from "../../../../lib/popoutWindow";
 import authService from "../../../services/auth.service";
 import { useEditorStore } from "../../../stores/editor-store";
+import type { HistoryStep } from "../../../views/DesignerView/historyStep";
 import type { BusyKind } from "../assistantBusy";
 import type { AssistantEntry } from "../assistantEntries";
 import {
@@ -84,9 +85,12 @@ export function startAssistantBridge(options: MainBridgeOptions): () => void {
   let ready = false;
   // Entries waiting for the window to be ready and handed its conversation.
   let entries: AssistantEntry[] = [];
+  // Undos and redos waiting for the same, and those sent to it since it was popped out.
+  let steps: HistoryStep[] = [];
+  let delivered: HistoryStep[] = [];
   let pumping = false;
   let wantReady = false;
-  let wantEntries = false;
+  let wantWaiting = false;
   // The last Save As the window was told of, which the change feed may report again.
   let toldRekey: string | null = null;
 
@@ -122,10 +126,40 @@ export function startAssistantBridge(options: MainBridgeOptions): () => void {
   };
   const sendSnapshot = (): void => send(snapshot());
 
-  /** Posts the waiting entries in order; one that fails stays first for the next ready. */
-  const sendEntries = async (): Promise<void> => {
-    while (entries.length > 0 && ready && handoff === null) {
-      const [entry] = entries;
+  /**
+   * Posts one undo or redo; false when it failed, and then it waits again, in the order pressed. It
+   * counts as sent before the post settles, since the window may take it, and go, before that.
+   */
+  const postStep = async (step: HistoryStep): Promise<boolean> => {
+    const waiting = steps;
+    delivered.push(step);
+    try {
+      await post({ kind: "context", full: false, patch: { historyStep: { ...step } } });
+      return true;
+    } catch (error) {
+      console.warn("[assistant] not delivered to the AI window:", error);
+    }
+    // Another list means the assistant came back meanwhile, and this window marked the step.
+    if (steps === waiting) {
+      delivered = delivered.filter((other) => other !== step);
+      steps.push(step);
+      steps.sort((a, b) => a.seq - b.seq);
+    }
+    return false;
+  };
+
+  /**
+   * Posts what waits, in order; one that fails stays first for the next ready. The undos and redos go
+   * first: they were made on the conversation as it is before an entry adds to it.
+   */
+  const sendWaiting = async (): Promise<void> => {
+    while ((steps.length > 0 || entries.length > 0) && ready && handoff === null) {
+      const step = steps.shift();
+      if (step) {
+        if (!(await postStep(step))) return;
+        continue;
+      }
+      const entry = entries[0];
       try {
         await post({ kind: "entry", entry });
       } catch (error) {
@@ -136,7 +170,7 @@ export function startAssistantBridge(options: MainBridgeOptions): () => void {
     }
   };
 
-  /** The window listens: every field, then the conversation it was promised, once, then the entries. */
+  /** The window listens: every field, then the conversation it was promised, once, then what waited. */
   const answerReady = async (): Promise<void> => {
     ready = true;
     try {
@@ -156,22 +190,22 @@ export function startAssistantBridge(options: MainBridgeOptions): () => void {
         return;
       }
     }
-    await sendEntries();
+    await sendWaiting();
   };
 
-  /** Answers readies and sends entries one run at a time; a request made meanwhile runs after it. */
+  /** Answers readies and sends what waits one run at a time; a request made meanwhile runs after it. */
   const pump = async (): Promise<void> => {
     if (pumping) return;
     pumping = true;
     try {
-      while (!stopped && (wantReady || wantEntries)) {
+      while (!stopped && (wantReady || wantWaiting)) {
         if (wantReady) {
           wantReady = false;
-          wantEntries = false;
+          wantWaiting = false;
           await answerReady();
         } else {
-          wantEntries = false;
-          await sendEntries();
+          wantWaiting = false;
+          await sendWaiting();
         }
       }
     } finally {
@@ -188,7 +222,7 @@ export function startAssistantBridge(options: MainBridgeOptions): () => void {
   const routeEntry = async (entry: AssistantEntry): Promise<void> => {
     if (!options.poppedOut()) throw new Error("The assistant is not in its own window.");
     entries.push(entry);
-    wantEntries = true;
+    wantWaiting = true;
     void pump();
   };
 
@@ -206,21 +240,27 @@ export function startAssistantBridge(options: MainBridgeOptions): () => void {
     handoff = null;
     ready = false;
     wantReady = false;
-    wantEntries = false;
+    wantWaiting = false;
     toldRekey = null;
     const back = {
       state: mirrored?.state ?? null,
       final: mirrored?.final ?? false,
       busy: remoteBusy,
       discard: sessionEnded,
+      delivered,
     };
     const undelivered = sessionEnded ? [] : entries;
     entries = [];
+    // Never sent, so no state or stored chat has them: marked here once the conversation is back.
+    const unsent = sessionEnded ? [] : steps;
+    steps = [];
+    delivered = [];
     mirrored = null;
     setRemoteBusy(null);
     sessionEnded = false;
     assistant.setParked(false);
     assistant.takeBack(back);
+    for (const step of unsent) assistant.noteHistoryStep(step);
     for (const entry of undelivered) {
       void assistant
         .runEntry(entry)
@@ -243,13 +283,21 @@ export function startAssistantBridge(options: MainBridgeOptions): () => void {
     if (Object.keys(patch).length > 0) send({ kind: "context", full: false, patch });
   };
 
-  /** An undo or redo goes at once and alone, so the next one never takes its place in a patch. */
+  /**
+   * An undo or redo goes at once and alone, so the next one never takes its place in a patch. Until
+   * the window is ready and holds its conversation it waits: a handoff would overwrite its mark.
+   */
   const sendHistoryStep = (): void => {
-    if (!ready) return;
-    const json = fieldJson(host.context.historyStep);
-    if (sent.get("historyStep") === json) return;
-    sent.set("historyStep", json);
-    send({ kind: "context", full: false, patch: { historyStep: JSON.parse(json) } });
+    const step = host.context.historyStep;
+    if (!parked || step === null) return;
+    const plain = JSON.parse(fieldJson(step)) as HistoryStep;
+    if (ready && handoff === null && !pumping && steps.length === 0) {
+      void postStep(plain);
+      return;
+    }
+    steps.push(plain);
+    wantWaiting = true;
+    void pump();
   };
 
   const schedule = (key: Key): void => {
@@ -309,8 +357,8 @@ export function startAssistantBridge(options: MainBridgeOptions): () => void {
       // It sent a state, so it started: a handoff still held here can no longer be taken.
       handoff = null;
       if (!ready) requestReady();
-      else if (entries.length > 0) {
-        wantEntries = true;
+      else if (entries.length > 0 || steps.length > 0) {
+        wantWaiting = true;
         void pump();
       }
     },
@@ -388,6 +436,7 @@ export function startAssistantBridge(options: MainBridgeOptions): () => void {
     if (!options.poppedOut()) return;
     // A conversation still held for the window is this window's own, exported before the move.
     if (handoff !== null) handoff = assistant.exportState();
+    for (const step of steps) if (step.flowId === from) step.flowId = to;
     const move = `${from}:${to}`;
     if (!ready || toldRekey === move) return;
     toldRekey = move;

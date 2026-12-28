@@ -40,6 +40,7 @@ from flowfile_core.ai.tools.meta_ops import (
     PICK_UPSTREAM_TOOL_NAME,
     VERIFY_COMPLETION_TOOL_NAME,
 )
+from flowfile_core.ai.tools.predictor import ZeroRowBudget
 from flowfile_core.ai.tools.registry import get_staged_fill_inner_field_name
 from flowfile_core.schemas.input_schema import NodeCatalogReader
 
@@ -90,7 +91,7 @@ from .messages import (
 )
 from .rationale import _arg_summary, _capture_rationale, _looks_like_question
 from .recovery import _recover_textual_tool_call
-from .staged_schemas import _collect_staged_upstream_schemas, kept_with_staged, predict_again_below
+from .staged_schemas import _collect_staged_upstream_schemas, kept_with_staged, predict_again_below, staged_inputs
 
 if TYPE_CHECKING:
     from flowfile_core.flowfile.flow_graph import FlowGraph
@@ -543,7 +544,13 @@ def _applied_summary(session: sessions.AgentSession) -> list[dict[str, Any]]:
     ]
 
 
-async def _finish(session: sessions.AgentSession, flow: FlowGraph, *, stopped_early: str | None = None) -> PlannerEvent:
+async def _finish(
+    session: sessions.AgentSession,
+    flow: FlowGraph,
+    run_budget: ZeroRowBudget,
+    *,
+    stopped_early: str | None = None,
+) -> PlannerEvent:
     """The closing event: the staged steps bundled into one diff for review.
 
     ``stopped_early`` is why the run ended before its work was done; the
@@ -572,6 +579,7 @@ async def _finish(session: sessions.AgentSession, flow: FlowGraph, *, stopped_ea
         session,
         model_note=session.last_assistant_text,
         stopped_early=stopped_early,
+        run_budget=run_budget,
     )
     diff_id = diff_module.register_diff(graph_diff)
     session.diff_id = diff_id
@@ -597,6 +605,7 @@ async def _stop(
     session: sessions.AgentSession,
     message: str,
     flow: FlowGraph,
+    run_budget: ZeroRowBudget,
     *,
     explained: bool = False,
     **extra: Any,
@@ -607,7 +616,7 @@ async def _stop(
     words for the person, and with nothing staged the model's last plain explanation follows it.
     """
     if session.staged_results:
-        return await _finish(session, flow, stopped_early=message)
+        return await _finish(session, flow, run_budget, stopped_early=message)
     session.status = "failed"
     session.touch()
     if explained:
@@ -796,7 +805,7 @@ def _newly_stranded(session: sessions.AgentSession, flow: FlowGraph, told: set[i
         return None
     named = ", ".join(f"node {node_id}" for node_id in new)
     return (
-        f"note: {named} now has no input, or one of the two it needs, and will fail when the flow runs. "
+        f"note: {named} now has no input, or fewer than it needs, so a run leaves it out or fails on it. "
         "If a later step of yours connects it again, go on; otherwise delete it with "
         "flowfile.graph.delete_node when it is no longer needed, or connect it to the step it should read from."
     )
@@ -988,6 +997,7 @@ async def _run_planner_loop(
     if session.staged_results:
         await asyncio.to_thread(_take_kept, session, flow)
     dry_run_cache = DryRunCache()
+    run_budget = ZeroRowBudget()
     retries_for_step = 0
     # Set when a tool call is rejected this step; routes prose-only
     # follow-ups through the retry budget instead of breaking silently.
@@ -1015,7 +1025,7 @@ async def _run_planner_loop(
 
     while True:
         if session.step_count >= session.max_steps:
-            yield await _stop(session, "max_steps reached", flow, max_steps=session.max_steps)
+            yield await _stop(session, "max_steps reached", flow, run_budget, max_steps=session.max_steps)
             return
 
         if session.status == "aborted":
@@ -1094,7 +1104,7 @@ async def _run_planner_loop(
             )
         except Exception as exc:  # noqa: BLE001 — collapse to a stable reason
             logger.warning("planner provider call failed: %s", exc)
-            yield await _stop(session, f"provider error: {exc}", flow)
+            yield await _stop(session, f"provider error: {exc}", flow, run_budget)
             return
 
         taken_from_plan, followed_plan_step = followed_plan_step, False
@@ -1197,7 +1207,7 @@ async def _run_planner_loop(
                             f"the model answered in words where a step was expected, {max_retries_per_step} times "
                             "in a row"
                         )
-                    yield await _stop(session, err_message, flow, explained=True)
+                    yield await _stop(session, err_message, flow, run_budget, explained=True)
                     return
                 if step_had_rejection:
                     reminder = (
@@ -1346,7 +1356,7 @@ async def _run_planner_loop(
                 # OBJECT wrapper. Coerce to the proper FunctionInput
                 # envelope so the wrap can proceed normally.
                 if picked_type == "formula":
-                    tool_args = _coerce_formula_bare_string_args(tool_args, user_prompt=_typed_words(session))
+                    tool_args = _coerce_formula_bare_string_args(tool_args, user_prompt=session.words_newest_first())
                 inner_field = get_staged_fill_inner_field_name(picked_type)
                 # Wrap inner-shape args under the canonical envelope
                 # field name. Stronger outer-envelope detection than the
@@ -1517,7 +1527,9 @@ async def _run_planner_loop(
             # the predictor's Tier 0a sees them and stops emitting
             # *"upstream not found"* warnings for nodes the agent staged
             # earlier in the same session.
-            extra_upstream_schemas: dict[int, Any] | None = _collect_staged_upstream_schemas(session) or None
+            extra_upstream_schemas: dict[int, Any] | None = (
+                await asyncio.to_thread(_collect_staged_upstream_schemas, session, flow, run_budget=run_budget) or None
+            )
             # The session's own staged steps: one of them may be read, changed or withdrawn like a step of the canvas.
             staged_steps = _staged_steps(session)
 
@@ -1571,6 +1583,7 @@ async def _run_planner_loop(
                     mode=dispatch_mode,  # type: ignore[arg-type]
                     flow=flow,
                     dry_run_cache=dry_run_cache,
+                    run_budget=run_budget,
                     llm_provided_node_id=llm_provided_node_id,
                     audit_meta=audit_meta,
                     staged_offset_index=staged_offset_index,
@@ -1581,6 +1594,7 @@ async def _run_planner_loop(
                     kept_columns=session.kept_columns,
                     staged_steps=staged_steps,
                     staged_changes=_staged_changes(session),
+                    staged_inputs=staged_inputs(session, flow),
                 )
             except Exception as exc:  # noqa: BLE001 — defence in depth
                 logger.exception("tool dispatch raised; treating as rejected")
@@ -1773,6 +1787,7 @@ async def _run_planner_loop(
                                 "was left at the last state that worked"
                             ),
                             flow,
+                            run_budget,
                             explained=True,
                             session_id=session.session_id,
                         )
@@ -2192,7 +2207,7 @@ async def _run_planner_loop(
                 restaged = result.extra.get("restaged_node_id")
                 _keep_staged(session, tc.name, result)
                 if tc.name == _UPDATE_NAME and isinstance(changed_id := _changed_step(result), int):
-                    await asyncio.to_thread(predict_again_below, session, flow, changed_id)
+                    await asyncio.to_thread(predict_again_below, session, flow, changed_id, run_budget=run_budget)
                     named = await asyncio.to_thread(kept_with_staged, session, flow, session.kept_columns)
                     session.kept_columns = sorted(named)
                 if result.staged_node_payload is not None or isinstance(withdrawn, int):
@@ -2331,7 +2346,8 @@ async def _run_planner_loop(
         else:
             retries_for_step += 1
             if retries_for_step >= max_retries_per_step:
-                yield await _stop(session, _refused_tries(max_retries_per_step, last_refusal), flow, explained=True)
+                refused = _refused_tries(max_retries_per_step, last_refusal)
+                yield await _stop(session, refused, flow, run_budget, explained=True)
                 return
             yield PlannerEvent(
                 event="retry",
@@ -2382,4 +2398,4 @@ async def _run_planner_loop(
         return
 
     # A run whose last step was refused and never put right stopped early, whatever the model wrote.
-    yield await _finish(session, flow, stopped_early=_LAST_STEP_REFUSED if step_had_rejection else None)
+    yield await _finish(session, flow, run_budget, stopped_early=_LAST_STEP_REFUSED if step_had_rejection else None)
