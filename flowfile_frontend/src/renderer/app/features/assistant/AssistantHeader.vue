@@ -284,14 +284,14 @@ const startNewChat = async (): Promise<void> => {
       <div v-if="hasConversation" class="assistant-header__new-chat-slot">
         <button
           type="button"
-          class="btn btn-secondary btn-sm assistant-header__new-chat"
+          class="header-btn assistant-header__new-chat"
           :disabled="busy"
           aria-label="New chat"
           title="New chat: removes this conversation"
           data-testid="chat-new"
           @click="startNewChat"
         >
-          <i class="fa-solid fa-plus" aria-hidden="true"></i>
+          <span class="material-icons" aria-hidden="true">maps_ugc</span>
           <span class="assistant-header__new-chat-label">New chat</span>
         </button>
       </div>
@@ -372,11 +372,11 @@ const startNewChat = async (): Promise<void> => {
   line-height: 1;
 }
 
-/* A slot of the labelled button's width that the panel can squeeze; squeezed, the button is its plus alone. */
+/* A slot of the labelled button's width that the panel can squeeze; squeezed, the button is its icon alone. */
 .assistant-header__new-chat-slot {
   container-type: inline-size;
   flex: 0 1 auto;
-  width: 7.6em;
+  width: 8em;
   min-width: 28px;
   margin-left: var(--spacing-1);
   font-size: var(--font-size-xs);
@@ -384,15 +384,25 @@ const startNewChat = async (): Promise<void> => {
 
 .assistant-header__new-chat {
   gap: var(--spacing-1);
+  height: 28px;
+  min-width: 28px;
   padding: 0 var(--spacing-2);
-}
-
-.assistant-header__new-chat i {
+  border-radius: var(--border-radius-full);
   font-size: var(--font-size-xs);
-  line-height: 1;
+  color: var(--color-accent-dark);
+  background: var(--color-accent-subtle);
 }
 
-@container (max-width: 7.2em) {
+.assistant-header__new-chat:hover:not(:disabled) {
+  color: var(--color-text-inverse);
+  background: var(--color-accent);
+}
+
+.assistant-header__new-chat > .material-icons {
+  font-size: 16px;
+}
+
+@container (max-width: 7.6em) {
   .assistant-header__new-chat {
     width: 28px;
     padding: 0;
