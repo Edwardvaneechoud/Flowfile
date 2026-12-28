@@ -55,6 +55,7 @@ from flowfile_core.schemas import schemas
 from flowfile_core.schemas.history_schema import HistoryState
 from shared import server_extension
 from shared._version import get_version
+from shared.documents import load_yaml
 from shared.flow_merge.conflict import conflict_document, resolve
 from shared.flow_merge.diff import diff as flow_diff
 from shared.flow_merge.merge import merge as merge_flows
@@ -798,7 +799,7 @@ def _local_flows_namespace_id() -> int | None:
 def _read_local_copy(flow_path: str) -> tuple[schemas.FlowfileData | None, int | None]:
     try:
         with open(flow_path, encoding="utf-8") as f:
-            raw = yaml.safe_load(f) or {}
+            raw = load_yaml(f.read()) or {}
     except (OSError, yaml.YAMLError):
         return None, None
     flow_id = raw.get("flowfile_id") if isinstance(raw, dict) else None

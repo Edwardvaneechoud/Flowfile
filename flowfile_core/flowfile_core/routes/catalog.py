@@ -179,6 +179,7 @@ from flowfile_core.schemas.catalog_schema import (
 )
 from flowfile_core.schemas.delta_write import MERGE_MODES
 from flowfile_scheduler.engine import STALE_THRESHOLD
+from shared.documents import UnreadableDocument, load_json, load_yaml
 from shared.path_utils import below, take_from_folder
 from shared.storage_config import is_server_mode, require_flow_in_storage, storage
 
@@ -885,10 +886,15 @@ def open_run_snapshot(
 
     # A new flow_id, so the snapshot opens in its own tab instead of over the open flow with its id.
     try:
-        parsed = json.loads(snapshot_data)
+        parsed = load_json(snapshot_data, "The flow as this run kept it")
         suffix = ".json"
+    except UnreadableDocument as e:
+        raise HTTPException(422, str(e)) from e
     except (json.JSONDecodeError, TypeError):
-        parsed = yaml.safe_load(snapshot_data)
+        try:
+            parsed = load_yaml(snapshot_data, "The flow as this run kept it")
+        except UnreadableDocument as e:
+            raise HTTPException(422, str(e)) from e
         suffix = ".yaml"
 
     parsed["flowfile_id"] = create_unique_id()

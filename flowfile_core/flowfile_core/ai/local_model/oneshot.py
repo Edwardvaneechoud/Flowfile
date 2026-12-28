@@ -52,6 +52,7 @@ from flowfile_core.ai.tools.executor._internal import _canvas_placer
 from flowfile_core.flowfile.util.layout.placement import Placer
 from flowfile_core.schemas import input_schema
 from flowfile_core.schemas.schemas import get_settings_class_for_node_type
+from shared.documents import UnreadableDocument, load_json, load_yaml
 
 logger = logging.getLogger(__name__)
 
@@ -156,11 +157,13 @@ def _try_parse(candidate: str) -> Any:
     if not candidate:
         return None
     try:
-        return json.loads(candidate)
+        return load_json(candidate)
+    except UnreadableDocument:
+        return None
     except json.JSONDecodeError:
         pass
     try:
-        return yaml.safe_load(candidate)
+        return load_yaml(candidate)
     except yaml.YAMLError:
         return None
 

@@ -8,6 +8,7 @@ from pathlib import Path
 import yaml
 
 from flowfile_core.project.normalize import write_yaml
+from shared.documents import UnreadableDocument, load_yaml
 
 PROJECT_FORMAT = 4
 MANIFEST_NAME = "project.yaml"
@@ -135,7 +136,9 @@ def read_manifest(root: Path) -> ProjectManifest | None:
     if not p.exists():
         return None
     try:
-        data = yaml.safe_load(p.read_text(encoding="utf-8"))
+        data = load_yaml(p.read_text(encoding="utf-8"), MANIFEST_NAME)
+    except UnreadableDocument as e:
+        raise ValueError(f"{e} Nothing was changed.") from e
     except yaml.YAMLError as e:
         raise ValueError(f"{MANIFEST_NAME} is not valid YAML. Nothing was changed.") from e
     return parse_manifest(data or {}, root.name)
