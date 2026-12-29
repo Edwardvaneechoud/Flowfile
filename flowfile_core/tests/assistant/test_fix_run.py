@@ -12,6 +12,7 @@ from flowfile_core import flow_file_handler
 from flowfile_core.ai import call, record
 from flowfile_core.ai.memory import ChatTurn
 from flowfile_core.ai.providers.base import ToolCall
+from flowfile_core.ai.tools import formula_check
 from flowfile_core.ai.tools.meta_ops import CLASSIFY_INTENT_TOOL_NAME
 from flowfile_core.assistant import fix_run
 from flowfile_core.flowfile.flow_graph import add_connection
@@ -64,6 +65,10 @@ def test_a_failed_run_on_a_wrong_column_gets_a_staged_change_that_names_the_righ
     task, agent = explained.json()["task"], explained.json()["agent"]
     assert (task["kind"], task["outcome"], task["status"]) == ("fix_run", "explanation", "done")
     assert "`region`" in task["model_said"]["text"]
+    # the explaining model gets the whole entry of the node types it is shown and one line for every other
+    reference = explainer.calls[0][0].content
+    assert "### filter" in reference and "### manual_input" in reference and "### sort" not in reference
+    assert "- Sort data (Transformations):" in reference
     assert agent["selected_node_ids"] == [2] and agent["surface"] == "agent_staged"
     assert task["sent"] == {
         "level": "values",
@@ -121,7 +126,7 @@ def test_with_the_data_switch_off_the_errors_text_reaches_no_model(client, faile
     assert failed.error not in prompt and failed.error not in agent["prompt"]
     assert "'EU'" not in prompt
     assert "the error's text is left out" in prompt and "the error's text is left out" in agent["prompt"]
-    assert (task["sent"]["level"], task["detail"]) == ("structure", failed.error)
+    assert (task["sent"]["level"], task["detail"]) == ("structure", failed.error.strip())
 
 
 def test_a_kept_back_column_of_a_reader_the_budget_leaves_out_reaches_no_model(client, tmp_path, monkeypatch):
@@ -253,14 +258,39 @@ def test_the_fix_keeps_to_the_chat_it_was_asked_in_and_the_agent_gets_that_chat(
     prompt, answer = asked(send_values=True)
     assert "compare march with zero" in prompt and "I rejected that change: that is the old way" in prompt
     assert "5,817.25" in prompt and prompt.index("## The chat so far") < prompt.index("## Failure")
-    assert fix_run.KEEP_REQUEST in prompt and "coalesce(to_date([c])" in prompt
+    assert fix_run.KEEP_REQUEST in prompt
     agent = answer["agent"]
     assert [turn["content"] for turn in agent["history"]] == [turn["content"] for turn in history]
-    assert fix_run.KEEP_REQUEST in agent["prompt"] and "coalesce(to_date([c])" in agent["prompt"]
+    assert fix_run.KEEP_REQUEST in agent["prompt"]
+    # a wrong column name is no failure about a date: neither model is told how a formula reads dates
+    assert "to_date" not in prompt and "to_date" not in agent["prompt"]
     assert answer["task"]["sent"]["turns"] == 4
 
     prompt, _answer = asked()
     assert "compare march with zero" in prompt and "5,817.25" not in prompt
+
+
+def test_the_fix_reads_the_older_replies_of_its_chat_cut_short_and_the_persons_words_whole(failed_flow):
+    meaning = "By a big order I mean one of 500 or more. " + "w" * 500
+    history = [
+        ChatTurn(role="user", content=meaning),
+        ChatTurn(role="assistant", content="old reply " + "r" * 800),
+        ChatTurn(role="user", content="keep the EU ones"),
+        ChatTurn(role="assistant", content="newer reply " + "n" * 800),
+        ChatTurn(role="user", content="and sort them"),
+        ChatTurn(role="assistant", content="newest reply " + "m" * 800),
+    ]
+
+    prompt = fix_run.prepare(failed_flow, 2, "openai", send_values=True, user_id=1, history=history).messages[-1].content
+    short = fix_run.prepare(failed_flow, 2, "openai", send_values=True, user_id=1, history=history[2:]).messages[-1].content
+
+    section = prompt[prompt.index("## The chat so far") : prompt.index("## Failure")]
+    # the reply before the newest four turns goes at 240 characters; everything else goes whole
+    assert meaning in section and "n" * 800 in section and "m" * 800 in section
+    assert "r" * 800 not in section and "r" * 200 + "..." in section
+    assert fix_run.KEEP_REQUEST in section
+    # a chat of the newest turns only is not touched
+    assert "n" * 800 in short and "m" * 800 in short and "..." not in short[short.index("## The chat so far") :].split("##")[1]
 
 
 def test_a_read_step_whose_file_is_not_there_is_pointed_at_the_attached_file_of_that_name(client, tmp_path, monkeypatch):
@@ -293,6 +323,39 @@ def test_a_read_step_whose_file_is_not_there_is_pointed_at_the_attached_file_of_
         flow_file_handler.delete_flow(flow_id, 1)
 
 
+def test_how_a_formula_reads_dates_is_said_only_for_a_failure_about_a_date_on_a_step_with_no_formula_text():
+    def step(node_type: str, settings=None) -> SimpleNamespace:
+        return SimpleNamespace(node_type=node_type, setting_input=settings)
+
+    def select(name: str, data_type: str) -> SimpleNamespace:
+        column = transform_schema.SelectInput(old_name=name, data_type=data_type)
+        checked = input_schema.OutputFieldConfig(enabled=True)
+        return step(
+            "select", input_schema.NodeSelect(flow_id=1, node_id=1, select_input=[column], output_field_config=checked)
+        )
+
+    about_a_date = "conversion from `str` to `date` failed in column 'signup' for 3 out of 10 values"
+    said = fix_run.date_advice(step("select"), about_a_date)
+
+    assert said.startswith("In a Flowfile formula: ") and said.endswith(fix_run.UNREAD_DATES)
+    # the formula check's own line on dates, which it also lists with the formula functions
+    assert formula_check.DATE_ADVICE in said and formula_check.DATE_ADVICE in formula_check.FORMULA_PITFALLS
+    assert fix_run.date_advice(step("select"), 'unable to find column "regin"') == ""
+    assert fix_run.date_advice(step("read"), "No such file or directory: orders.csv") == ""
+    # a step that holds formula text gets the advice with the formula functions, in its system prompt
+    assert fix_run.date_advice(step("formula"), about_a_date) == ""
+    # a value in the step's settings can say it too; a field's name such as validate_data_types never does
+    assert fix_run.date_advice(select("signup", "Date"), "InvalidOperationError") != ""
+    assert fix_run.date_advice(select("amount", "Float64"), "InvalidOperationError") == ""
+    # the letters "date" inside another word are no date; a column named for one is
+    assert fix_run.date_advice(step("select"), "could not validate the schema") == ""
+    assert fix_run.date_advice(step("read"), "No such file or directory: /updates/orders.csv") == ""
+    assert fix_run.date_advice(step("select"), 'unable to find column "order_date"') != ""
+    assert fix_run.date_advice(step("select"), 'unable to find column "OrderDate"') != ""
+    assert fix_run.date_advice(step("select"), "Validate failed for UPDATE") == ""
+    assert fix_run.UNREAD_DATES == "Say so when some values fit none of the formats."
+
+
 def test_the_agents_prompt_stays_within_what_the_agent_route_takes():
     failure = fix_run.Failure(
         1, 2, "Formula", "e", "e", [], record.Sent(), "e" * 9_000,
@@ -303,6 +366,7 @@ def test_the_agents_prompt_stays_within_what_the_agent_route_takes():
     prompt = fix_run.agent_prompt(failure, "w" * 9_000)
 
     assert len(prompt) <= fix_run.AGENT_PROMPT_CHARS and "Step 1 reads `a.csv`" in prompt
+    assert fix_run.KEEP_REQUEST in prompt and "to_date" not in prompt
     assert prompt.endswith("Change only what the error needs, so the flow runs.") and "www" in prompt
 
 

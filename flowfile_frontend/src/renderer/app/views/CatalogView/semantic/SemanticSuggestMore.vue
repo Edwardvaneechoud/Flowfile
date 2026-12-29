@@ -2,7 +2,7 @@
   <div class="suggest-more">
     <div class="toolbar">
       <div class="toolbar-hint"><slot name="hint" /></div>
-      <div class="line toolbar-actions">
+      <div v-if="writable" class="line toolbar-actions">
         <el-tooltip
           :content="busy ? SUGGEST_BUSY_TEXT : buttonHint"
           placement="top"
@@ -41,10 +41,15 @@ import { SEMANTIC_SUGGEST_SURFACE, useTaskModels } from "../../../composables/us
 import type { SemanticSuggestKind } from "../../../types/semantic.types";
 import SemanticSuggestOutcome from "./SemanticSuggestOutcome.vue";
 
-defineProps<{
-  kinds: SemanticSuggestKind[];
-  label: string;
-}>();
+withDefaults(
+  defineProps<{
+    kinds: SemanticSuggestKind[];
+    label: string;
+    /** Off for someone who may not propose here: neither Suggest nor the tab's own write buttons are offered. */
+    writable?: boolean;
+  }>(),
+  { writable: true },
+);
 const emit = defineEmits<{ review: [] }>();
 
 const { usable, running, busy, outcome, error, suggestMore } = useSemanticSuggest();

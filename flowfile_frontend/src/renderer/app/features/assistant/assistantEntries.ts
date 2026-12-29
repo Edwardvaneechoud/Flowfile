@@ -57,6 +57,11 @@ const INLINE_ACTIONS: ReadonlyArray<InlineActionType> = [
 ];
 const MAX_TASK_ID = 200;
 
+/** A catalog row's id; a remote catalog's is negative. */
+const isRowId = (value: unknown): boolean => Number.isSafeInteger(value) && value !== 0;
+const isTableNames = (value: unknown): boolean =>
+  isPlainObject(value) &&
+  Object.entries(value).every(([id, name]) => isRowId(Number(id)) && typeof name === "string");
 const isNullableId = (value: unknown): boolean => value === null || isPositiveInteger(value);
 const isTaskId = (value: unknown): value is string =>
   typeof value === "string" && value.length > 0 && value.length <= MAX_TASK_ID;
@@ -83,6 +88,7 @@ const ASK_OPTIONAL: Record<string, (value: unknown) => boolean> = {
   near: isNear,
   turns: (value) => Array.isArray(value) && value.every(isTurn),
   flow_output: isFlowOutput,
+  table_names: isTableNames,
 };
 
 const readAskBody = (value: unknown): AskBody | null => {
@@ -92,7 +98,7 @@ const readAskBody = (value: unknown): AskBody | null => {
     typeof value.question === "string" &&
     isStringList(value.files) &&
     Array.isArray(value.table_ids) &&
-    value.table_ids.every(isPositiveInteger) &&
+    value.table_ids.every(isRowId) &&
     typeof value.send_values === "boolean" &&
     typeof value.provider === "string" &&
     isNullableString(value.model) &&

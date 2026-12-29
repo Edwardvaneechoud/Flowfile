@@ -5,12 +5,19 @@ import { describe, expect, it, vi } from "vitest";
 import { h, type Component } from "vue";
 import { mountIn, text } from "../../../__fixtures__/mount";
 
+const held = vi.hoisted(() => ({ notAllowed: false }));
+
 vi.mock("../../../api/ai.api", () => ({
   judgeRecord: vi.fn(),
   AiDisabledError: class AiDisabledError extends Error {},
 }));
 vi.mock("../../../stores/ai-settings-store", () => ({
-  useAiSettingsStore: () => ({ aiDisabled: false, canSetupLocal: false, loadProviders: vi.fn() }),
+  useAiSettingsStore: () => ({
+    aiDisabled: false,
+    notAllowed: held.notAllowed,
+    canSetupLocal: false,
+    loadProviders: vi.fn(),
+  }),
 }));
 vi.mock("../../../components/ai/LocalModelSetupCard.vue", () => ({
   __esModule: true,
@@ -27,7 +34,7 @@ vi.mock("../../../views/AiSettingsView/localModelApi", () => ({
 }));
 
 import AiResultFrame from "./AiResultFrame.vue";
-import { NOT_SET_UP_TEXT } from "./aiError";
+import { NOT_ALLOWED_TEXT, NOT_SET_UP_TEXT } from "./aiError";
 
 const result = { default: () => h("p", { class: "the-result" }, "Qorvath sold the most.") };
 
@@ -35,6 +42,19 @@ const mountFrame = (props: Record<string, unknown>) =>
   mountIn({ render: () => h(AiResultFrame as Component, props, result) });
 
 describe("AiResultFrame", () => {
+  it("tells someone the server's policy leaves out why, and offers them nothing to set up", async () => {
+    held.notAllowed = true;
+    const refused = await mountFrame({
+      state: "error",
+      error: { response: { status: 409, data: { code: "AI_NOT_SET_UP", local_available: true } } },
+    });
+    held.notAllowed = false;
+    const notice = refused.querySelector("[data-testid='ai-not-set-up']");
+    expect(text(notice)).toBe(NOT_ALLOWED_TEXT);
+    expect(refused.querySelector("[data-testid='ai-not-set-up-settings']")).toBeNull();
+    expect(refused.querySelector("[data-testid='local-card']")).toBeNull();
+  });
+
   it("shows each state, and the footer only once the result is done", async () => {
     const waiting = await mountFrame({ state: "waiting", waitingText: "Writing a flow…" });
     expect(text(waiting.querySelector("[data-testid='ai-frame-waiting']"))).toBe("Writing a flow…");

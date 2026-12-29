@@ -102,7 +102,7 @@ async def generate_flow_route(
 
     provider = resolve(db, current_user.id, provider=body.provider, model=body.model, surface=SURFACE)
     values = may_send_values(body.send_values, provider)
-    kept = await asyncio.to_thread(kept_columns, db, flow) if body.mode == "code" else frozenset()
+    kept = await asyncio.to_thread(kept_columns, db, flow, current_user.id) if body.mode == "code" else frozenset()
 
     request = {"user_request": body.user_request, "mode": body.mode, "send_values": body.send_values}
     opened = await asyncio.to_thread(

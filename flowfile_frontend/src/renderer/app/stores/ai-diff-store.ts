@@ -35,19 +35,17 @@ import {
   type DiffStoreError,
   type GraphDiffPayload,
   isGraphDiff,
-  opCount,
   type StageDiffRequest,
   synthesiseDiffFromStageRequest,
 } from "../features/ai/aiDiffTypes";
 import { answerStep } from "../features/ai/answerStep";
 import { NOTHING_TO_UNDO } from "../features/ai/chatTrail";
-import { appliedText } from "../features/ai/diffWords";
+import { appliedText, historyLabelOf } from "../features/ai/diffWords";
 import { useAiAgentStore } from "./ai-agent-store";
 import { useAiStore } from "./ai-store";
 import { isNumberList, isPlainObject, isStringList } from "./stateGuards";
 import { assistantHost } from "../features/assistant/host";
 import { toPlainJson } from "../utils/structuredClone";
-import type { AgentChatTurn } from "../services/aiStreamClient";
 import type { HistoryAction } from "../views/DesignerView/historyAction";
 import { isPopoutHash } from "../../lib/popoutWindow";
 
@@ -162,14 +160,13 @@ export interface AcceptedChange {
 /** The staged diffs, their error and the accepts, for another window. The waiting ones are stored with
  * the agent's state (`ai-agent-store.ts`), since core has no route to read a staged diff again. */
 export interface DiffState {
-  currentDiff: GraphDiffPayload | null;
-  /** Every flow's waiting diff, `currentDiff` among them, the newest last. */
-  waitingDiffs?: GraphDiffPayload[];
+  /** Every flow's waiting diff, the newest last. */
+  waitingDiffs: GraphDiffPayload[];
   /** The diff `error` is about; null for a stage that failed. */
-  errorDiffId?: string | null;
-  replacedDiffIds?: string[];
-  undoneDiffIds?: string[];
-  acceptedChanges?: AcceptedChange[];
+  errorDiffId: string | null;
+  replacedDiffIds: string[];
+  undoneDiffIds: string[];
+  acceptedChanges: AcceptedChange[];
   error: DiffStoreError | null;
   lastApplyResult: AcceptDiffResponse | null;
   acceptedDiffIds: string[];
@@ -215,14 +212,18 @@ const isListOf = <T>(raw: unknown, is: (item: unknown) => item is T): raw is T[]
 /** Reads another window's `DiffState`, or null when any part of it is malformed. */
 export const parseDiffState = (raw: unknown): DiffState | null => {
   if (!isPlainObject(raw)) return null;
-  const { currentDiff, error, lastApplyResult, acceptedDiffIds, appliedNodeIds } = raw;
-  const waitingDiffs = raw.waitingDiffs ?? (currentDiff ? [currentDiff] : []);
-  const errorDiffId = raw.errorDiffId ?? null;
-  const replacedDiffIds = raw.replacedDiffIds ?? [];
-  const undoneDiffIds = raw.undoneDiffIds ?? [];
-  const acceptedChanges = raw.acceptedChanges ?? [];
+  const {
+    waitingDiffs,
+    errorDiffId,
+    replacedDiffIds,
+    undoneDiffIds,
+    acceptedChanges,
+    error,
+    lastApplyResult,
+    acceptedDiffIds,
+    appliedNodeIds,
+  } = raw;
   const valid =
-    (currentDiff === null || isGraphDiff(currentDiff)) &&
     isListOf(waitingDiffs, isGraphDiff) &&
     (errorDiffId === null || typeof errorDiffId === "string") &&
     isStringList(replacedDiffIds) &&
@@ -233,26 +234,7 @@ export const parseDiffState = (raw: unknown): DiffState | null => {
     isStringList(acceptedDiffIds) &&
     isPlainObject(appliedNodeIds) &&
     Object.values(appliedNodeIds).every(isNumberList);
-  if (!valid) return null;
-  return {
-    currentDiff: currentDiff as GraphDiffPayload | null,
-    waitingDiffs,
-    errorDiffId,
-    replacedDiffIds,
-    undoneDiffIds,
-    acceptedChanges,
-    error: error as DiffStoreError | null,
-    lastApplyResult: lastApplyResult as AcceptDiffResponse | null,
-    acceptedDiffIds: acceptedDiffIds as string[],
-    appliedNodeIds: appliedNodeIds as Record<string, number[]>,
-  };
-};
-
-/** The description core gives the undo step of an accepted diff (`ai/diff.py::_apply_checked`): the first line of
- * its rationale. */
-export const historyLabelOf = (diff: GraphDiffPayload): string => {
-  const said = (diff.rationale ?? "").trim().split("\n")[0].trim();
-  return said ? `AI diff: ${said}` : `AI diff (${opCount(diff)} ops)`;
+  return valid ? (raw as unknown as DiffState) : null;
 };
 
 const STALE_NOTICE_TIMEOUT_MS = 6000;
@@ -322,12 +304,17 @@ export const useAiDiffStore = defineStore("aiDiff", () => {
   const _pushDecisionMessage = (
     change: "Accepted" | "Rejected",
     words: string,
+    diffId: string,
     ofRun: boolean,
   ): void => {
     const content = words ? `[${change}] ${words}` : `[${change}]`;
     const wireContent = `I ${change.toLowerCase()} a change${words ? `: ${words}` : "."}`;
     try {
-      useAiStore().appendMessages({ role: "user", content, ...(ofRun ? {} : { wireContent }) });
+      useAiStore().appendMessages({
+        role: "user",
+        content,
+        ...(ofRun ? { decisionOf: diffId } : { wireContent }),
+      });
     } catch (err) {
       console.warn("ai-diff-store: useAiStore unavailable for decision message", err);
     }
@@ -364,20 +351,6 @@ export const useAiDiffStore = defineStore("aiDiff", () => {
     } catch (err) {
       console.warn("ai-diff-store: useAiStore unavailable to mark the run's change", err);
       return true;
-    }
-  };
-
-  /** The chat before a rejection, for the run its reason sends back to work. */
-  const _chatSoFar = (
-    note: string,
-    flowId: number,
-  ): { history?: AgentChatTurn[]; heldValues?: boolean } => {
-    try {
-      const { history, heldValues } = useAiStore().agentRequest(note, undefined, true, flowId);
-      return { history, heldValues };
-    } catch (err) {
-      console.warn("ai-diff-store: useAiStore unavailable for the chat", err);
-      return {};
     }
   };
 
@@ -450,7 +423,6 @@ export const useAiDiffStore = defineStore("aiDiff", () => {
   /** The diff state as plain JSON; an in-flight request and the stale notice's timer stay here. */
   const exportState = (): DiffState =>
     toPlainJson({
-      currentDiff: currentDiff.value,
       waitingDiffs: waitingDiffs.value,
       replacedDiffIds: replacedDiffIds.value,
       undoneDiffIds: undoneDiffIds.value,
@@ -467,11 +439,11 @@ export const useAiDiffStore = defineStore("aiDiff", () => {
     const next = parseDiffState(value);
     if (next === null) return false;
     clear();
-    waitingDiffs.value = next.waitingDiffs ?? [];
-    replacedDiffIds.value = next.replacedDiffIds ?? [];
-    undoneDiffIds.value = next.undoneDiffIds ?? [];
-    acceptedChanges.value = next.acceptedChanges ?? [];
-    failure.value = next.error ? { diffId: next.errorDiffId ?? null, error: next.error } : null;
+    waitingDiffs.value = next.waitingDiffs;
+    replacedDiffIds.value = next.replacedDiffIds;
+    undoneDiffIds.value = next.undoneDiffIds;
+    acceptedChanges.value = next.acceptedChanges;
+    failure.value = next.error ? { diffId: next.errorDiffId, error: next.error } : null;
     lastApplyResult.value = next.lastApplyResult;
     acceptedDiffIds.value = next.acceptedDiffIds;
     appliedNodeIds.value = next.appliedNodeIds;
@@ -592,7 +564,7 @@ export const useAiDiffStore = defineStore("aiDiff", () => {
       ];
       const ofRun = _noteRunChange(diff.diff_id, "accepted", step, label);
       // Mirror the accept decision in the chat trail, with what the apply changed.
-      _pushDecisionMessage("Accepted", `${appliedText(applied)}.`, ofRun);
+      _pushDecisionMessage("Accepted", `${appliedText(applied)}.`, diff.diff_id, ofRun);
       // Drop the persisted ``lastResult.diff_payload`` so a refresh after
       // a successful accept doesn't re-hydrate the (already-applied) diff.
       _clearAgentDiffPayload(diff.diff_id);
@@ -651,8 +623,8 @@ export const useAiDiffStore = defineStore("aiDiff", () => {
       // → bare ``[Rejected]`` so the user still sees the decision
       // happened.
       const trimmedNote = (note ?? "").trim();
-      const chat = _chatSoFar(trimmedNote, diff.flow_id);
-      _pushDecisionMessage("Rejected", trimmedNote, ofRun);
+      const chat = useAiStore().agentRequest(trimmedNote, undefined, true, diff.flow_id);
+      _pushDecisionMessage("Rejected", trimmedNote, diff.diff_id, ofRun);
 
       // Hand off to the agent store if the rejected diff belongs to a
       // followup-resumable session. We resolve the agent store lazily so
@@ -763,7 +735,9 @@ export const useAiDiffStore = defineStore("aiDiff", () => {
     () => context.historyStep?.seq,
     () => {
       const step = context.historyStep;
-      if (step && inPopout()) noteHistoryStep(step.flowId, step.action, step.description);
+      if (!step || !inPopout()) return;
+      noteHistoryStep(step.flowId, step.action, step.description);
+      useAiStore().heardStep = step.seq;
     },
     { flush: "sync" },
   );

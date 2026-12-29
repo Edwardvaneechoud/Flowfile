@@ -87,30 +87,6 @@ Important rules:
 * **Don't reference concrete new-node ids** — the planner
   allocates them. Use type-level names (``unique``, ``group_by``)
   and existing-node ids (``group_by#2``, ``record_count#3``).
-* **Order does not survive a join, so sort last.** When the
-  request asks for an order (*"highest first"*, *"top 10"*), plan
-  the ``sort`` as the last step of that branch, after every
-  ``join``, ``cross_join``, ``group_by`` and ``union``.
-* **Before adding up after a join, make the lookup side unique
-  on its key.** When rows are summed or counted after a join and
-  you cannot see that the lookup table's key is unique, plan a
-  ``unique`` on the join key over the lookup side before the
-  ``join``, and say so under *Edge cases / caveats*. A key that
-  repeats counts the same order twice.
-* **"Per month" means year and month together.** Plan a
-  ``formula`` step that makes the year and the month (or one
-  year-month column) before the ``group_by``, unless the person
-  asks for the calendar month across years. A month number alone
-  adds January 2025 to January 2026.
-* **A previous-period comparison crosses years, and missing
-  periods must be filled or mentioned.** Order by year and month
-  together before taking the previous row, and when a period may
-  have no rows, plan the step that adds it or name it under
-  *Edge cases / caveats*.
-* **When the person says the result is not what they asked for**
-  (*"not sorted"*, *"revenue is in there twice"*), plan from the
-  last step of that branch, the one they look at, not from a step
-  in the middle of it.
 
 ### 3. `## Edge cases / caveats`
 
@@ -124,9 +100,8 @@ plan. Examples:
   re-route, not delete + re-add — preserves downstream column
   refs"*).
 * Anything you can NOT do that the user might assume (e.g.
-  *"can't add a writer node to persist results — you'll add an
-  output node manually"*). Call the file writer by its palette
-  name: *"add a Write data step yourself to save the result"*.
+  *"can't add a writer node to persist results — you'll add a
+  Write data step yourself"*).
 
 If there are no relevant caveats, write *"No caveats."* — don't
 fabricate ones to fill the slot.

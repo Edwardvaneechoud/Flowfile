@@ -577,15 +577,19 @@ function onTableContextMenu(table: CatalogTable, event: MouseEvent) {
 }
 
 // A schema's model only; a catalog's joins across schemas live on the catalog's page.
+// A hub schema shows it when the hub sends its model.
 const showSemanticEntry = computed(
   () =>
     props.node.level === 1 &&
-    !isHub.value &&
+    (!isHub.value || !!props.node.semantic_model) &&
     reason.value === null &&
     !searching.value &&
     props.node.semantic_model_readable !== false,
 );
-const semanticPending = computed(() => props.node.semantic_model?.pending ?? 0);
+// A count of what waits for review is a task; someone who may not write here is not given one.
+const semanticPending = computed(() =>
+  props.node.can_write === false ? 0 : (props.node.semantic_model?.pending ?? 0),
+);
 
 const rawQuery = computed(() => normalizeQuery(props.searchQuery));
 const searching = computed(() => rawQuery.value.length > 0);

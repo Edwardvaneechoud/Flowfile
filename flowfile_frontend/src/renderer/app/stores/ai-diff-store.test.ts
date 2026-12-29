@@ -111,8 +111,7 @@ vi.mock("./ai-store", () => ({
     appendMessages: (...turns: Array<Record<string, unknown>>) =>
       mockAiStoreMessages.messages.push(...turns),
     noteRunChange: mockAiStoreMessages.noteRunChange,
-    agentRequest: (prompt: string) => ({
-      prompt,
+    agentRequest: () => ({
       history: [{ role: "user", content: "Big is 100." }],
       heldValues: true,
     }),

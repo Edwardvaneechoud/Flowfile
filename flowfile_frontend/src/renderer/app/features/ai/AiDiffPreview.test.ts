@@ -134,6 +134,7 @@ describe("AiDiffPreview", () => {
   const reader = (nodeId: number, path: string): StagedAddition => ({
     ...add("read", nodeId, [], []),
     settings: { node_id: nodeId, received_file: { path } },
+    label: path.replace("/in/", ""),
     predicted_output_schema: null,
   });
   const heading = (row: Element) => text(row.querySelector(".ai-diff-preview__step-name"));
@@ -141,10 +142,7 @@ describe("AiDiffPreview", () => {
   it("tells two readers apart by file, in words and without a line about columns it cannot predict", async () => {
     const join: StagedAddition = {
       ...add("join", 3, [1], []),
-      settings: {
-        node_id: 3,
-        join_input: { how: "left", join_mapping: [{ left_col: "sku", right_col: "sku" }] },
-      },
+      label: "left join on sku",
       insertion_context: { upstream_node_ids: [1], right_input_node_id: 2, pos_x: 0, pos_y: 0 },
     };
     const wired = {
@@ -189,6 +187,8 @@ describe("AiDiffPreview", () => {
           node_type: "filter",
           old_settings: settings("[a] > 1"),
           new_settings: settings("[a] > 2"),
+          old_label: "[a] > 1",
+          label: "[a] > 2",
           predicted_output_schema: null,
           audit_id: null,
         },
@@ -234,17 +234,11 @@ describe("AiDiffPreview", () => {
   });
 
   it("shows the model's note without the app's list of steps, which the rows already show", async () => {
-    const said = async (rationale: string) => {
-      const el = await mountIn(AiDiffPreview, { props: { diff: { ...diffOf(chain), rationale } } });
-      return el.querySelector('[data-testid="ai-diff-summary"]');
-    };
-    const steps = "Adds 1 step: Formula ([a]*[b]*2). Removes 2 steps: Sort data, Filter data.";
+    const words = { summary: "Adds 1 step.", model_note: "Uses **both** columns." };
+    const el = await mountIn(AiDiffPreview, { props: { diff: { ...diffOf(chain), ...words } } });
 
-    expect(text(await said(`${steps}\nThe model's note: Uses **both** columns.`))).toBe(
+    expect(text(el.querySelector('[data-testid="ai-diff-summary"]'))).toBe(
       "The model's note: Uses both columns.",
     );
-    expect(await said(steps)).toBeNull();
-    expect(await said("Changes how the steps are connected.")).toBeNull();
-    expect(text(await said("Adds a **formula**."))).toBe("Adds a formula.");
   });
 });

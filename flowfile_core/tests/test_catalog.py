@@ -538,6 +538,56 @@ class TestFlowRegistration:
         assert client.get(f"/catalog/flows/{created['id']}").json()["file_exists"] is False
         assert [f["file_exists"] for f in client.get("/catalog/flows").json()] == [False]
 
+    def test_delete_flow_leaves_its_scheduled_runs_with_no_schedule(self):
+        """A run its schedule started stays as history and names no schedule that is gone, which a database that holds
+        the link (Postgres) refuses to delete under it."""
+        from datetime import datetime, timezone
+
+        flow = client.post(
+            "/catalog/flows",
+            json={"name": "nightly", "flow_path": "/tmp/nightly.yaml", "namespace_id": self._make_namespace()},
+        ).json()
+        made = {"registration_id": flow["id"], "schedule_type": "interval", "interval_seconds": 3600}
+        schedule = client.post("/catalog/schedules", json=made).json()
+        with get_db_context() as db:
+            started = {"user_id": 1, "started_at": datetime.now(timezone.utc), "number_of_nodes": 1}
+            run = FlowRun(registration_id=flow["id"], flow_name="nightly", schedule_id=schedule["id"],
+                          run_type="scheduled", **started)  # fmt: skip
+            db.add(run)
+            db.commit()
+            run_id = run.id
+
+        assert client.delete(f"/catalog/flows/{flow['id']}").status_code == 204
+
+        with get_db_context() as db:
+            assert db.get(FlowRun, run_id).schedule_id is None
+
+    def test_delete_flow_leaves_its_virtual_table_with_no_producer(self):
+        """The virtual table a flow made stays, unchanged, and names no flow that is gone: Postgres refuses to delete a
+        flow under that link, and SQLite gives the id to a later flow."""
+        namespace_id = self._make_namespace()
+        flow = client.post(
+            "/catalog/flows", json={"name": "maker", "flow_path": "/tmp/maker.yaml", "namespace_id": namespace_id}
+        ).json()
+        with get_db_context() as db:
+            table = CatalogTable(
+                name="made",
+                namespace_id=namespace_id,
+                owner_id=1,
+                table_type="virtual",
+                producer_registration_id=flow["id"],
+            )
+            db.add(table)
+            db.commit()
+            table_id, updated_at = table.id, table.updated_at
+
+        assert client.delete(f"/catalog/flows/{flow['id']}").status_code == 204
+
+        with get_db_context() as db:
+            table = db.get(CatalogTable, table_id)
+            assert table.producer_registration_id is None
+            assert table.updated_at == updated_at
+
     def test_delete_flow_detaches_runs_preserves_uuid(self):
         """Deleting a flow nulls FlowRun.registration_id but preserves flow_uuid.
 
@@ -2588,6 +2638,29 @@ class TestTriggerArmingAndRunVisibility:
 
             out = svc.update_schedule(created.id, enabled=True)
             assert out.last_trigger_table_updated_at >= bumped
+
+    @pytest.mark.parametrize(
+        ("more", "moves"), [({}, True), ({"data_changed": False}, False), ({"cdc_enabled_version": 2}, False)]
+    )
+    def test_a_write_of_the_same_facts_bumps_updated_at_and_maintenance_or_tracking_does_not(self, more, moves):
+        """A table rewritten with as many rows and bytes as it had is still written, for the poll and every reader."""
+        from sqlalchemy import text
+
+        _flow_id, table_ids = self._setup(1, table_updated_at=self.OLD)
+        facts = {"schema": [{"name": "a", "dtype": "Int64"}], "row_count": 3, "column_count": 1, "size_bytes": 9}
+        with get_db_context() as db:
+            svc = CatalogService(SQLAlchemyCatalogRepository(db))
+            svc.overwrite_table_data(table_ids[0], storage_format="delta", **facts)
+            db.execute(
+                text("UPDATE catalog_tables SET updated_at = :ts WHERE id = :id"),
+                {"ts": "2020-01-01 00:00:00.000000", "id": table_ids[0]},
+            )
+            db.commit()
+            db.expire_all()
+
+            svc.overwrite_table_data(table_ids[0], storage_format="delta", **more, **facts)
+
+            assert (db.get(CatalogTable, table_ids[0]).updated_at > self.OLD) is moves
 
     def test_metadata_edit_does_not_bump_updated_at(self):
         _flow_id, table_ids = self._setup(1, table_updated_at=self.OLD)

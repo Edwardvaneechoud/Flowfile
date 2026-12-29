@@ -56,7 +56,7 @@ from flowfile_core.ai.tools import (
 from flowfile_core.auth.jwt import get_current_active_user
 from flowfile_core.auth.models import User as PydanticUser
 from flowfile_core.configs.settings import FEATURE_FLAG_AI
-from flowfile_core.flowfile.flow_graph import FlowGraph
+from flowfile_core.flowfile.flow_graph import FlowGraph, add_connection
 from flowfile_core.schemas import input_schema, schemas, transform_schema
 
 # Shared helpers + fixtures
@@ -1035,6 +1035,15 @@ def test_staged_settings_update_roundtrip() -> None:
     assert diff.collect_audit_ids(graph_diff) == [42]
 
 
+def test_a_staged_step_is_sent_with_the_label_the_canvas_gives_it() -> None:
+    old, new = (_filter_settings_dump(node_id=2, depending_on_id=1, expr=f"[a] > {n}") for n in (1, 2))
+    mod = diff.StagedSettingsUpdate(node_id=2, node_type="filter", old_settings=old, new_settings=new)
+    added = diff.StagedAddition(node_type="filter", settings=new, insertion_context=diff.StagedInsertionContext())
+    assert (mod.model_dump()["old_label"], mod.model_dump()["label"]) == ("[a] > 1", "[a] > 2")
+    assert added.model_dump()["label"] == "[a] > 2"
+    assert diff.StagedAddition.model_validate(added.model_dump()) == added
+
+
 def test_bundle_staged_results_bins_modification() -> None:
     """bundler routes ``flowfile.graph.update_node_settings`` payloads
     into the modifications bucket; mixed batch with an addition stays clean.
@@ -1463,3 +1472,110 @@ def test_an_accepted_change_keeps_a_move_a_regroup_and_a_note_made_after_staging
     assert after.filter_input.advanced_filter == "[region]=='US'"
     assert (after.pos_x, after.pos_y, after.group_id) == (900, 700, group.id)
     assert after.description == ("the model's note" if change_description else "typed after staging")
+
+
+# The replay checks a list of staged results against each other, as the run that staged them did
+
+
+def _change(node_id: int, node_type: str, settings: dict[str, Any]) -> dict[str, Any]:
+    payload = {"kind": "modification", "node_id": node_id, "node_type": node_type, "new_settings": settings}
+    return {"tool_name": "flowfile.graph.update_node_settings", "staged_node_payload": payload}
+
+
+def _add(node_id: int, node_type: str, upstream: int, **settings: Any) -> dict[str, Any]:
+    payload = {
+        "node_type": node_type,
+        "settings": {"flow_id": 1, "node_id": node_id, "depending_on_id": upstream, **settings},
+        "insertion_context": {"upstream_node_ids": [upstream]},
+    }
+    return {"tool_name": f"flowfile.graph.add_{node_type}", "staged_node_payload": payload}
+
+
+def _region_as(new_name: str = "region", data_type: str | None = None) -> dict[str, Any]:
+    region = {"old_name": "region", "new_name": new_name, "data_type": data_type, "data_type_change": bool(data_type)}
+    return {"depending_on_id": 1, "select_input": [{"old_name": "order_id"}, region]}
+
+
+def _by(column: str, how: str = "asc") -> dict[str, Any]:
+    return {"sort_input": [{"column": column, "how": how}]}
+
+
+@pytest.fixture
+def selected_flow(registered_flow: FlowGraph) -> FlowGraph:
+    """The orders (1), a Select over them (2) and a Sort below it (3)."""
+    for node_id, node_type, body in ((2, "select", _region_as()), (3, "sort", _by("region"))):
+        settings = {"flow_id": 1, "node_id": node_id, "depending_on_id": node_id - 1, **body}
+        made = schemas.get_settings_class_for_node_type(node_type).model_validate(settings)
+        getattr(registered_flow, f"add_{node_type}")(made)
+        add_connection(registered_flow, input_schema.NodeConnection.create_from_simple_input(node_id - 1, node_id))
+        registered_flow.get_node(node_id).get_predicted_schema()
+    return registered_flow
+
+
+def _replayed(client: TestClient, *entries: dict[str, Any]) -> Any:
+    return client.post("/ai/diff/stage", json={"session_id": "replayed", "flow_id": 1, "staged_results": list(entries)})
+
+
+_TOTAL = {"groupby_input": {"agg_cols": [{"old_name": "region", "agg": "sum"}]}}
+
+
+@pytest.mark.parametrize("on", [2, 3])
+def test_the_replay_judges_a_step_by_the_columns_a_change_before_it_gives(authed_client, selected_flow, on) -> None:
+    to_number = _change(2, "select", _region_as(data_type="Float64"))
+    renamed = _change(2, "select", _region_as("area"))
+    turned = _change(3, "sort", {"depending_on_id": 2, **_by("order_id", "desc")})
+
+    assert _replayed(authed_client, _add(9, "group_by", on, **_TOTAL)).status_code == 422
+    for entries in (
+        [to_number, _add(9, "group_by", on, **_TOTAL)],
+        [turned, renamed, _add(9, "sort", on, **_by("area"))],
+    ):
+        response = _replayed(authed_client, *entries)
+        assert response.status_code == 200, response.text
+    gone = _replayed(authed_client, renamed, _add(9, "sort", 2, **_by("region")))
+    assert gone.status_code == 422 and "missing columns: region" in gone.json()["detail"]
+
+
+def test_the_replay_judges_a_step_by_the_inputs_a_connection_before_it_gives(authed_client, selected_flow) -> None:
+    makes_total = {"functions": [{"field": {"name": "total"}, "function": "[order_id] * 2"}]}
+
+    def wire(source: int) -> dict[str, Any]:
+        return input_schema.NodeConnection.create_from_simple_input(source, 3).model_dump()
+
+    cut = {"tool_name": "flowfile.graph.delete_connection", "staged_node_payload": {"delete_connection": wire(2)}}
+    connected = {"tool_name": "flowfile.graph.connect", "staged_node_payload": {"connection": wire(9)}}
+    uses = _change(3, "sort", {"depending_on_id": 2, **_by("total")})
+    formula = _add(9, "formula", 2, **makes_total)
+
+    response = _replayed(authed_client, formula, cut, connected, uses, _add(10, "sort", 3, **_by("total")))
+    assert response.status_code == 200, response.text
+    not_connected = _replayed(authed_client, formula, uses)
+    assert not_connected.status_code == 422 and "missing columns: total" in not_connected.json()["detail"]
+
+
+def test_the_replay_refuses_a_step_below_one_that_has_no_output(authed_client, selected_flow) -> None:
+    response = _replayed(authed_client, _add(9, "explore_data", 3), _add(10, "sort", 9, **_by("region")))
+
+    assert response.status_code == 422, response.text
+    assert "9 (explore_data)" in response.json()["detail"]
+
+
+def test_the_replay_holds_a_step_changed_or_taken_back_after_it_was_staged_as_the_run_did(
+    authed_client, selected_flow
+) -> None:
+    below = _add(10, "sort", 9, **_by("order_id"))
+    entries = [_add(9, "sort", 3, **_by("region")), below, _change(9, "sort", _by("region", "desc"))]
+    kept = _replayed(authed_client, *entries)
+    assert kept.status_code == 200, kept.text
+    staged = diff.get_diff(kept.json()["diff_id"])
+    assert [a.settings["node_id"] for a in staged.additions] == [9, 10] and staged.modifications == []
+    assert staged.additions[0].settings["sort_input"][0]["how"] == "desc"
+
+    as_it_was = selected_flow.get_node(2).setting_input.model_dump(mode="json")
+    renamed, back = _change(2, "select", _region_as("area")), _change(2, "select", as_it_was)
+    delete = {"tool_name": "flowfile.graph.delete_node", "staged_node_payload": {"delete_node_id": 10}}
+    left = _replayed(authed_client, renamed, back, _add(9, "sort", 2, **_by("region")), below, delete)
+    assert left.status_code == 200, left.text
+    staged = diff.get_diff(left.json()["diff_id"])
+    assert [a.settings["node_id"] for a in staged.additions] == [9]
+    assert staged.modifications == [] and staged.deletions == []

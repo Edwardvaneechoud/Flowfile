@@ -77,11 +77,13 @@ def _bare_manager() -> KernelManager:
         mgr._exec_locks_lock = threading.Lock()
         mgr._active_execs = {}
     mgr._build_run_kwargs = MagicMock(return_value={"labels": dict(_MOUNTS)})
+    mgr._recipe = MagicMock(return_value=_RECIPE)
     return mgr
 
 
-# The label of the mounts a kernel gets, which the reclaim fakes carry so no container is replaced for its mounts.
-_MOUNTS = {"flowfile_mounts": "the mounts a kernel gets"}
+# The mounts and the recipe a kernel gets, which the reclaim fakes carry so no container is replaced for either.
+_RECIPE = "what a kernel runs on"
+_MOUNTS = {"flowfile_mounts": "the mounts a kernel gets", "flowfile_kernel_recipe": _RECIPE}
 
 
 def _kernel(
@@ -470,26 +472,26 @@ class TestEnsureImage:
         mgr._docker.images.build.assert_not_called()
 
 
-class TestDerivedImageBase:
-    """A derived image is reused only while it was baked on the base the pin names today."""
+class TestDerivedImageRecipe:
+    """A derived image is reused only while it says it was built from what the kernel names today."""
 
-    def _existing(self, mgr: KernelManager, base_label: str | None):
-        derived = MagicMock()
-        derived.labels = {} if base_label is None else {kernel_manager._IMAGE_LABEL_BASE_IMAGE: base_label}
+    def _existing(self, mgr: KernelManager, recipe: str | None):
+        derived = MagicMock(id="sha256:existing", tags=[])
+        derived.labels = {} if recipe is None else {kernel_manager._LABEL_RECIPE: recipe}
         mgr._docker.images.get.return_value = derived
         return derived
 
-    def test_reused_when_built_on_the_same_base(self):
+    def test_reused_when_built_from_the_same_recipe(self):
         mgr = _bare_manager()
         kernel = _kernel(packages=["xgboost"], flavour=ImageFlavour.LITE)
-        self._existing(mgr, _LITE_TAG)
+        self._existing(mgr, _RECIPE)
 
         assert mgr._build_derived_image_locked(kernel, _LITE_TAG, _derived_image_tag(kernel.id))
         mgr._docker.images.build.assert_not_called()
         mgr._docker.images.remove.assert_not_called()
 
-    @pytest.mark.parametrize("stale_label", ["edwardvaneechoud/flowfile-kernel-lite:0.6.0", None])
-    def test_rebuilt_when_the_pin_moved(self, stale_label):
+    @pytest.mark.parametrize("stale_label", ["another recipe", None])
+    def test_rebuilt_when_the_recipe_changed(self, stale_label):
         mgr = _bare_manager()
         kernel = _kernel(packages=["xgboost"], flavour=ImageFlavour.LITE)
         derived_tag = _derived_image_tag(kernel.id)
@@ -501,8 +503,9 @@ class TestDerivedImageBase:
 
         assert mgr._build_derived_image_locked(kernel, _LITE_TAG, derived_tag) == derived_tag
 
-        mgr._docker.images.remove.assert_called_once_with(derived_tag, force=True)
+        mgr._docker.images.remove.assert_called_once_with("sha256:existing", force=True)
         assert len(dockerfiles) == 1
+        assert dockerfiles[0].splitlines()[-1] == f"LABEL {kernel_manager._LABEL_RECIPE}={_RECIPE}"
         assert f'LABEL {kernel_manager._IMAGE_LABEL_BASE_IMAGE}="{_LITE_TAG}"' in dockerfiles[0]
 
 
@@ -757,7 +760,7 @@ class TestUpdateKernel:
 
         assert result.packages == ["numpy", "matplotlib"]
         assert [p.name for p in result.resolved_packages] == ["numpy", "matplotlib"]
-        mgr._remove_derived_image.assert_called_once_with("k1")
+        mgr._remove_derived_image.assert_not_called()
         mgr._build_derived_image.assert_called_once()
         mgr._persist_kernel.assert_called_once()
         assert mgr._persist_kernel.call_args.args[1] == 42
@@ -784,7 +787,7 @@ class TestUpdateKernel:
         mgr._resolve_installed_versions.assert_not_called()
         mgr._persist_kernel.assert_called_once()
 
-    def test_rollback_restores_old_packages_on_build_failure(self):
+    def test_a_failed_build_leaves_packages_and_image(self):
         old_resolved = [ResolvedPackage(name="pandas", version="2.3.0")]
         mgr = _bare_manager()
         mgr._kernels["k1"] = _kernel("k1", packages=["pandas"], resolved=old_resolved)
@@ -793,12 +796,8 @@ class TestUpdateKernel:
         build_calls: list[list[str]] = []
 
         def fake_build(kernel: KernelInfo) -> str:
-            # First call (with new packages) fails; second call (rollback to
-            # old packages) succeeds.
             build_calls.append(list(kernel.packages))
-            if kernel.packages == ["numpy", "matplotlib"]:
-                raise RuntimeError("pip install exploded")
-            return "flowfile-kernel-derived-k1:latest"
+            raise RuntimeError("pip install exploded")
 
         mgr._build_derived_image = MagicMock(side_effect=fake_build)
         mgr._resolve_installed_versions = MagicMock(return_value=[])
@@ -811,7 +810,8 @@ class TestUpdateKernel:
         kernel = mgr._kernels["k1"]
         assert kernel.packages == ["pandas"]
         assert kernel.resolved_packages == old_resolved
-        assert build_calls == [["numpy", "matplotlib"], ["pandas"]]
+        assert build_calls == [["numpy", "matplotlib"]]
+        mgr._remove_derived_image.assert_not_called()
         # We don't re-persist on failure — caller already has stale-but-correct
         # state in the DB.
         mgr._persist_kernel.assert_not_called()
@@ -2139,7 +2139,7 @@ def test_bake_failure_summary_ends_with_dockers_reason_after_a_successful_pip_ru
 def test_derived_image_build_error_surfaces_dockers_reason():
     mgr = _bare_manager()
     reason = "failed to register layer: no space left on device"
-    mgr._docker.images.get.side_effect = [docker.errors.ImageNotFound("derived"), MagicMock()]
+    mgr._docker.images.get.side_effect = [MagicMock(), docker.errors.ImageNotFound("derived")]
     mgr._docker.images.build.side_effect = docker.errors.BuildError(
         reason, iter([{"stream": "Successfully installed flowfile-0.22.0\n"}, {"error": reason}])
     )

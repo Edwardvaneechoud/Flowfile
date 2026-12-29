@@ -3,6 +3,7 @@
     <SemanticSuggestMore
       :kinds="['metric']"
       label="Suggest metrics"
+      :writable="mayWrite(model)"
       @review="emit('open-tab', 'review')"
     >
       <template #hint>
@@ -40,8 +41,8 @@
           <header class="line">
             <span class="name">{{ metric.name }}</span>
             <SemanticStatusChip :status="metric.status" />
-            <span v-if="metric.version" class="version">v{{ metric.version }}</span>
             <button
+              v-if="mayWrite(model)"
               class="icon-btn edit-btn"
               type="button"
               title="Edit metric"
@@ -83,7 +84,7 @@
             <dd>{{ metric.dimensions.length ? metric.dimensions.join(", ") : "any column" }}</dd>
             <template v-if="metric.approved_by">
               <dt>Approved by</dt>
-              <dd>{{ metric.approved_by }}</dd>
+              <dd>{{ metric.approved_by_name ?? metric.approved_by }}</dd>
             </template>
           </dl>
           <p v-if="metric.pending_group" class="note warn pending-note">
@@ -109,7 +110,7 @@ import type { SemanticMetric, SemanticModel } from "../../../types/semantic.type
 import MetricEditorDialog from "./MetricEditorDialog.vue";
 import SemanticStatusChip from "./SemanticStatusChip.vue";
 import SemanticSuggestMore from "./SemanticSuggestMore.vue";
-import { tablePageLocation } from "./semanticFormat";
+import { mayWrite, tablePageLocation } from "./semanticFormat";
 import { useSemanticRemoval } from "./semanticRemoval";
 
 const props = defineProps<{ model: SemanticModel }>();
@@ -141,11 +142,6 @@ function openEditor(metric: SemanticMetric | null) {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
   gap: var(--spacing-3);
-}
-
-.version {
-  font-size: var(--font-size-xs);
-  color: var(--color-text-muted);
 }
 
 .edit-btn {

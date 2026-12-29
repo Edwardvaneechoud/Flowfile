@@ -90,7 +90,7 @@
               <el-option
                 v-for="c in availableColumns"
                 :key="c.name"
-                :label="`${c.name} (${c.data_type})`"
+                :label="`${c.name} (${describeDataType(c.data_type)})`"
                 :value="c.name"
               />
             </el-select>
@@ -109,7 +109,7 @@
               <el-option
                 v-for="c in featureColumnOptions"
                 :key="c.name"
-                :label="`${c.name} (${c.data_type})`"
+                :label="`${c.name} (${describeDataType(c.data_type)})`"
                 :value="c.name"
               />
             </el-select>
@@ -147,6 +147,7 @@ import { useWritableNamespaces } from "../../../../../composables/useWritableNam
 import GenericNodeSettings from "../../../baseNode/genericNodeSettings.vue";
 import { withoutHubRows } from "../../../../../views/CatalogView/hubRows";
 import DynamicParams from "./DynamicParams.vue";
+import { describeDataType } from "../../../../../utils/geometry";
 
 const nodeStore = useNodeStore();
 const nodeTrainModel = ref<NodeTrainModel | null>(null);

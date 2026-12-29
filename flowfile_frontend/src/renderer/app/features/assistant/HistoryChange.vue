@@ -62,9 +62,9 @@ onMounted(async () => {
 });
 
 const state = computed(() => (error.value ? "error" : detail.value ? "done" : "waiting"));
-// Only the change waiting in this window can still be accepted or rejected.
-const stagedNow = computed(
-  () => !!detail.value?.diff_id && diffStore.currentDiff?.diff_id === detail.value.diff_id,
+// Only a change waiting in this window, in any flow, can still be accepted or rejected.
+const stagedNow = computed(() =>
+  diffStore.waitingDiffs.some((diff) => diff.diff_id === detail.value?.diff_id),
 );
 const facts = computed(() =>
   detail.value ? changeFacts(detail.value, new Date(), stagedNow.value) : [],

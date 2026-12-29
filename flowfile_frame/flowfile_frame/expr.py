@@ -18,6 +18,7 @@ from flowfile_frame.config import logger
 from flowfile_frame.expr_name import ExprNameNameSpace
 from flowfile_frame.list_name_space import ExprListNameSpace
 from flowfile_frame.parameters import Parameter, refuse_parameter_as_column
+from shared.dtype_utils import dtype_text
 
 # --- TYPE CHECKING IMPORTS ---
 if TYPE_CHECKING:
@@ -1501,7 +1502,7 @@ class Expr:
         elif hasattr(dtype, "__name__"):
             dtype_repr = f"pl.{dtype.__name__}"
         elif isinstance(dtype, pl.DataType):
-            dtype_repr = f"pl.{dtype!s}"
+            dtype_repr = f"pl.{dtype_text(dtype)}"
 
         res_expr = self.expr.cast(pl_dtype, strict=strict) if self.expr is not None else None
         cast_ff = _compute_cast_ff_repr(self._ff_repr, pl_dtype, strict)
@@ -1579,7 +1580,7 @@ class Column(Expr):
         elif hasattr(dtype, "__name__"):
             dtype_repr = f"pl.{dtype.__name__}"
         elif isinstance(dtype, pl.DataType):
-            dtype_repr = f"pl.{dtype!s}"
+            dtype_repr = f"pl.{dtype_text(dtype)}"
 
         if not isinstance(pl_dtype, pl.DataType):
             try:
@@ -1592,7 +1593,7 @@ class Column(Expr):
         new_select = transform_schema.SelectInput(
             old_name=self._select_input.old_name,
             new_name=self._select_input.new_name,
-            data_type=str(pl_dtype),
+            data_type=dtype_text(pl_dtype),
             data_type_change=True,
             is_altered=True,
         )

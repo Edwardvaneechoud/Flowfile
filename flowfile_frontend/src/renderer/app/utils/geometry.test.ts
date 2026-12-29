@@ -1,6 +1,7 @@
 import { describe, it, expect } from "vitest";
 import {
   GEOMETRY_ICON,
+  describeDataType,
   describeGeometry,
   displayDataType,
   extensionParts,
@@ -179,18 +180,53 @@ describe("extensionParts / displayDataType", () => {
     expect(extensionParts(undefined)).toBeNull();
   });
 
-  it("shows the castable storage type in a pill and leaves plain dtypes alone", () => {
-    expect(displayDataType("Extension('geoarrow.wkb', Binary, '{}')")).toBe("Binary");
+  it("shows a geometry's kind in a pill, another extension's storage, and leaves plain dtypes alone", () => {
+    expect(displayDataType("Extension('geoarrow.point', Struct({'x': Float64}), '{}')")).toBe(
+      "Point",
+    );
+    expect(displayDataType("Extension('geoarrow.wkb', Binary, '{}')")).toBe("WKB");
+    expect(displayDataType("Extension('acme.money', Decimal(10, 2), '{}')")).toBe("Decimal");
     expect(displayDataType("Datetime(time_unit='us', time_zone=None)")).toBe(
       "Datetime(time_unit='us', time_zone=None)",
     );
   });
 });
 
+describe("describeDataType", () => {
+  const polygon = (metadata: string) =>
+    `Extension('geoarrow.polygon', List(List(Struct({'x': Float64, 'y': Float64}))), ${metadata})`;
+
+  it("adds the coordinate system a geometry names, from a code or a PROJJSON", () => {
+    expect(describeDataType(polygon(`'{"crs":"EPSG:4326"}'`))).toBe("Polygon, EPSG:4326");
+    expect(
+      describeDataType(
+        polygon(`'{"crs":{"name":"Amersfoort / RD New","id":{"authority":"EPSG","code":28992}}}'`),
+      ),
+    ).toBe("Polygon, EPSG:28992");
+    // Python writes a quote inside the literal as \\'.
+    expect(describeDataType(polygon(`'{"crs":{"name":"Bob\\'s grid"}}'`))).toBe(
+      "Polygon, Bob's grid",
+    );
+  });
+
+  it("shows the kind alone without a readable coordinate system", () => {
+    expect(describeDataType(polygon("'{}'"))).toBe("Polygon");
+    expect(describeDataType(polygon("'not json'"))).toBe("Polygon");
+    expect(describeDataType("Extension('geoarrow.polygon', List(Struct({'x': Float64})))")).toBe(
+      "Polygon",
+    );
+  });
+
+  it("leaves every other type as core spells it", () => {
+    expect(describeDataType("List(Int64)")).toBe("List(Int64)");
+    expect(describeDataType(undefined)).toBe("");
+  });
+});
+
 describe("geometryTitle", () => {
   it("names the extension and the storage dtype so the label never hides what Select can cast", () => {
     expect(geometryTitle("Extension('geoarrow.wkb', Binary, '{}')")).toBe(
-      "Geometry (geoarrow.wkb), stored as Binary",
+      "Geometry: WKB (stored as Binary)",
     );
     expect(geometryTitle("Binary")).toBe("Geometry (GeoArrow), stored as Binary");
     expect(geometryTitle(undefined)).toBe("Geometry (GeoArrow)");

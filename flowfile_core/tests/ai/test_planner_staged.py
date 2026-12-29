@@ -3112,6 +3112,30 @@ def test_fill_settings_formula_bare_string_coercion_emits_the_outer_envelope() -
     assert coerced["function"]["field"]["name"]
 
 
+@pytest.mark.parametrize(
+    ("words", "name"),
+    [
+        (["save it as gross", "add the net amount as net"], "gross"),
+        (["name it as before", "add the net amount as net"], "net"),
+        (["call it something else", "not as expected", "again, same as above", "add amount plus one as net"], "net"),
+        (["make it a text column", "add amount plus one as net"], "net"),
+        (["rename it to gross instead of net", "add amount plus one as net"], "gross"),
+        (["the column should be called gross", "add amount plus one as net"], "gross"),
+        (["now add a gross column", "add amount plus one as net"], "gross"),
+        (["as in the other flow, in a new column total"], "total"),
+        ("add it as `before`", "before"),
+        ("add a column called level as 'high' above ten", "level"),
+        (["don't call it gross", "add amount plus one as net"], "net"),
+        ([], "derived"),
+    ],
+)
+def test_the_latest_message_names_the_column_and_a_stopword_is_no_name(words, name) -> None:
+    from flowfile_core.ai.agents.planner.coercions import _coerce_formula_bare_string_args
+
+    coerced = _coerce_formula_bare_string_args({"function": "[a] + 1"}, user_prompt=words)
+    assert coerced["function"]["field"]["name"] == name
+
+
 def test_stage_three_formula_tool_spec_exposes_both_shapes() -> None:
     from flowfile_core.ai.tools.registry import build_staged_fill_tool_spec
 

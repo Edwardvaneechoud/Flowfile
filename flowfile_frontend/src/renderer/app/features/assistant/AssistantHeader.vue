@@ -281,18 +281,20 @@ const startNewChat = async (): Promise<void> => {
       >
         <i class="fa-solid fa-clock-rotate-left" aria-hidden="true"></i>
       </button>
-      <button
-        v-if="hasConversation"
-        type="button"
-        class="btn btn-ghost btn-icon btn-sm assistant-header__tool"
-        :disabled="busy"
-        aria-label="New chat"
-        title="New chat: removes this conversation"
-        data-testid="chat-new"
-        @click="startNewChat"
-      >
-        <i class="fa-regular fa-pen-to-square" aria-hidden="true"></i>
-      </button>
+      <div v-if="hasConversation" class="assistant-header__new-chat-slot">
+        <button
+          type="button"
+          class="header-btn assistant-header__new-chat"
+          :disabled="busy"
+          aria-label="New chat"
+          title="New chat: removes this conversation"
+          data-testid="chat-new"
+          @click="startNewChat"
+        >
+          <span class="material-icons" aria-hidden="true">maps_ugc</span>
+          <span class="assistant-header__new-chat-label">New chat</span>
+        </button>
+      </div>
     </div>
     <div class="assistant-header__actions">
       <slot name="actions" />
@@ -324,7 +326,7 @@ const startNewChat = async (): Promise<void> => {
 /* Too narrow for the whole word, the word wraps onto a hidden second line instead of showing cut. */
 .assistant-header__title {
   display: flex;
-  flex: 0 1 auto;
+  flex: 0 1000 auto;
   flex-wrap: wrap;
   align-self: center;
   min-width: 0;
@@ -355,6 +357,12 @@ const startNewChat = async (): Promise<void> => {
   margin-left: auto;
 }
 
+/* The tools give way only once the title is gone, and all they can lose is the label of New chat. */
+.assistant-header__tools {
+  flex-shrink: 1;
+  min-width: 0;
+}
+
 .assistant-header__tool {
   color: var(--color-text-tertiary);
 }
@@ -362,6 +370,47 @@ const startNewChat = async (): Promise<void> => {
 .assistant-header__tool i {
   font-size: var(--font-size-sm);
   line-height: 1;
+}
+
+/* A slot of the labelled button's width that the panel can squeeze; squeezed, the button is its icon alone. */
+.assistant-header__new-chat-slot {
+  container-type: inline-size;
+  flex: 0 1 auto;
+  width: 8em;
+  min-width: 28px;
+  margin-left: var(--spacing-1);
+  font-size: var(--font-size-xs);
+}
+
+.assistant-header__new-chat {
+  gap: var(--spacing-1);
+  height: 28px;
+  min-width: 28px;
+  padding: 0 var(--spacing-2);
+  border-radius: var(--border-radius-full);
+  font-size: var(--font-size-xs);
+  color: var(--color-accent-dark);
+  background: var(--color-accent-subtle);
+}
+
+.assistant-header__new-chat:hover:not(:disabled) {
+  color: var(--color-text-inverse);
+  background: var(--color-accent);
+}
+
+.assistant-header__new-chat > .material-icons {
+  font-size: 16px;
+}
+
+@container (max-width: 7.6em) {
+  .assistant-header__new-chat {
+    width: 28px;
+    padding: 0;
+  }
+
+  .assistant-header__new-chat-label {
+    display: none;
+  }
 }
 
 .assistant-header__tool.is-open {

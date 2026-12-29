@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { AcceptDiffResponse } from "../../services/aiDiffClient";
 import type { StagedConnection } from "./aiDiffTypes";
-import { appliedText, stepText, wireRows } from "./diffWords";
+import { appliedText, besideTheSteps, stepText, wireRows } from "./diffWords";
 
 const applied = (over: Partial<AcceptDiffResponse>): AcceptDiffResponse =>
   ({
@@ -57,5 +57,24 @@ describe("stepText and wireRows", () => {
     expect(rows([first], [])).toEqual([["connected", "Join now reads from Read data"]]);
     expect(rows([], [first])).toEqual([["disconnected", "Join no longer reads from Read data"]]);
     expect(rows([], [first], [1])).toEqual([]);
+  });
+});
+
+describe("what a change says beside its steps", () => {
+  it("reads the fields as they are, whatever words the app's sentence uses", () => {
+    const words = {
+      rationale: "One step goes.\nThe run ended.\nThe model's note: Done.",
+      summary: "One step goes.",
+      stopped_early: "The run ended.",
+      model_note: "Done.",
+    };
+    expect(besideTheSteps(words)).toBe("The run ended.\nThe model's note: Done.");
+    expect(besideTheSteps({ ...words, stopped_early: null, model_note: null })).toBe("");
+    expect(besideTheSteps({ ...words, app_note: "2 steps stay." })).toContain("\n2 steps stay.\n");
+  });
+
+  it("reads the rationale of a change no agent staged", () => {
+    expect(besideTheSteps({ rationale: "Generated flow" })).toBe("Generated flow");
+    expect(besideTheSteps({ rationale: null })).toBe("");
   });
 });

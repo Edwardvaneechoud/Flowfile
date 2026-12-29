@@ -697,6 +697,14 @@ def remote_url(root: Path) -> str | None:
         return None
 
 
+def without_credentials(url: str) -> str:
+    """A remote's address with no user name, password or token in it: what stands before the host's ``@``, the query
+    and the fragment are left out. A folder on this machine is answered as it is."""
+    if _is_local_folder(url):
+        return url
+    return re.split(r"[?#]", re.sub(r"^([A-Za-z][A-Za-z0-9+.-]*://)?[^/]*@", r"\1", url), maxsplit=1)[0]
+
+
 def set_remote(root: Path, url: str, *, local_allowed: bool) -> str:
     """Point ``origin`` at ``url`` (added when missing). The address holds no secret; the token goes per call."""
     url = _check_remote_url(url, local_allowed)

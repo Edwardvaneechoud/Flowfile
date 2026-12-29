@@ -319,6 +319,11 @@ export const useCatalogStore = defineStore("catalog", {
 
     schedulerStatus: (state): SchedulerStatus | null => state.schedulers[0] ?? null,
 
+    /** Where schedules made here run while this install's scheduler does not, as its server says; else null. */
+    schedulesNote(): string | null {
+      return (!this.schedulerStatus?.active && this.schedulerStatus?.note) || null;
+    },
+
     selectedFlow: (state): FlowRegistration | null =>
       state.allFlows.find((f) => f.id === state.selectedFlowId) ?? null,
 

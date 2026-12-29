@@ -1408,7 +1408,7 @@ def test_the_app_writes_what_the_codes_filters_keep_and_leave_out(tmp_path):
         'f = orders.filter((ff.col("status").is_in(["P", "R"])) & (ff.col("amount") >= 10), ff.col("city") != "Lindmere")'
     )
     assert said(several + total, "orders") == [
-        "Leaves out rows where city is Lindmere.",
+        "Leaves out rows where city is Lindmere or has no value.",
         "Only rows where status is P or R and amount is at least 10.",
     ]
     looked_up = (
@@ -1481,6 +1481,8 @@ def test_an_ask_is_told_what_was_done_in_another_flow_what_was_taken_back_and_wh
     assert 'another flow, "Old flow"' in chat and "took it back; it is not in the flow" in chat
     assert "w" * 1500 in chat and len(chat) < ask.TURNS_CHARS + 2_000
     assert 'another flow, "Old flow"' in second and "Ideas:" not in second
+    # messages are left out, so the ask is told under its chat not to guess what the question points at
+    assert chat.splitlines()[-1] == ask.NOT_SHOWN
 
 
 def test_the_period_line_says_when_it_was_asked_and_lists_the_filters_the_code_has(tmp_path):
@@ -1521,6 +1523,7 @@ def test_an_ask_reads_the_chat_so_far_and_with_values_off_only_the_persons_turns
     reply = "Group the rows by city and add up the amount."
     turns = [
         {"role": "user", "content": "Hello there"},
+        {"role": "assistant", "content": "z" * 800},
         {"role": "user", "content": "y" * 3000},
         {"role": "user", "content": "How do I total the sales per city?"},
         {"role": "assistant", "content": reply},
@@ -1540,15 +1543,19 @@ def test_an_ask_reads_the_chat_so_far_and_with_values_off_only_the_persons_turns
     chat = prompt.split("## The chat so far\n", 1)[1].split("\nToday: ", 1)[0].splitlines()
     assert chat == [
         "- The person: Hello there",
+        # an older reply goes short also in a chat that fits
+        f"- The assistant: {'z' * 237}...",
         f"- The person: {'y' * 997}...",
         "- The person: How do I total the sales per city?",
         f"- The assistant: {reply}",
         "- The assistant: I answered that from the data.",
         "- The person: Thanks",
         "- The assistant: You are welcome.",
+        # the long message is cut short, so the ask is told not to guess what it cannot see
+        ask.NOT_SHOWN,
     ]
     assert prompt.index("## The chat so far") < prompt.index("## Question")
-    assert task["sent"]["turns"] == 7
+    assert task["sent"]["turns"] == 8
     with get_db_context() as db:
         row = db.query(AssistantTask).filter(AssistantTask.task_uuid == task["id"]).one()
         assert "turns" not in row.request_json and "How do I total" not in f"{row.request_json}{row.state_json}"
@@ -1558,6 +1565,8 @@ def test_an_ask_reads_the_chat_so_far_and_with_values_off_only_the_persons_turns
     assert "- The person: How do I total the sales per city?" in prompt
     assert "- The assistant: I answered that from the data." in prompt
     assert reply not in prompt and "You are welcome." not in prompt
+    # the data rule kept three replies back: the ask is told so
+    assert ask.NOT_SHOWN in prompt
     assert task["sent"]["turns"] == 5
 
 

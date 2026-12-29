@@ -135,6 +135,7 @@ export interface PersistedAiState {
   agentModeAccepted?: boolean | null;
   /** The files and tables added to the chat; absent when there are none. */
   attachments?: Attachments | null;
+  heardStep?: number | null;
   /** **DEPRECATED** — replaced by the `mode` enum in the runtime store.
    * Read on hydration ONLY for the one-shot migration shim in
    * `ai-store.ts`; never written. */
@@ -215,6 +216,9 @@ export interface ChatState extends Partial<ChatLiveState> {
   agentModeAccepted: boolean | null;
   /** In `stored` only: another window gets them with the ask store's state. */
   attachments?: Attachments | null;
+  /** The `seq` of the last undo or redo of the app window the assistant's own window marked here;
+   * absent when it heard of none. */
+  heardStep?: number | null;
 }
 
 /** A message's fields that only mean something within the session that made them. */
@@ -254,7 +258,7 @@ const liveMessageFields = (obj: Record<string, unknown>): Partial<ChatMessage> =
 const readBanner = (raw: unknown): PromotionBanner | null | undefined => {
   if (raw === null) return null;
   if (!isPlainObject(raw)) return undefined;
-  const { reason, message, variant, handed, since, sessionId, diffId } = raw;
+  const { reason, message, variant, handed, since, sessionId, diffId, waitingDiffId } = raw;
   if (typeof reason !== "string" || typeof message !== "string" || typeof variant !== "string") {
     return undefined;
   }
@@ -262,6 +266,7 @@ const readBanner = (raw: unknown): PromotionBanner | null | undefined => {
   if (since !== undefined && typeof since !== "number") return undefined;
   if (sessionId !== undefined && typeof sessionId !== "string") return undefined;
   if (diffId !== undefined && typeof diffId !== "string") return undefined;
+  if (waitingDiffId !== undefined && typeof waitingDiffId !== "string") return undefined;
   return {
     reason,
     message,
@@ -270,6 +275,7 @@ const readBanner = (raw: unknown): PromotionBanner | null | undefined => {
     ...(since !== undefined ? { since } : {}),
     ...(sessionId !== undefined ? { sessionId } : {}),
     ...(diffId !== undefined ? { diffId } : {}),
+    ...(waitingDiffId !== undefined ? { waitingDiffId } : {}),
   };
 };
 
@@ -328,7 +334,11 @@ export const serializeChat = (state: ChatState, variant: StateVariant = "stored"
             mayBuild: undefined,
           },
   );
-  const stored: ChatState = { messages, agentModeAccepted: state.agentModeAccepted ?? null };
+  const stored: ChatState = {
+    messages,
+    agentModeAccepted: state.agentModeAccepted ?? null,
+    ...(typeof state.heardStep === "number" ? { heardStep: state.heardStep } : {}),
+  };
   if (variant === "stored") {
     const attachments = parseAttachments(state.attachments);
     return attachments ? { ...stored, attachments } : stored;
@@ -361,10 +371,12 @@ export const parseChat = (
     const ids = new Set(messages.map((m) => m.id));
     if (messages.length !== rawMessages.length || ids.size !== messages.length) return null;
     if (accepted !== undefined && accepted !== null && typeof accepted !== "boolean") return null;
+    if (raw.heardStep !== undefined && typeof raw.heardStep !== "number") return null;
   }
   const state: ChatState = {
     messages,
     agentModeAccepted: typeof accepted === "boolean" ? accepted : null,
+    ...(typeof raw.heardStep === "number" ? { heardStep: raw.heardStep } : {}),
   };
   if (!live) {
     const attachments = parseAttachments(raw.attachments);
@@ -777,11 +789,12 @@ export const loadPersistedAiState = (
   const payload = readJsonObject(store, key);
   if (payload === null) return { ...EMPTY_STATE, messages: [] };
 
-  const { messages, agentModeAccepted, attachments } = parseChat(payload) as ChatState;
+  const { messages, agentModeAccepted, attachments, heardStep } = parseChat(payload) as ChatState;
   return {
     messages,
     agentModeAccepted,
     ...(attachments ? { attachments } : {}),
+    ...(heardStep !== undefined ? { heardStep } : {}),
     autoPromote: typeof payload.autoPromote === "boolean" ? payload.autoPromote : null,
     ...readSettingsFields(payload),
   };
@@ -805,6 +818,7 @@ export const persistAiState = (
         messages: state.messages,
         agentModeAccepted: state.agentModeAccepted ?? null,
         attachments: state.attachments,
+        heardStep: state.heardStep,
       }),
     );
   } catch {

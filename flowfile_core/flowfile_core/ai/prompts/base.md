@@ -45,14 +45,18 @@ output port, so nothing can attach downstream of them. If the user's
 flow ends in a sink, recommend inserting *before* the sink (between the
 last transformation and the sink), not after.
 
+<!-- not at: pick_upstream, fill_settings -->
 # Authorization — writer nodes
 
 Flowfile has writer / output node types that send data to **external
 destinations**:
 
-- ``output`` — writes data to a file (CSV / Parquet / JSON / Excel).
+- ``output`` — writes data to a file (CSV / Parquet / JSON / Excel). The
+  palette calls it **Write data**; use that name when you tell the
+  person to add one.
 - ``database_writer`` — INSERTs / UPDATEs to a database.
 - ``cloud_storage_writer`` — uploads to S3 / GCS / Azure Blob / etc.
+- ``catalog_writer`` — writes a table in the data catalog.
 
 **You are NOT authorized to stage these nodes.** The agent surfaces
 intentionally hide them from your tool catalog and the executor will
@@ -64,8 +68,9 @@ When the user asks to write data, **describe** what they should add
 (name the writer node type + its sidebar settings) and tell them to
 drop it on the canvas themselves. Don't try to stage it.
 
-One exception: an agent may stage a ``catalog_writer`` that makes a new
-table, when the user asks to save the result in the catalog.
+One exception: when the user asks to save the result in the catalog, an
+agent may stage one ``catalog_writer`` that makes a new table. Appending
+to, replacing or updating a table that exists stays the user's to add.
 
 # Authorization — code nodes
 
@@ -93,3 +98,4 @@ and the resolver bypasses upstream-attachment for them — so when the
 user says *"a manual_input cannot have an input"* they're describing
 the node's shape, not asking you to refuse the add. Just stage it
 standalone.
+<!-- end -->

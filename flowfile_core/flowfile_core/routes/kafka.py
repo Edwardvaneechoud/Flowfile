@@ -45,6 +45,7 @@ from flowfile_core.schemas.kafka_schemas import (
 )
 from flowfile_core.secret_manager import credential_sources
 from shared._version import get_version
+from shared.dtype_utils import dtype_text
 from shared.kafka.consumer import infer_topic_schema
 from shared.kafka.models import KafkaReadSettings
 from shared.storage_config import storage
@@ -190,7 +191,7 @@ def infer_kafka_topic_schema(
 
     try:
         schema_pairs = infer_topic_schema(settings, sample_size=sample_size, decrypt_fn=decrypt_secret_value)
-        return [{"name": name, "dtype": str(dtype)} for name, dtype in schema_pairs]
+        return [{"name": name, "dtype": dtype_text(dtype)} for name, dtype in schema_pairs]
     except Exception as e:
         logger.error("Schema inference failed for topic %s on connection %d: %s", topic_name, connection_id, e)
         raise HTTPException(status_code=400, detail="Schema inference failed. Check server logs for details.") from None
@@ -367,7 +368,7 @@ def create_kafka_sync(
 
     try:
         schema_pairs = infer_topic_schema(settings, sample_size=10, decrypt_fn=decrypt_secret_value)
-        fields = [{"name": name, "data_type": str(dtype)} for name, dtype in schema_pairs]
+        fields = [{"name": name, "data_type": dtype_text(dtype)} for name, dtype in schema_pairs]
     except Exception:
         logger.warning("Schema inference failed for topic %s; creating sync with empty fields", body.topic_name)
         fields = []

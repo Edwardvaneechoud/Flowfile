@@ -157,7 +157,7 @@ async def generate_documentation(
     provider = resolve(db, current_user.id, provider=body.provider, model=body.model, surface=SURFACE)
     local = provider.name == LOCAL_PROVIDER_ID
     values = may_send_values(body.send_values, provider)
-    kept = await asyncio.to_thread(kept_columns, db, flow)
+    kept = await asyncio.to_thread(kept_columns, db, flow, current_user.id)
     ctx = render_prompt_context(
         flow,
         pinned_node_ids,
@@ -170,6 +170,7 @@ async def generate_documentation(
         local=local,
         send_values=values,
         kept_columns=kept,
+        whole_lists=True,
     )
 
     flow_name = _resolve_flow_name(flow, body.flow_id)

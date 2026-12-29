@@ -21,12 +21,13 @@ module exposes.
 from __future__ import annotations
 
 import logging
+import re
 import threading
 import uuid
 from datetime import UTC, datetime
 from typing import Any
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, computed_field
 
 from flowfile_core.ai import node_policy
 from flowfile_core.ai.diff_store import (
@@ -74,6 +75,14 @@ class StagedSchemaColumn(BaseModel):
     nullable: bool | None = None
 
 
+def _canvas_label(node_type: str, settings: dict[str, Any]) -> str:
+    """The description the canvas generates for these settings, or nothing when they give none."""
+    try:
+        return get_settings_class_for_node_type(node_type).model_validate(settings).get_default_description()
+    except Exception:  # noqa: BLE001
+        return ""
+
+
 class StagedAddition(BaseModel):
     """A ``flowfile.graph.add_<node_type>`` op pending in a :class:`GraphDiff`."""
 
@@ -82,6 +91,11 @@ class StagedAddition(BaseModel):
     insertion_context: StagedInsertionContext
     predicted_output_schema: list[StagedSchemaColumn] | None = None
     audit_id: int | None = None
+
+    @computed_field
+    @property
+    def label(self) -> str:
+        return _canvas_label(self.node_type, self.settings)
 
 
 class StagedConnection(BaseModel):
@@ -123,6 +137,16 @@ class StagedSettingsUpdate(BaseModel):
     audit_id: int | None = None
     settings_digest: str | None = None
 
+    @computed_field
+    @property
+    def old_label(self) -> str:
+        return _canvas_label(self.node_type, self.old_settings)
+
+    @computed_field
+    @property
+    def label(self) -> str:
+        return _canvas_label(self.node_type, self.new_settings)
+
 
 # GraphDiff bundle
 
@@ -157,6 +181,12 @@ class GraphDiff(BaseModel):
     ``user_id`` is the person the diff was built for; only they accept or reject it, and a diff without one
     (stored before diffs had owners) is accepted by nobody. ``surface`` names the door that built it; nothing reads
     it yet.
+
+    ``rationale`` is what is said of the change as one text, for the history label and for a client that reads no other
+    field. On an agent's change its parts are fields too (:func:`flowfile_core.ai.diff_checks.finish`): ``summary``,
+    the app's sentence on what the steps do; ``stopped_early``, why the run ended before its work was done;
+    ``app_note``, what the app did with the model's reply beside the steps; ``model_note``, the model's own words,
+    without the mark the rationale puts before them. They are all ``None`` on a change built another way.
     """
 
     diff_id: str = Field(default_factory=lambda: uuid.uuid4().hex)
@@ -170,8 +200,12 @@ class GraphDiff(BaseModel):
     deletions: list[StagedDeletion] = Field(default_factory=list)
     connections_removed: list[StagedConnection] = Field(default_factory=list)
     rationale: str | None = None
+    summary: str | None = None
+    stopped_early: str | None = None
+    app_note: str | None = None
+    model_note: str | None = None
     warnings: list[DiffWarning] = Field(default_factory=list)
-    # Added steps the run changed after staging them; left out of what is stored and sent.
+    # Added steps the run changed, or took an input from, after staging them; left out of what is stored and sent.
     restaged_node_ids: list[int] = Field(default_factory=list, exclude=True)
     created_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
 
@@ -465,12 +499,10 @@ def bundle_staged_results(staged: list[StagedToolEntry]) -> GraphDiff:
                 )
             )
         elif tool_name == _DELETE_CONNECTION_NAME:
-            connections_removed.append(
-                StagedConnection(
-                    connection=payload.get("delete_connection", {}),
-                    audit_id=entry.audit_id,
-                )
-            )
+            cut = payload.get("delete_connection", {})
+            # A staged connection that is cut again is not made; one staged after the cut is.
+            connections_added = [made for made in connections_added if not _same_ends(made.connection, cut)]
+            connections_removed.append(StagedConnection(connection=cut, audit_id=entry.audit_id))
         elif tool_name.startswith(_GRAPH_PREFIX):
             raise ValueError(f"unsupported graph op for diff staging: {tool_name!r}")
         else:
@@ -504,6 +536,13 @@ def bundle_staged_results(staged: list[StagedToolEntry]) -> GraphDiff:
         warnings=[warning for warnings in told.values() for warning in warnings],
         restaged_node_ids=sorted(restaged),
     )
+
+
+def _same_ends(one: dict[str, Any], other: dict[str, Any]) -> bool:
+    """Whether two staged connections join the same output of one step to the same input of another."""
+    sides = ("output_connection", "input_connection")
+    keys = ("node_id", "connection_class")
+    return all((one.get(s) or {}).get(k) == (other.get(s) or {}).get(k) for s in sides for k in keys)
 
 
 def _in_input_order(additions: list[StagedAddition]) -> list[StagedAddition]:
@@ -544,69 +583,83 @@ def _payload_warnings(payload: dict[str, Any]) -> list[DiffWarning]:
     return out
 
 
-def stranded_steps(flow, diff: GraphDiff) -> list[int]:
-    """The steps of the canvas that ``diff`` leaves with no input at all though they have one now: every step they
-    read from is deleted or disconnected, and nothing is connected in its place. Such a step fails on the next run.
+_SQL_TEXT_AND_COMMENTS = re.compile(r"'(?:[^']|'')*'|--[^\n]*|/\*.*?\*/", re.DOTALL)
 
-    A step ``diff`` deletes is not listed, nor one it re-connects (a connection it adds, or a change of its settings
-    that names another ``depending_on_id``).
-    """
-    deleted = {d.delete_node_id for d in diff.deletions}
-    cut: set[tuple[Any, Any]] = set()
-    for removed in diff.connections_removed:
-        connection = removed.connection or {}
-        cut.add(
-            (
-                (connection.get("output_connection") or {}).get("node_id"),
-                (connection.get("input_connection") or {}).get("node_id"),
-            )
-        )
-    wired = {(c.connection or {}).get("input_connection", {}).get("node_id") for c in diff.connections_added}
-    repointed = {m.node_id: m for m in diff.modifications}
-    out: list[int] = []
-    for node in getattr(flow, "nodes", None) or []:
-        node_id = node.node_id
-        if node_id in deleted or node_id in wired:
+
+def _stranded(flow, diff: GraphDiff) -> list[tuple[Any, Any, str]]:
+    """The steps :func:`stranded_steps` lists, each as ``diff`` leaves it with its template and what it loses: one
+    ``side`` of two, a ``table`` its query reads or its ``input``. A step whose second input is optional (a gate's
+    control input) or that takes any number of inputs has no sides. A step ``diff`` adds counts as having had the
+    inputs its type needs."""
+    from flowfile_core.ai.diff_checks import _proposed
+    from flowfile_core.configs.node_store import node_dict
+
+    proposed = _proposed(flow, diff)
+    out: list[tuple[Any, Any, str]] = []
+    for step in proposed.steps.values():
+        node = flow.get_node(step.node_id)
+        template = node.node_template if node is not None else node_dict.get(step.node_type)
+        if template is None:
             continue
-        inputs = getattr(node, "node_inputs", None)
-        main_ids = [source.node_id for source in getattr(inputs, "main_inputs", None) or []]
-        right = getattr(inputs, "right_input", None)
-        source_ids = [*main_ids, *([right.node_id] if right is not None else [])]
-        change = repointed.get(node_id)
-        if change is not None and _reconnects(change, node_id, main_ids, deleted):
-            continue
-        if source_ids and all(sid in deleted or (sid, node_id) in cut for sid in source_ids):
-            out.append(node_id)
+        if node is not None:
+            had = len(node.node_inputs.get_all_inputs())
+        else:
+            had = 0 if template.can_be_start else 1 if template.multi else template.min_inputs or template.input
+        left = [sources for sources in proposed.inputs[step.node_id].values() if sources]
+        has = sum(len(sources) for sources in left)
+        needs_two = template.input == 2 and not template.multi and template.min_inputs is None
+        query = getattr(step.setting_input, "sql_query_input", None)
+        code = _SQL_TEXT_AND_COMMENTS.sub(" ", query.sql_code or "") if query is not None else ""
+        if needs_two and had == 2 and len(left) == 1:
+            out.append((step, template, "side"))
+        elif any(has < int(number) <= had for number in re.findall(r"\binput_(\d+)\b", code)):
+            out.append((step, template, "table"))
+        elif had and not has:
+            out.append((step, template, "input"))
     return out
 
 
-def _reconnects(change: StagedSettingsUpdate, node_id: int, main_ids: list[int], deleted: set[int]) -> bool:
-    """Whether accepting ``change`` connects its node to another step: its ``depending_on_id`` is one the apply
-    re-connects to (``handlers.update._new_primary_input``) and that step is not deleted by the same change. A
-    ``depending_on_id`` left out arrives as ``-1`` and re-connects nothing."""
-    wanted = change.new_settings.get("depending_on_id")
-    if not isinstance(wanted, int) or isinstance(wanted, bool) or wanted < 0 or wanted == node_id:
-        return False
-    if len(main_ids) > 1 or wanted in main_ids or wanted in deleted:
-        return False
-    return wanted != change.old_settings.get("depending_on_id")
+def stranded_steps(flow, diff: GraphDiff) -> list[int]:
+    """The steps of the canvas that ``diff`` leaves with no input at all though they have one now, and those it adds
+    without one though their type needs it. So is a step that needs two inputs, such as a join, once it misses either
+    of them, and a SQL step of the canvas left with fewer inputs than its query reads. :func:`stranded_warnings` says
+    what a run does with each."""
+    return [step.node_id for step, _, _ in _stranded(flow, diff)]
 
 
 def stranded_warnings(flow, diff: GraphDiff) -> list[DiffWarning]:
-    """One ``note`` per step :func:`stranded_steps` finds, naming it as the canvas does."""
-    from flowfile_core.ai.place_record import node_name
+    """One warning per step :func:`stranded_steps` finds, naming it as the canvas does and saying what a run does: a
+    ``will_fail`` for a SQL step whose query reads an input that is gone and for a Polars code step left with no
+    input that its code reads, a ``note`` for any other.
+
+    A run leaves out a step that misses an input its type needs, and every step below it, and still succeeds
+    (``FlowNode.is_correct``, ``skip_rules.classify_graph``). A step whose type can start a flow, such as SQL or code,
+    is run with the inputs it has, so there the run fails when the query or the code reads one that is gone.
+    """
+    from flowfile_core.ai.diff_checks import _code_problem
 
     out: list[DiffWarning] = []
-    for node_id in stranded_steps(flow, diff):
-        name = node_name(flow.get_node(node_id))
+    for step, template, lost_what in _stranded(flow, diff):
+        node_id = step.node_id
+        kind = "note"
+        lost = "is left without an input by this change"
+        then = "a run will leave it and the steps after it out"
+        if lost_what == "side":
+            lost = "loses one of its two inputs by this change"
+        elif lost_what == "table":
+            kind = "will_fail"
+            lost = "has fewer inputs after this change than its query reads"
+            then = "it will fail when the flow runs"
+        elif _code_problem(step, 0) is not None:
+            kind = "will_fail"
+            then = "it will fail when the flow runs"
+        elif template.dynamic_inputs or template.can_be_start:
+            then = "it can fail when the flow runs"
         out.append(
             DiffWarning(
-                kind="note",
+                kind=kind,
                 node_id=node_id,
-                message=(
-                    f"Step {node_id} ({name}) is left without an input by this change, so it will fail when the "
-                    "flow runs. Delete it or connect it again."
-                ),
+                message=f"Step {node_id} ({template.name}) {lost}, so {then}. Delete it or connect it again.",
             )
         )
     return out
@@ -953,8 +1006,8 @@ def _with_live_layout(flow, mod: StagedSettingsUpdate) -> dict[str, Any]:
 
 def _apply_checked(flow, diff: GraphDiff) -> ApplyResult:
     """The batch itself, one transaction; :func:`apply_diff` checks the diff first."""
-    # The first line of the rationale is the app's own sentence; the browser builds the same label (historyLabelOf).
-    said = (diff.rationale or "").strip().split("\n")[0].strip()
+    # The browser builds the same label (historyLabelOf).
+    said = (diff.summary or diff.rationale or "").strip().split("\n")[0].strip()
     description = f"AI diff: {said}" if said else f"AI diff ({diff.op_count} ops)"
 
     applied_node_ids: list[int] = []

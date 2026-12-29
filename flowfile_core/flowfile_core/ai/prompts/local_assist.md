@@ -2,10 +2,9 @@
 Level 1 — Assist surface suffix for the ON-DEVICE model.
 
 Used instead of assist.md when the provider is ``local`` (see
-``assemble_system_prompt(local=True)``). The cloud assist.md ends every
-build request with an exact "say do it / switch to agent mode" footer; a
-3B model parrots that block verbatim, and on-device has no agent mode to
-switch to. This file has no footer and no exact-block instruction.
+``assemble_system_prompt(local=True)``). A 3B model parrots an exact
+block verbatim, and on-device has no agent mode to switch to. This file
+has no footer and no exact-block instruction.
 -->
 
 # Assist mode

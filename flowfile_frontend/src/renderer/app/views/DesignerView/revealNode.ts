@@ -1,4 +1,5 @@
 // Slides the canvas so a node a docked panel covers comes back into view. Pure: no Vue, no DOM.
+import type { ViewportTransform } from "@vue-flow/core";
 import type { DockSide } from "../../components/common/DraggableItem/layoutGeometry";
 
 export interface ScreenRect {
@@ -74,12 +75,6 @@ export function revealShift(
   return { dx, dy };
 }
 
-export interface CanvasView {
-  x: number;
-  y: number;
-  zoom: number;
-}
-
 /**
  * The view that shows every one of `nodes` clear of the docked panels: the smallest move, or zoomed
  * out around them when they do not fit (never below `minZoom`). Null when they all show already.
@@ -88,10 +83,10 @@ export function showAllView(
   nodes: ScreenRect[],
   canvas: ScreenRect,
   panels: DockedPanel[],
-  view: CanvasView,
+  view: ViewportTransform,
   minZoom: number,
   margin: number = REVEAL_MARGIN_PX,
-): CanvasView | null {
+): ViewportTransform | null {
   const free = freeArea(canvas, panels);
   if (nodes.length === 0 || !hasArea(free)) return null;
   const all: ScreenRect = {

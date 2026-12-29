@@ -977,7 +977,14 @@ describe("one serializer for storage and the handoff", () => {
       mode: "chat" as const,
       agentSources: { flowId: 4, tables: [7] },
       lastInteractionKind: "agent" as const,
-      promotionBanner: { reason: "r", message: "m", variant: "Staged", since: 5, sessionId: "s" },
+      promotionBanner: {
+        reason: "r",
+        message: "m",
+        variant: "Staged",
+        since: 5,
+        sessionId: "s",
+        waitingDiffId: "d",
+      },
       withdrawals: [{ from: 1, to: 2 }],
     };
     const wire = JSON.parse(JSON.stringify(serializeChat(state, "live")));

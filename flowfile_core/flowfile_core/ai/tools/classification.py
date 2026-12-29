@@ -32,7 +32,7 @@ is executed.
 
 from __future__ import annotations
 
-from typing import Final, Literal
+from typing import Any, Final, Literal
 
 NodeClass = Literal["static", "dynamic", "source", "passthrough"]
 
@@ -110,23 +110,29 @@ _NODE_CLASS_MAP: Final[dict[str, NodeClass]] = {
 }
 
 
-def classify_node_type(node_type: str) -> NodeClass:
+def classify_node_type(node_type: str, settings: Any = None) -> NodeClass:
     """Return the node-class bucket for ``node_type``.
+
+    With its ``settings`` a ``dynamic_rename`` is ``static`` in every mode but ``first_row``, the only one that reads
+    data: the other modes make the new names from the input's names alone.
 
     Unknown node types default to ``"dynamic"`` — safe because dynamic routes
     through the kernel dry-run path which fails closed (refusal on missing
     upstream sample) rather than producing a wrong schema.
     """
+    if node_type == "dynamic_rename":
+        mode = getattr(getattr(settings, "dynamic_rename_input", None), "rename_mode", "first_row")
+        return "dynamic" if mode == "first_row" else "static"
     return _NODE_CLASS_MAP.get(node_type, "dynamic")
 
 
-def is_predictable_via_mirror(node_type: str) -> bool:
+def is_predictable_via_mirror(node_type: str, settings: Any = None) -> bool:
     """Return ``True`` iff this node type can be predicted by the mirror-graph
     path (i.e. it's static / source / passthrough — anything but ``dynamic``).
 
     Dynamic nodes need the kernel dry-run instead.
     """
-    return classify_node_type(node_type) in ("static", "source", "passthrough")
+    return classify_node_type(node_type, settings) in ("static", "source", "passthrough")
 
 
 __all__ = [

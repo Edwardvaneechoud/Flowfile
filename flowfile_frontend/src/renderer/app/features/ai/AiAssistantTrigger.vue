@@ -20,7 +20,7 @@ const waiting = computed(
     diffStore.currentDiff.flow_id === context.designerFlowId,
 );
 const title = computed(() =>
-  waiting.value ? `${tooltip.value}\nA proposal waits for your review` : tooltip.value,
+  waiting.value ? `${tooltip.value}\nA change waits for your review` : tooltip.value,
 );
 
 const handleClick = (event: MouseEvent): void => {
@@ -40,7 +40,7 @@ const handleClick = (event: MouseEvent): void => {
       poppedOut
         ? 'Focus AI Assistant'
         : waiting
-          ? 'Toggle AI assistant, a proposal waits for your review'
+          ? 'Toggle AI assistant, a change waits for your review'
           : 'Toggle AI assistant'
     "
     :aria-pressed="isOn"

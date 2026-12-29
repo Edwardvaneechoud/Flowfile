@@ -7,6 +7,7 @@ that keeps every message it was sent; the sample rows test renders the flow cont
 from __future__ import annotations
 
 import json
+import sqlite3
 from collections.abc import AsyncIterator, Iterator
 from typing import Any
 
@@ -25,6 +26,7 @@ from flowfile_core.ai import (
     record,
     run_failure_routes,
 )
+from flowfile_core.ai.agents.planner.llm_replies import _summarise_result_for_llm
 from flowfile_core.ai.context.builder import render_prompt_context
 from flowfile_core.ai.providers import LOCAL_PROVIDER_ID
 from flowfile_core.ai.providers.base import StreamChunk, Usage
@@ -944,3 +946,156 @@ def test_kept_columns_covers_a_virtual_table_from_its_upstream_sources_and_local
                 db.query(FlowRegistration).filter(FlowRegistration.id == producer_id).delete()
             db.commit()
         drop_world(world)
+
+
+def test_names_a_step_gives_to_a_kept_column_or_works_out_from_it_are_kept_too():
+    """A window function's, a split column's and a bulk rename's names, also ones without an ``_`` before the name."""
+    from flowfile_core.flowfile.flow_graph import FlowGraph, add_connection
+    from flowfile_core.schemas import input_schema, schemas
+
+    flow = FlowGraph(flow_settings=schemas.FlowSettings(flow_id=9833, execution_location="local"), name="derives")
+    columns = [input_schema.MinimalFieldInfo(name=n, data_type="String") for n in ("region", "taxno")]
+    raw = input_schema.RawData(columns=columns, data=[["EU"], ["1"]])
+    flow.add_manual_input(input_schema.NodeManualInput(flow_id=9833, node_id=1, raw_data_format=raw))
+    window = {"column": "taxno", "function": "count", "new_column_name": "seen"}
+    order = [{"column": "region", "how": "asc"}]
+    bodies = {
+        "dynamic_rename": {"dynamic_rename_input": {"rename_mode": "suffix", "suffix": "x"}},
+        "multi_field_formula": {
+            "multi_field_formula_input": {
+                "formula": "[_CurrentField_]", "output_mode": "new", "output_prefix": "new",
+                "selection_mode": "list", "selected_columns": ["region", "taxno"],
+            }
+        },
+        "window_functions": {"window_input": {"order_by": order, "window_functions": [window]}},
+        "text_to_rows": {"text_to_rows_input": {"column_to_split": "taxno", "output_column_name": "part"}},
+    }  # fmt: skip
+    for node_id, (node_type, body) in enumerate(bodies.items(), start=2):
+        settings = {"flow_id": 9833, "node_id": node_id, "depending_on_id": 1, **body}
+        made = schemas.get_settings_class_for_node_type(node_type).model_validate(settings)
+        getattr(flow, f"add_{node_type}")(made)
+        add_connection(flow, input_schema.NodeConnection.create_from_simple_input(1, node_id))
+        assert flow.get_node(node_id).get_predicted_schema()
+
+    kept = data_rule.with_derived(flow, {"taxno"})
+
+    assert kept == {"taxno", "taxnox", "newtaxno", "seen", "part"}
+
+
+def _add_source_whose_error_quotes_a_cell(tmp_path: Any, send_values: bool, kept: tuple[str, ...] = ()) -> Any:
+    database = str(tmp_path / "cells.db")
+    with sqlite3.connect(database) as connection:
+        connection.execute("create table if not exists t(name text)")
+        connection.execute("insert into t values('CELLCANARY')")
+    return execute_tool_call(
+        flow_id=_MARK_FLOW_ID,
+        tool_name="flowfile.graph.add_database_reader",
+        tool_args={
+            "flow_id": _MARK_FLOW_ID,
+            "node_id": 5,
+            "database_settings": {
+                "connection_mode": "inline",
+                "query_mode": "query",
+                "query": "select json_extract('{}', name) x from t",
+                "database_connection": {
+                    "database_type": "sqlite",
+                    "database": database,
+                    "username": "",
+                    "password_ref": "",
+                },
+            },
+        },
+        insertion_context=InsertionContext(),
+        session_id="cells",
+        user_id=1,
+        mode="stage",
+        flow=FlowGraph(flow_settings=_settings(_MARK_FLOW_ID), name="cells"),
+        send_values=send_values,
+        kept_columns=kept,
+    )
+
+
+def test_with_values_off_a_source_error_that_quotes_a_cell_reaches_the_card_and_not_the_model(tmp_path: Any) -> None:
+    told = _add_source_whose_error_quotes_a_cell(tmp_path, send_values=True)
+    assert "CELLCANARY" in _summarise_result_for_llm(told)
+
+    for kept in (
+        _add_source_whose_error_quotes_a_cell(tmp_path, send_values=False),
+        _add_source_whose_error_quotes_a_cell(tmp_path, send_values=True, kept=("ssn",)),
+    ):
+        assert kept.status == "staged", kept.refusal_detail
+        reply = _summarise_result_for_llm(kept)
+        assert "could not be read" in reply and "CELLCANARY" not in reply
+        assert "CELLCANARY" in json.dumps(kept.staged_node_payload["diff_warnings"])
+
+
+@pytest.mark.parametrize(
+    ("node_type", "settings"),
+    [
+        (
+            "multi_field_formula",
+            {
+                "multi_field_formula_input": {
+                    "formula": "[_CurrentField_] * 777123.5",
+                    "selection_mode": "list",
+                    "selected_columns": ["n"],
+                }
+            },
+        ),
+        ("formula", {"functions": [{"field": {"name": "o"}, "function": "[n] * 777123.5"}]}),
+    ],
+)
+def test_a_formula_refused_after_a_mark_went_back_quotes_no_hidden_value_to_the_model(
+    node_type: str, settings: dict[str, Any]
+) -> None:
+    flow = FlowGraph(flow_settings=_settings(_MARK_FLOW_ID), name="hidden")
+    flow.add_manual_input(
+        input_schema.NodeManualInput(
+            flow_id=_MARK_FLOW_ID,
+            node_id=1,
+            raw_data_format=input_schema.RawData(
+                columns=[
+                    input_schema.MinimalFieldInfo(name="n", data_type="Int64"),
+                    input_schema.MinimalFieldInfo(name="t", data_type="String"),
+                ],
+                data=[[1], ["a"]],
+            ),
+        )
+    )
+    flow.add_manual_input(
+        input_schema.NodeManualInput(
+            flow_id=_MARK_FLOW_ID,
+            node_id=7,
+            raw_data_format=input_schema.RawData(
+                columns=[input_schema.MinimalFieldInfo(name="n", data_type="String")], data=[["a"]]
+            ),
+        )
+    )
+    for source in (1, 7):
+        flow.get_node(source).get_predicted_schema()
+
+    def call(tool: str, args: dict[str, Any]) -> Any:
+        return execute_tool_call(
+            flow_id=_MARK_FLOW_ID,
+            tool_name=f"flowfile.graph.{tool}",
+            tool_args=args,
+            insertion_context=InsertionContext(upstream_node_ids=[1]),
+            session_id="hidden",
+            user_id=1,
+            mode="apply" if tool.startswith("add_") else "stage",
+            flow=flow,
+        )
+
+    added = call(f"add_{node_type}", {"flow_id": _MARK_FLOW_ID, "node_id": 2, **settings})
+    assert added.status == "applied", added.refusal_detail
+    shown = data_rule.settings_without_values(flow.get_node(2).setting_input)
+    assert "777123.5" not in json.dumps(shown)
+    if node_type == "formula":
+        shown["depending_on_id"] = 7
+    else:
+        shown["multi_field_formula_input"]["selected_columns"] = ["n", "t"]
+
+    refused = call("update_node_settings", {"node_id": 2, "settings": shown})
+    assert refused.status == "rejected" and refused.refusal_reason == "formula_validation"
+    assert "777123.5" in refused.refusal_detail
+    assert "777123.5" not in _summarise_result_for_llm(refused)

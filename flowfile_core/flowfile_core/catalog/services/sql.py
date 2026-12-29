@@ -36,6 +36,7 @@ from flowfile_core.schemas.catalog_schema import SqlQueryResult
 from shared import storage_config
 from shared._version import get_version
 from shared.delta_utils import make_json_safe
+from shared.dtype_utils import dtype_text
 from shared.storage_config import storage
 
 if TYPE_CHECKING:
@@ -166,7 +167,7 @@ class SqlService:
         total_rows = frame.height if frame.height < limit else count_rows(backend, plan)
         return SqlQueryResult(
             columns=frame.columns,
-            dtypes=[str(dtype) for dtype in frame.dtypes],
+            dtypes=[dtype_text(dtype) for dtype in frame.dtypes],
             rows=[[make_json_safe(value) for value in row] for row in frame.rows()],
             total_rows=total_rows,
             truncated=total_rows > frame.height,
@@ -192,6 +193,7 @@ class SqlService:
         description: str | None = None,
         used_tables: list[str] | None = None,
         accessible_table_ids: set[int] | None = None,
+        readers: list[dict] | None = None,
     ) -> dict:
         """The flow JSON ``save_sql_query_as_flow`` saves: catalog_reader nodes (one per used table) connected to a
         single sql_query node, built and not saved.
@@ -199,20 +201,21 @@ class SqlService:
         ``accessible_table_ids`` (multi-user mode) restricts the embedded reader
         nodes to tables the caller may read; references to other tables are
         dropped so the flow can't read data the user has no access to.
+
+        ``readers`` are the reader nodes' settings, given in place of ``used_tables`` for tables this catalog
+        does not keep, which no name finds here: a remote catalog's, by their qualified names.
         """
         from flowfile_core.flowfile.utils import create_unique_id
 
-        used_tables = used_tables or []
+        if readers is None:
+            readers = [self._reader_of(name, namespace_id, accessible_table_ids) for name in used_tables or []]
         flow_id = create_unique_id()
 
         nodes = []
         reader_node_ids = []
 
-        for i, table_name in enumerate(used_tables):
-            table = self.repo.get_table_by_name(table_name, namespace_id)
-            if table is None:
-                continue
-            if accessible_table_ids is not None and table.id not in accessible_table_ids:
+        for i, reader in enumerate(readers):
+            if reader is None:
                 continue
             node_id = i + 1
             reader_node_ids.append(node_id)
@@ -224,15 +227,12 @@ class SqlService:
                     "x_position": SAVED_FLOW_NODE_X,
                     "y_position": SAVED_FLOW_NODE_Y_BASE + i * SAVED_FLOW_NODE_Y_STEP,
                     "input_ids": [],
-                    "outputs": [len(used_tables) + 1],
-                    "setting_input": {
-                        "catalog_table_id": table.id,
-                        "catalog_table_name": table.name,
-                    },
+                    "outputs": [len(readers) + 1],
+                    "setting_input": reader,
                 }
             )
 
-        sql_node_id = len(used_tables) + 1
+        sql_node_id = len(readers) + 1
         nodes.append(
             {
                 "id": sql_node_id,
@@ -261,6 +261,13 @@ class SqlService:
             "nodes": nodes,
         }
         return flow_data
+
+    def _reader_of(self, table_name: str, namespace_id: int | None, accessible: set[int] | None) -> dict | None:
+        """The reader settings of this catalog's table ``table_name``; ``None`` for none, or one not ``accessible``."""
+        table = self.repo.get_table_by_name(table_name, namespace_id)
+        if table is None or (accessible is not None and table.id not in accessible):
+            return None
+        return {"catalog_table_id": table.id, "catalog_table_name": table.name}
 
     def save_sql_query_as_flow(
         self,

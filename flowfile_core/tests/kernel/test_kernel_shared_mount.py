@@ -469,7 +469,9 @@ def test_a_starting_core_removes_a_running_kernel_that_has_the_whole_volume(
         detach=True,
         mounts=[Mount(target=str(tmp_path), source=storage_volume, type="volume")],
     )
-    kept = docker_client.containers.run(image, **mgr._build_run_kwargs(new_id, mgr._kernels[new_id], {}))
+    run_kwargs = mgr._build_run_kwargs(new_id, mgr._kernels[new_id], {})
+    run_kwargs["labels"]["flowfile_kernel_recipe"] = mgr._recipe(mgr._kernels[new_id], image)
+    kept = docker_client.containers.run(image, **run_kwargs)
     try:
         mgr._reclaim_running_containers(prune_orphans=False)
         with pytest.raises(docker.errors.NotFound):

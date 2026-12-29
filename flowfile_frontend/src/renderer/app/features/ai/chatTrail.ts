@@ -140,7 +140,7 @@ export const UNDO_DONE = "Undone.";
 export const NOTHING_TO_UNDO = "There is nothing to undo in this flow.";
 export const UNDO_FAILED =
   "The last change could not be undone. Try again, or use Undo in the toolbar.";
-export const REJECT_OFFER = "This proposal is not applied yet. Reject it?";
+export const REJECT_OFFER = "This change is not applied yet. Reject it?";
 export const REJECT_DONE = "Rejected.";
 // Below this the router's own pick of a written reply counts as a guess.
 export const SURE_REPLY = 0.7;
@@ -168,6 +168,8 @@ export interface PromotionBanner {
   /** The run's session and the change it staged, once it ended: the banner goes when either moves on. */
   sessionId?: string;
   diffId?: string;
+  /** The change that waited before the run, which taking the run back leaves waiting. */
+  waitingDiffId?: string;
 }
 // A run from the chat always stages, so Live runs as Staged there.
 export const PROMOTED_VARIANT_NAMES: Record<string, string> = {
@@ -238,7 +240,7 @@ export function agentEndingLine(end: Record<string, unknown>, flowName?: string 
 export const endingAskedBack = (ending: ChatMessage): boolean =>
   ending.wireContent?.startsWith(ASKED_BACK) === true;
 
-// What a page may name, as core reads it: these kinds, a positive id, at most eight.
+// What a page may name, as core reads it: these kinds, an id (`pageContext.ts::refId`), at most eight.
 export const PAGE_REF_KINDS: ReadonlySet<string> = new Set<PageRefKind>([
   "table",
   "namespace",
@@ -247,7 +249,6 @@ export const PAGE_REF_KINDS: ReadonlySet<string> = new Set<PageRefKind>([
   "artifact",
   "dashboard",
 ]);
-export const PAGE_REF_ID = /^[1-9]\d{0,8}$/;
 export const MAX_PAGE_REFS = 8;
 
 export const taskEnded = (task: AssistantTask): boolean =>

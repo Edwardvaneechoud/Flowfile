@@ -34,6 +34,10 @@ FOR_THE_STAGES = (
 _BAD_NAME = re.compile(r"[\\/\x00-\x1f.\"'`]")
 
 
+NO_SCHEMA_HEADING = "## Saving in the catalog"
+"""Above the sentence that says why nothing can be saved, in every message that carries it. Not :data:`HEADING`, the
+heading of the schemas a run may write to: the one-call instructions tell the model to answer when the message has no
+such section."""
 NO_SCHEMA = "There is no catalog schema this person may write to."
 KEPT_ON_A_HUB = (
     "This Flowfile keeps its tables in the catalog of the hub it is connected to, where the assistant does not save. "
@@ -80,6 +84,12 @@ def why_none() -> str:
     from flowfile_core.catalog import table_sources
 
     return NO_SCHEMA if table_sources.local_catalog_offered() else KEPT_ON_A_HUB
+
+
+def none_listed(why: str | None) -> str:
+    """The message's section saying ``why`` this run can save no catalog table, under its heading; ``""`` when
+    there is nothing to say."""
+    return f"{NO_SCHEMA_HEADING}\n{why}" if why else ""
 
 
 def listed(names: list[str], how: str = "") -> str:
@@ -170,6 +180,3 @@ def run_once_note(settings: dict[str, Any]) -> str:
         f"Makes the new table {name}. The flow stops when that table already exists, so to run it again, set "
         "Write mode to Overwrite in the Write to Catalog step."
     )
-
-
-__all__ = ["HEADING", "NotWritable", "Schema", "listed", "new_table", "run_once_note", "writable_schemas"]

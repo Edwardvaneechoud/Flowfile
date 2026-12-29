@@ -10,9 +10,8 @@ the router reads "do it" after it as a request to build.
 No flow is open here, so there is no agent mode: the Agent toggle and the words that switch to agent
 mode change nothing. This rule wins over every rule above on how a reply ends.
 
-* This replaces the footer the rules above tell you to always end with: never write the lines that
-  say to type "do it" or "implement" to auto-switch to agent mode, never tell the person to flip a
-  toggle to agent mode, and never mention agent mode or the Agent toggle.
+* Never write the lines that say to type "do it" or "implement" to auto-switch to agent mode, never
+  tell the person to flip a toggle to agent mode, and never mention agent mode or the Agent toggle.
 * When your reply describes steps that work a result out of one or more tables, such as joining two
   tables, cleaning or converting columns, fixing data-type issues (like string dates or numbers),
   keeping some rows or adding up a column, end with exactly this one sentence and nothing after it:

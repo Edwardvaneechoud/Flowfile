@@ -66,8 +66,8 @@ from flowfile_core.ai.call import resolve
 from flowfile_core.ai.context import catalog_targets
 from flowfile_core.ai.context.catalog import AGENT_MAX_TABLES, agent_menu
 from flowfile_core.ai.context.source_facts import ALL_VALUES
-from flowfile_core.ai.data_rule import holds_values, kept_columns, may_send_values, turns_that_may_go
-from flowfile_core.ai.memory import ChatTurn, agent_prompt, follow_up_prompt, said_since
+from flowfile_core.ai.data_rule import APP_LINES, holds_values, kept_columns, may_send_values, turns_that_may_go
+from flowfile_core.ai.memory import ChatTurn, History, agent_prompt, follow_up_prompt, later_request, said_since
 from flowfile_core.ai.memory import earlier_turns as _earlier_turns
 from flowfile_core.ai.memory import latest_message as _latest_message
 from flowfile_core.ai.place_record import (
@@ -125,7 +125,7 @@ class AgentStartRequest(AgentContext):
     flow_id: int = Field(ge=0)
     prompt: str = Field(min_length=1, max_length=5_000)
     # The whole chat before ``prompt``, oldest first; ``memory.agent_prompt`` decides what the model gets of it.
-    history: list[ChatTurn] = Field(default_factory=list)
+    history: History = Field(default_factory=list)
     surface: Literal["agent_complex", "agent_staged", "agent_live"] = "agent_staged"
     samples_mode: Literal["off", "regex"] = "off"
     provider: str | None = Field(default=None, min_length=1)
@@ -169,7 +169,7 @@ class AgentFollowupRequest(AgentContext):
     action: FollowupAction
     message: str | None = Field(default=None, max_length=5_000)
     # The chat before ``message``, as at the start; a session that keeps its messages reads what is new to it.
-    history: list[ChatTurn] = Field(default_factory=list)
+    history: History = Field(default_factory=list)
     # The person's own words in ``message``, as at the start.
     asked: str | None = Field(default=None, max_length=5_000)
     rejected_diff_id: str | None = None
@@ -244,7 +244,7 @@ class _Run:
     """The path a run took (``one_call`` or ``staged``, once chosen), why it fell back from the one-call path, that
     path's model calls before it did, whether its message listed the catalog tables the run may read, and what it told
     of the files the request names (``one_call_files``, by path) and of the flow's own sources (``one_call_sources``),
-    with values when ``one_call_values``."""
+    with values when ``one_call_values``. ``one_call_facts`` is what it read of them (``Prepared.facts_by_step``)."""
 
     path: str | None = None
     reason: str | None = None
@@ -254,6 +254,7 @@ class _Run:
     one_call_values: bool = False
     one_call_files: dict[str, Any] = field(default_factory=dict)
     one_call_sources: list[tuple[str, int | None, int]] = field(default_factory=list)
+    one_call_facts: str = ""
 
 
 def _takes_one_call(session: sessions.AgentSession, provider: Provider) -> bool:
@@ -262,6 +263,13 @@ def _takes_one_call(session: sessions.AgentSession, provider: Provider) -> bool:
     return (
         session.surface == "agent_staged" and strength_of(provider.name, getattr(provider, "model", None)) == "strong"
     )
+
+
+def _needed_steps(fallback: one_call.FallBack, run: _Run) -> list[str]:
+    """The steps the model named when it handed the run over, with the file reader when the request names a file;
+    empty when it named none, and every common step then goes whole."""
+    steps = list(getattr(fallback, "steps", ()))
+    return [*steps, "read"] if steps and run.one_call_files else steps
 
 
 async def _agent_events(
@@ -277,8 +285,11 @@ async def _agent_events(
 ) -> AsyncIterator[PlannerEvent]:
     """The run's events: the one-call path when the run and the canvas allow it, else the staged agent; a fall-back
     says why in an ``info`` event first. It goes on as ``agent_complex``, which sees every step and its rows and still
-    only stages, except where values or a kept-back column are the reason. The path that serves the run is kept on the
-    session for its follow-up."""
+    only stages, except where values or a kept-back column are the reason. The steps the model said it needs
+    (:func:`_needed_steps`) are kept on the session, so that run reads them in its opening message and adds every
+    step by name, and with them what the one-call path read of the sources (``session.source_facts_text``, ``""``
+    when it read nothing), so that run need not read it again. The path that serves the run is kept on the session
+    for its follow-up."""
     if one_call_allowed and _takes_one_call(session, provider):
         try:
             prepared = await asyncio.to_thread(one_call.prepare, flow, session)
@@ -288,6 +299,7 @@ async def _agent_events(
             run.one_call_values = prepared.values_shown
             run.one_call_files = prepared.files
             run.one_call_sources = prepared.sources
+            run.one_call_facts = prepared.facts_by_step
             async for event in one_call.run(
                 session=session, flow=flow, provider=provider, prepared=prepared, max_tokens=max_tokens, usage=usage
             ):
@@ -300,6 +312,10 @@ async def _agent_events(
             yield PlannerEvent(event="info", payload={"message": fallback.reason, "session_id": session.session_id})
             if fallback.reason not in (one_call.VALUES_OFF, one_call.KEPT_BACK, one_call.CANNOT_TELL):
                 session.surface = "agent_complex"
+                session.needed_steps = _needed_steps(fallback, run)
+                session.source_facts_text = run.one_call_facts
+                if run.one_call_facts and run.one_call_values:
+                    session.shown_sources, session.shown_files = run.one_call_sources, _files_told(run)
     run.path = session.path = "staged" if session.surface == "agent_staged" or run.reason is not None else None
     async for event in run_planner_session(
         session=session,
@@ -310,6 +326,11 @@ async def _agent_events(
         usage=usage,
     ):
         yield event
+
+
+def _files_told(run: _Run) -> dict[str, int]:
+    """How many columns the one-call message told of each file the request names, by the file's name."""
+    return {Path(path).name: len(facts.columns) for path, facts in run.one_call_files.items() if facts is not None}
 
 
 def _run_sent(
@@ -323,36 +344,73 @@ def _run_sent(
     """What a run sent: the flow's nodes and their settings as its context counted them (the open flow and the nodes
     it was started on, which the one-call path names in its message), Live's rows after each step it applied, all
     with their data only when values may go, the earlier chat turns its prompt carried (``values`` when one of them may
-    quote data), the files the one-call path described, and the catalog tables its
-    message listed (:func:`_add_catalog_tables`)."""
+    quote data), the files the one-call path described, in this run or, with their values, in the run that handed the
+    session over (``session.shown_sources`` and ``shown_files``: the messages it keeps may quote them), every staged
+    source whose columns or rows a reply told (``session.staged_sources``, at least ``structure``), and the catalog
+    tables its message listed (:func:`_add_catalog_tables`)."""
     applied = bool(session.applied_results)
     shown = had_nodes or applied
-    values = (shown and session.send_values) or session.chat_values or run.one_call_values
+    facts_shown = run.one_call_values or bool(session.shown_sources or session.shown_files)
+    values = (session.send_values and (shown or session.rows_observed > 0)) or session.chat_values or facts_shown
     one_call_calls = usage["calls"] if run.path == "one_call" else run.one_call_calls
+    told = list(session.staged_sources.values())
     sources: list[dict[str, Any]] = []
     if shown:
         flow_entry = {**source(flow.flow_settings.name or f"Flow {session.flow_id}", "flow"), "open": True}
         sources = [dict(s) for s in session.context_sources or [flow_entry]]
-        sources[0]["rows_sampled"] = sources[0].get("rows_sampled", 0) + session.rows_observed
+        staged_rows = sum(entry["rows_sampled"] for entry in told)
+        observed = max(session.rows_observed - staged_rows, 0) if session.send_values else 0
+        sources[0]["rows_sampled"] = sources[0].get("rows_sampled", 0) + observed
         if run.path == "one_call":
             picked = set(session.selected_node_ids)
             sources += [source(node_name(node), "node") for node in flow.nodes if node.node_id in picked]
-    rows = ALL_VALUES if run.one_call_values else 0
-    for name, table_id, columns in run.one_call_sources:
+    rows = ALL_VALUES if facts_shown else 0
+    for name, table_id, columns in run.one_call_sources or session.shown_sources:
         kind = {"id": table_id} if table_id is not None else {}
         entry = source(name, "table" if kind else "file", columns)
         sources.append({**entry, **kind, "rows_sampled": rows})
-    named = {Path(path).name: len(facts.columns) for path, facts in run.one_call_files.items() if facts is not None}
-    sources += [{**source(name, "file", columns), "rows_sampled": rows} for name, columns in named.items()]
+    named = _files_told(run) or session.shown_files
+    files = {entry["name"]: entry for entry in told if entry["kind"] == "file"}
+    for name in {**named, **files}:
+        read = files.get(name, {})
+        entry = source(name, "file", named.get(name) or read.get("columns", 0))
+        observed = read.get("rows_sampled", 0) if session.send_values else 0
+        back = read.get("columns_kept_back", 0)
+        sources.append({**entry, "rows_sampled": (rows if name in named else 0) + observed, "columns_kept_back": back})
+    for entry in told:
+        if entry["kind"] == "node":
+            sources.append({**entry, "rows_sampled": entry["rows_sampled"] if session.send_values else 0})
     sent = record.Sent(
-        level="values" if values else "structure" if shown or named else "nothing",
+        level="values" if values else "structure" if shown or named or told else "nothing",
         sources=sources,
         calls=[one_call.SURFACE] * one_call_calls + [session.surface] * (usage["calls"] - one_call_calls),
         turns=_earlier_turns(session.user_prompt)
         + sum(_earlier_turns(m.content) for m in session.messages[2:] if m.role == "user"),
     )
     _add_catalog_tables(sent, session, run, diff_payload)
+    _add_staged_tables(sent, session, diff_payload)
     return sent
+
+
+def _add_staged_tables(sent: record.Sent, session: sessions.AgentSession, diff_payload: dict[str, Any] | None) -> None:
+    """``sent`` with the columns of each table the replies on a staged Read from Catalog step told
+    (``session.staged_sources``): on the entry the table has when it was listed or chosen, else as a source of its own,
+    ``chosen`` while the change still reads it."""
+    reads = {
+        a["settings"].get(key)
+        for a in (diff_payload or {}).get("additions") or []
+        if a.get("node_type") == "catalog_reader" and isinstance(a.get("settings"), dict)
+        for key in ("catalog_full_table_name", "catalog_table_id")
+    } - {None}
+    for told in session.staged_sources.values():
+        if told["kind"] != "table":
+            continue
+        entry = next((s for s in sent.sources if s["kind"] == "table" and s["name"] == told["name"]), None)
+        if entry is None:
+            chosen = told["name"] in reads or told.get("id") in reads
+            sent.sources.append({**told, "rows_sampled": 0, **({"chosen": True} if chosen else {})})
+        elif not entry["columns"]:
+            entry.update(columns=told["columns"], columns_kept_back=told["columns_kept_back"])
 
 
 def _add_catalog_tables(
@@ -448,10 +506,16 @@ async def _chat_for(db: Session, session: sessions.AgentSession, flow, turns: Se
     """The earlier chat turns the model that answers may read (:func:`turns_that_may_go`), no reply naming a column
     kept from AI in the flow or in a catalog table the run was given or offered."""
     tables = {*session.catalog_table_ids, *(table["id"] for table in session.catalog_offered)}
-    kept = await asyncio.to_thread(kept_columns, db, flow, tables)
+    kept = await asyncio.to_thread(kept_columns, db, flow, session.user_id, tables)
     chat = turns_that_may_go(turns, session.send_values, kept)
     session.chat_values = session.chat_values or any(holds_values(turn) for turn in chat)
     return chat
+
+
+def _unseen(turns: Sequence[ChatTurn], chat: Sequence[ChatTurn]) -> bool:
+    """Whether ``turns`` held something that ``chat``, the turns that may go, does not show: a reply that may not go,
+    or an answer the app showed on a card, of which only the app's line is sent."""
+    return len(chat) < len(turns) or any(t.role == "assistant" and t.content in APP_LINES for t in chat)
 
 
 async def _open_run(
@@ -601,7 +665,7 @@ async def _take_data_rule(
     kept_before = set(session.kept_columns)
     session.send_values = may_send_values(send_values, provider)
     session.samples_mode = "regex" if session.send_values else "off"
-    session.kept_columns = sorted(await asyncio.to_thread(kept_columns, db, flow))
+    session.kept_columns = sorted(await asyncio.to_thread(kept_columns, db, flow, session.user_id))
     newly_kept = bool(set(session.kept_columns) - kept_before)
     if question is not None:
         await _take_catalog_menu(db, session, user, question, table_ids=session.catalog_table_ids, flow=flow)
@@ -616,6 +680,10 @@ async def _take_data_rule(
     if (allowed_before and not session.send_values) or newly_kept:
         session.user_prompt = _latest_message(session.user_prompt)
         session.chat_values = False
+        session.later_requests = {}
+        session.source_facts_text = ""  # it may quote values, or a column kept back since
+        session.rows_observed, session.staged_sources = 0, {}  # those replies are gone
+        session.shown_sources, session.shown_files = [], {}
         if session.messages:
             rebuilt = await asyncio.to_thread(_build_initial_messages, flow, session)
             session.messages = [*rebuilt, *([added] if added is not None else [])]
@@ -742,7 +810,7 @@ async def agent_start(
         # rows a run left in memory go with the flow's context whenever values may go
         "samples_mode": "regex" if values else body.samples_mode,
         "send_values": values,
-        "kept_columns": sorted(await asyncio.to_thread(kept_columns, db, flow)),
+        "kept_columns": sorted(await asyncio.to_thread(kept_columns, db, flow, current_user.id)),
         "provider_name": provider.name,
         "model_name": body.model,
         "snapshot": snapshot,
@@ -769,7 +837,9 @@ async def agent_start(
         table_ids=body.table_ids,
         flow=flow,
     )
-    session.user_prompt = agent_prompt(body.prompt, await _chat_for(db, session, flow, body.history))
+    chat = await _chat_for(db, session, flow, body.history)
+    session.user_prompt = agent_prompt(body.prompt, chat, _unseen(body.history, chat))
+    session.later_requests = {1: later_request(body.prompt, chat, _unseen(body.history, chat))}
     session.chat_length = len(body.history)
     sessions.register_session(session)
 
@@ -956,6 +1026,8 @@ async def agent_followup(
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     question = body.message if body.action == "user_message" else None
     if question is not None:
+        session.needed_steps = []  # a new message may need any step; a rejection is about the same request
+        session.source_facts_text = ""  # the sources may have changed since they were read
         if body.selected_node_ids is not None:
             session.selected_node_ids = body.selected_node_ids
         if body.table_ids:
@@ -965,11 +1037,17 @@ async def agent_followup(
     )
     if restarted and (question is not None or body.history):
         session.chat_values = False
-        session.user_prompt = agent_prompt(session.user_prompt, await _chat_for(db, session, flow, body.history))
+        chat = await _chat_for(db, session, flow, body.history)
+        session.later_requests = {1: later_request(session.user_prompt, chat, _unseen(body.history, chat))}
+        session.user_prompt = agent_prompt(session.user_prompt, chat, _unseen(body.history, chat))
     elif not restarted:
         added = session.messages[-1]
-        chat = await _chat_for(db, session, flow, body.history if started_over else since)
-        added.content = (agent_prompt if started_over else follow_up_prompt)(added.content, chat)
+        said = body.history if started_over else since
+        chat = await _chat_for(db, session, flow, said)
+        unseen = _unseen(said, chat)
+        later = later_request(added.content, chat, unseen, since=not started_over)
+        session.later_requests[len(session.messages) - 1] = later
+        added.content = (agent_prompt if started_over else follow_up_prompt)(added.content, chat, unseen)
     session.chat_length = len(body.history)
     session.last_rejection = f"[Rejected] {(body.message or '').strip()}" if question is None else None
 
@@ -1064,6 +1142,7 @@ def _restart_request(session: sessions.AgentSession, flow, body: AgentFollowupRe
             "Propose a different change."
         )
     session.user_prompt = request
+    session.later_requests = {}
     session.snapshot = sessions.capture_graph_snapshot(flow)
     session.diff_id = None
     session.rationale = None

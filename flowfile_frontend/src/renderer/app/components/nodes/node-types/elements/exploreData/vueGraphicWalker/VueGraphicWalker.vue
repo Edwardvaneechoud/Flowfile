@@ -1,5 +1,14 @@
 <script setup lang="ts">
-import { ref, onMounted, onUnmounted, defineProps, defineEmits, defineExpose, toRaw } from "vue";
+import {
+  computed,
+  ref,
+  onMounted,
+  onUnmounted,
+  defineProps,
+  defineEmits,
+  defineExpose,
+  toRaw,
+} from "vue";
 
 import type {
   IRow,
@@ -44,6 +53,12 @@ let GraphicWalker: any = null;
 let gwFunctions: GraphicWalkerFunctions | null = null;
 
 const internalStoreRef = ref<{ current: VizSpecStore | null }>({ current: null });
+
+/** "ready" once Graphic Walker has put its store in `internalStoreRef`: before that there is no chart to read. */
+const state = computed<"loading" | "ready" | "failed">(() => {
+  if (loadError.value) return "failed";
+  return internalStoreRef.value.current ? "ready" : "loading";
+});
 
 let gwHandleRef: { current: IGWHandler | null } | null = null;
 
@@ -293,6 +308,7 @@ const datasetFields = (): IMutField[] | null => {
 const graphicWalker = (): GraphicWalkerFunctions | null => gwFunctions;
 
 defineExpose({
+  state,
   exportCode,
   exportImage,
   applyChart,

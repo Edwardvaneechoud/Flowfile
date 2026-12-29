@@ -19,6 +19,7 @@ from shared.cloud_storage.uri import storage_type_for_uri
 from shared.cloud_storage.utils import validate_cloud_resource_path
 from shared.db_dialects import get_dialect_or_generic
 from shared.path_utils import is_cloud_path, is_url, is_utf8_encoding
+from shared.polars_code_parser import uses_geopolars
 from shared.storage_config import is_server_mode
 
 if TYPE_CHECKING:
@@ -29,6 +30,7 @@ _LAZY_SCAN_FILE_TYPES = ("parquet", "ipc", "ndjson")
 _FILE = frozenset({"file"})
 _FORMULA_PLUGINS = frozenset({"polars_ds", "polars_expr_transformer"})
 _POLARS_GROUPER = frozenset({"polars_grouper"})
+_GEOPOLARS = frozenset({"geopolars"})
 
 
 @dataclass(frozen=True)
@@ -301,6 +303,12 @@ def _google_analytics_reader(settings: input_schema.NodeGoogleAnalyticsReader) -
     )
 
 
+def _polars_code(settings: input_schema.NodePolarsCode) -> NodeRequirements:
+    """The code runs where its backend runs it; it imports GeoPolars there only when it uses it."""
+    geo = uses_geopolars(settings.polars_code_input.polars_code)
+    return NodeRequirements(operation=OperationKind.polars_code, plugins=_GEOPOLARS if geo else frozenset())
+
+
 def _filter(settings: input_schema.NodeFilter) -> NodeRequirements:
     """An advanced filter is a formula; a basic one is built from a column, an operator and a value."""
     return _FORMULA if settings.filter_input.is_advanced() else NodeRequirements()
@@ -318,7 +326,6 @@ _BY_TEMPLATE: dict[str, NodeRequirements] = {
     "python_script": _ON_KERNEL,
     "fuzzy_match": NodeRequirements(operation=OperationKind.fuzzy_join, plugins=frozenset({"polars_simed"})),
     "random_split": NodeRequirements(operation=OperationKind.random_split),
-    "polars_code": NodeRequirements(operation=OperationKind.polars_code),
     "sql_query": NodeRequirements(operation=OperationKind.sql_query),
     "rest_api_reader": NodeRequirements(operation=OperationKind.rest_api_read),
     "explore_data": NodeRequirements(operation=OperationKind.viz_session),
@@ -338,6 +345,7 @@ _BY_SETTINGS: dict[str, Callable[[Any], NodeRequirements]] = {
     "database_writer": _database_writer,
     "kafka_source": _kafka_source,
     "google_analytics_reader": _google_analytics_reader,
+    "polars_code": _polars_code,
     "filter": _filter,
     "gate": _gate,
     "dynamic_rename": _dynamic_rename,

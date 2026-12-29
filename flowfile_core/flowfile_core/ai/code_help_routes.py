@@ -118,7 +118,9 @@ def _build(asked: code_help.Asked, body: CodeHelpRequest, flow: Any, node: Any, 
     """What the model may see and how its code is checked; reads the flow and the catalog, so runs in a thread."""
     cells = [(cell.id, cell.code) for cell in body.cells]
     code = "\n".join([body.code, *(cell.code for cell in body.cells)])
-    asked.kept = data_rule.kept_columns(db, flow or SimpleNamespace(nodes=[]), data_rule.query_tables(db, code))
+    asked.kept = data_rule.kept_columns(
+        db, flow or SimpleNamespace(nodes=[]), user.id, data_rule.query_tables(db, code)
+    )
     # Only a table the code names in quotes is one it reads; a variable can share a table's name.
     table_ids = data_rule.query_tables(db, "\n".join(_QUOTED.findall(code)))
     if asked.kept:

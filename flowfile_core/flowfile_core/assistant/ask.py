@@ -6,11 +6,15 @@
    A table kept from AI as a whole abstains (``kept_from_ai``) before anything is read.
 2. Each source is read once in the sandbox, for its column types and, when ``may_send_values`` allows it (the person's
    switch, left out meaning no, and ``send_data_allowed()``; the on-device model needs no yes from the person), up to
-   :data:`SAMPLE_ROWS` sample rows (masked, each cell cut to :data:`SAMPLE_CHARS` characters). A source the sandbox
+   :data:`SAMPLE_ROWS` sample rows (masked, each cell cut to :data:`SAMPLE_CHARS` characters; a column of numbers or
+   dates as one line with its lowest and highest value in those rows, :func:`_sample_text`). A source the sandbox
    cannot read abstains (``source_unreadable``), one its clock stops abstains with ``timeout``, and one it cannot read
    because the compute backend cannot be reached (``SandboxResult.unreachable``) with ``worker_unreachable``. A
    virtual table is never read (``SandboxResult.virtual``): the ask abstains with ``virtual_table``, as it does when
-   the finder found no table for a question that names one (:func:`_virtual_named`).
+   the finder found no table for a question that names one (:func:`_virtual_named`). A table a remote catalog keeps
+   is read by its qualified name from that catalog (``ff.read_catalog_table(..., source=)``), each run of it asking
+   that catalog for its storage keys as a flow's run does; with no values to send it is not read here, since its
+   row lists its columns (:func:`_listed_by_its_row`) and a read of it costs the remote a vend.
 3. A column ``read_withheld`` names is taken out where a source's column list is made, so its name, its facts, a join
    on it and its sample values are all left out. Accepted semantic facts come from the tables' schema models: the
    tables' and columns' descriptions, roles in words, other names and instructions (a column's own, else its semantic
@@ -107,7 +111,12 @@ The chat's settled turns before the question (``AskRequest.turns``, the whole ch
 each turn at most :data:`TURN_CHARS`, a list a reply offers kept whole; :data:`LOCAL_TURNS_CHARS` for the on-device
 model) go to the ask's model as ``## The chat so far`` just before ``Today:`` and the
 question, and to the table finder before its question, one line each (:func:`chat_so_far`), so the model reads what
-"this" and "it" mean and what was just proposed. Which go is :func:`turns_to_send`: all of them where
+"this" and "it" mean and what was just proposed. The assistant's replies before the newest turns go short from the
+start, a reply that offers a list aside (``memory.remember(short_replies=True)``): the section is part of one message
+that no later call reuses, and most of a long chat was those replies. Only the ask, and only when part of that chat is
+left out, cut short or kept back by the data rule, is told under it not to guess what the question points at
+(:func:`not_shown_note`). Which go is
+:func:`turns_to_send`: all of them where
 ``may_send_values`` holds for the provider, else the person's own and the app's fixed card lines
 (``data_rule.turns_that_may_go``, the router's rule), and for every model no assistant turn naming a column kept from
 AI in a source (for the finder, in any candidate, and so for the ask that follows it too). The finder also searches the
@@ -144,7 +153,7 @@ import logging
 import math
 import re
 from collections import Counter, deque
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import date, time, timedelta
 from decimal import Decimal
@@ -174,6 +183,7 @@ from flowfile_core.assistant import contract, flow_output, knowledge, model, ren
 from flowfile_core.catalog.semantic import activity
 from flowfile_core.catalog.semantic import notes as semantic_notes
 from flowfile_core.notebook import allowlist
+from shared.dtype_utils import dtype_text
 
 logger = logging.getLogger(__name__)
 
@@ -191,7 +201,13 @@ FACTS_SAID = 5
 MODEL_TEXT_CHARS = 500
 TURNS_CHARS = 16_000
 LOCAL_TURNS_CHARS = 6000
+KEPT_NAMED = 8
+"""How many columns kept from AI an ask that found no table names."""
 TURN_CHARS = 1000
+NOT_SHOWN = (
+    'When the `## Question` points at something you cannot see here, such as "the last option" or "as I said '
+    'before", do not guess it: reply with the `{"answer": ...}` block and say what you cannot see.'
+)
 EARLIER_SEARCHED = 12
 FILTER_LINES = 6
 FILTER_VALUES = 5
@@ -600,7 +616,7 @@ async def _answer(provider: Any, request: AskRequest, user: Any, o: Outcome) -> 
         request.tables, menu_kept = found
     sources = sources_of(request)
     o.tables = [s.shown for s in sources]
-    withheld = await asyncio.to_thread(withheld_columns, [t.id for t in request.tables])
+    withheld = await asyncio.to_thread(withheld_columns, [t.id for t in request.tables], user.id)
     if any(withheld.whole_table(s.table.id) for s in sources if s.table is not None):
         return o.abstain("kept_from_ai")
     if request.follows is None and not request.output:
@@ -612,6 +628,9 @@ async def _answer(provider: Any, request: AskRequest, user: Any, o: Outcome) -> 
         if await _from_metric(o, provider, request, sources, withheld, user):
             return o
     for s in sources:
+        if not share and _listed_by_its_row(s):
+            _list_columns(s, pl.DataFrame(), withheld, share)
+            continue
         probe = await asyncio.to_thread(sandbox.run, f"{IMPORT}\n{s.line}\n", user.id, rows=SAMPLE_ROWS if share else 0)
         if probe.rows is None:
             unread = _unread_reason(probe)
@@ -652,7 +671,7 @@ async def _answer(provider: Any, request: AskRequest, user: Any, o: Outcome) -> 
         o.sent.facts["examples"] = len(examples)
     turns = turns_to_send(request.turns, share, [*kept, *menu_kept], provider)
     o.sent.turns = max(o.sent.turns, (1 if request.follows is not None else 0) + len(turns.turns))
-    chat = chat_so_far(turns)
+    chat = "\n".join(part for part in (chat_so_far(turns), not_shown_note(turns)) if part)
     message = _user_message(request.question, block, sources, about, share, before, examples, chat)
     messages = [Message(role="system", content=system_prompt()), Message(role="user", content=message)]
     defs = about.metric_defs
@@ -780,17 +799,19 @@ async def _find_tables(
         return None
     if not picked.tables:
         o.model_said = picked.why
-        _none_found(o, await asyncio.to_thread(_virtual_named, user, question, picked.why))
+        _none_found(o, await asyncio.to_thread(_virtual_named, user, question, picked.why), menu.kept)
         return None
     o.picked = [{"table_id": t.id, "name": t.qualified_name or t.name} for t in picked.tables]
     return picked.tables, list(menu.kept)
 
 
-def _none_found(o: Outcome, virtual: str | None) -> None:
+def _none_found(o: Outcome, virtual: str | None, kept: Sequence[str] = ()) -> None:
     """End an ask the finder found no table for: as ``virtual_table`` when the question (or the model's reason for
-    picking none) names one, which the menu never holds, else as ``no_table_found``."""
+    picking none) names one, which the menu never holds, else as ``no_table_found``, naming the columns ``kept`` from
+    AI in the tables looked at, since the model does not know of them and one may be what was asked for."""
     if virtual is None:
-        o.abstain("no_table_found")
+        names = ", ".join(kept[:KEPT_NAMED]) + (f" and {len(kept) - KEPT_NAMED} more" if len(kept) > KEPT_NAMED else "")
+        o.abstain("no_table_found", f"Kept from AI, so no question about them is answered: {names}." if kept else None)
         return
     # the reason is the app's own, so the model's why for picking nothing is not shown beside it
     o.model_said = None
@@ -1180,6 +1201,7 @@ async def _from_metric(
             semantic_ask_service.on_service,
             user,
             lambda service: service.metric_flow_data(namespace_id, query, result.metric.name),
+            namespace_id,
         )
         rows = _metric_rows(result)
     except Exception:  # noqa: BLE001
@@ -1241,7 +1263,7 @@ def _metric_menu(
             semantic_ask_service.Menu, namespace_id=namespace_id, question=request.question, physical_only=True
         )
         try:
-            menu = semantic_ask_service.on_service(user, work)
+            menu = semantic_ask_service.on_service(user, work, namespace_id)
         except Exception:  # noqa: BLE001
             logger.warning("assistant ask: the metrics of namespace %s were not read", namespace_id, exc_info=True)
             continue
@@ -2404,8 +2426,9 @@ class _Lineage:
 
     def leaves_out(self, user_id: int) -> list[str]:
         """What the script's filters keep and leave out, one sentence per condition: the rows with no value counted,
-        the others as the code's own comparison in words. With more than one source each names the one its rows come
-        from, so a filter on a side a join only looks up in is not read as one on the answer."""
+        the others as the code's own comparison in words (a negated one also leaves out the rows with no value, and says
+        so). With more than one source each names the one its rows come from, so a filter on a side a join only looks
+        up in is not read as one on the answer."""
         sources = self._sources()
         lines: list[str] = []
         for i, call, frame in sorted(self.filters, key=lambda found: _place(found[1])):
@@ -2427,7 +2450,7 @@ class _Lineage:
                 else:
                     words, negated = _condition_words(condition)
                     if negated:
-                        lines.append(f"Leaves out {rows} where {words}.")
+                        lines.append(f"Leaves out {rows} where {words}{'' if '`' in words else ' or has no value'}.")
                     else:
                         kept.append(words)
             if kept:
@@ -2894,7 +2917,8 @@ def _file_name(path: str) -> str:
 
 
 def sources_of(request: AskRequest) -> list[_Source]:
-    """One variable and one source line per file and per table, in that order, as the model reads them."""
+    """One variable and one source line per file and per table, in that order, as the model reads them. A table a
+    remote catalog keeps is read by its qualified name from that catalog (``source``)."""
     if request.output:
         return [_Source(var="step", line=request.output.line, shown=request.output.source)]
     taken: set[str] = set()
@@ -2913,6 +2937,8 @@ def sources_of(request: AskRequest) -> list[_Source]:
             if namespace
             else f"{var} = ff.read_catalog_table({table.name!r})"
         )
+        if table.source != "local":
+            line = f"{line[:-1]}, source={table.source!r})"
         out.append(_Source(var=var, line=line, shown={"table_id": table.id, "name": table.qualified_name}, table=table))
     return out
 
@@ -2929,20 +2955,26 @@ def _var_name(raw: str, taken: set[str]) -> str:
     return name
 
 
-def withheld_columns(table_ids: list[int]) -> Any:
-    """What ``read_withheld`` keeps from AI in the tables asked about."""
+def withheld_columns(table_ids: list[int], user_id: int | None = None) -> Any:
+    """What ``read_withheld`` keeps from AI in the tables asked about, a remote catalog's as ``user_id`` reads it."""
     from flowfile_core.catalog.semantic.confidentiality import Withheld
     from flowfile_core.database.connection import get_db_context
 
     if not table_ids:
         return Withheld()
     with get_db_context() as db:
-        return withheld_for(db, table_ids)
+        return withheld_for(db, table_ids, user_id)
+
+
+def _listed_by_its_row(s: _Source) -> bool:
+    """Whether a source's columns are known without reading it: a table a remote catalog keeps, whose row there
+    lists them. Reading it would ask that catalog for keys, so it is read only for the values it may send."""
+    return s.table is not None and s.table.source != "local" and bool(s.table.columns)
 
 
 def _list_columns(s: _Source, frame: pl.DataFrame, withheld: Any, share: bool) -> None:
     """The source's column list, kept columns taken out; the listing, its facts and its sample all read from it."""
-    columns = (s.table.columns if s.table is not None else []) or [(n, str(t)) for n, t in frame.schema.items()]
+    columns = (s.table.columns if s.table is not None else []) or [(n, dtype_text(t)) for n, t in frame.schema.items()]
     kept = set(withheld.names(s.table.id, [n for n, _ in columns])) if s.table is not None else set()
     s.columns = [(n, t) for n, t in columns if n not in kept]
     s.kept = [n for n, _ in columns if n in kept]
@@ -2960,13 +2992,13 @@ def _semantic_facts(user: Any, sources: list[_Source]) -> _About:
     words, other names and instructions (a column's own, else its semantic type's); the approved metrics of those
     tables; the joins between them; the schemas' and their catalogs' instructions. A fact whose text names a kept-back
     column is left out and counted as kept back, and so is a metric that reads one; a metric that reads a table not
-    asked about is left out. A model that cannot be read leaves its facts out."""
+    asked about is left out. A remote catalog's schema is read from its facts (``remote.service_for``). A model that
+    cannot be read leaves its facts out."""
     about = _About()
     tables = [s for s in sources if s.table is not None and s.table.namespace_id is not None]
     if not tables:
         return about
-    from flowfile_core.catalog.access import AccessResolver
-    from flowfile_core.catalog.semantic.service import SemanticModelService
+    from flowfile_core.catalog.semantic import remote
     from flowfile_core.database.connection import get_db_context
 
     kept = [name for s in sources for name in s.kept]
@@ -2974,8 +3006,8 @@ def _semantic_facts(user: Any, sources: list[_Source]) -> _About:
     joins: dict[str, str] = {}
     read: set[str] = set()
     with get_db_context() as db:
-        service = SemanticModelService(db, user, AccessResolver(db, user))
         for namespace_id in sorted({s.table.namespace_id for s in tables}):
+            service = remote.service_for(db, user, namespace_id)
             try:
                 snap, scope = service.snapshot(namespace_id, accepted_only=True)
             except Exception:  # noqa: BLE001
@@ -2985,7 +3017,9 @@ def _semantic_facts(user: Any, sources: list[_Source]) -> _About:
             for s in tables:
                 if s.table.namespace_id == namespace_id:
                     table = snap.table(s.table.qualified_name or s.table.name)
-                    s.facts = _table_facts(s, table, _type_facts(service, table), kept, about)
+                    with service.reading():
+                        types = _type_facts(service, table)
+                    s.facts = _table_facts(s, table, types, kept, about)
                     about.metrics += _metric_lines(s, table, tables, kept, about)
             for j in snap.joins:
                 left, right = by_id.get(j.from_uid), by_id.get(j.to_uid)
@@ -3001,7 +3035,9 @@ def _semantic_facts(user: Any, sources: list[_Source]) -> _About:
                 about.approved.append((left.var, right.var, frozenset(pairs)))
             own = snap.value("ai_instructions") if scope.path not in read else None
             read.add(scope.path)
-            for told in (own, _catalog_instructions(service, scope, read)):
+            with service.reading():
+                catalog_told = _catalog_instructions(service, scope, read)
+            for told in (own, catalog_told):
                 text = one_line(told, INSTRUCTION_CHARS) if isinstance(told, str) else ""
                 if text and about.shown(text, kept):
                     about.instructions.append(text)
@@ -3375,12 +3411,12 @@ _SPEAKERS = {"user": "The person", "assistant": "The assistant"}
 
 def turns_to_send(turns: Sequence[ChatTurn], values: bool, kept: Sequence[str], provider: Any = None) -> Memory:
     """The chat's turns a model may read, in :data:`TURNS_CHARS` (:data:`LOCAL_TURNS_CHARS` for the on-device model;
-    :func:`flowfile_core.ai.memory.remember`), and how many that left out: those
-    :func:`data_rule.turns_that_may_go` lets go for ``values``, less, whatever the model, an assistant turn that names
-    a column of ``kept`` (kept from AI)."""
+    :func:`flowfile_core.ai.memory.remember`, the older replies short from the start), and how many that left out:
+    those :func:`data_rule.turns_that_may_go` lets go for ``values``, less, whatever the model, an assistant turn that
+    names a column of ``kept`` (kept from AI). ``held_back`` on the answer says that rule kept a turn back."""
     shown = turns_that_may_go(turns, values, kept)
     room = LOCAL_TURNS_CHARS if is_on_device(provider) else TURNS_CHARS
-    return remember(shown, room, TURN_CHARS)
+    return remember(shown, room, TURN_CHARS, short_replies=True)._replace(held_back=len(shown) < len(turns))
 
 
 def chat_so_far(memory: Memory) -> str:
@@ -3392,6 +3428,14 @@ def chat_so_far(memory: Memory) -> str:
     if memory.left_out:
         lines.insert(0, left_out_line(memory.left_out))
     return "## The chat so far\n" + "\n".join(lines)
+
+
+def not_shown_note(memory: Memory) -> str:
+    """The line under the ask's ``## The chat so far`` when a message of that chat is left out or cut short, or the
+    data rule kept a turn of it back (then also with no turn left to show): not to guess what the question points at.
+    Empty for a chat that goes whole. It is the ask's own and not part of :func:`chat_so_far`: the table finder and
+    the model that explains a failed run read that section too, and their callers read no ``{"answer": ...}`` block."""
+    return NOT_SHOWN if memory.held_back or (memory.turns and not memory.whole) else ""
 
 
 def _earlier_text(e: Earlier, share: bool, kept: list[str]) -> str:
@@ -3596,14 +3640,41 @@ def _column_names(node: ast.expr) -> list[str] | None:
 
 
 def _sample_text(s: _Source) -> str:
-    """The one place sample text is made: masked cells, each one line of at most :data:`SAMPLE_CHARS` characters."""
+    """The one place sample text is made: masked cells, each one line of at most :data:`SAMPLE_CHARS` characters.
+
+    A column of numbers, or of dates or times, goes as one line (:func:`_range_line`): its lowest and highest value
+    in the sample rows, how many different values they hold and how many are empty. That keeps what the rows are
+    there for, how a value is written (``0.05`` or ``5``, a date or a moment) and whether a key repeats; twenty cells
+    of each such column were most of the section. Every other column goes row by row, as text is read for its case
+    and spelling. The values are taken from the rows the sandbox gave back, so nothing more is read."""
 
     def cell(value: Any) -> str:
         return "null" if value is None else masked(value, SAMPLE_CHARS)
 
-    rows = [" | ".join(one_line(c, NAME_CHARS) for c in s.sample.columns)]
-    rows += [" | ".join(cell(v) for v in row) for row in s.sample.iter_rows()]
-    return f"### {s.var}\n" + "\n".join(rows)
+    frame = s.sample
+    ranged = [name for name, kind in frame.schema.items() if kind.is_numeric() or kind.is_temporal()]
+    lines = [f"### {s.var}"]
+    if ranged:
+        lines.append(f"In these {frame.height} rows:")
+        lines += [_range_line(frame.get_column(name), cell) for name in ranged]
+    by_row = [name for name in frame.columns if name not in ranged]
+    if by_row:
+        lines.append(" | ".join(one_line(c, NAME_CHARS) for c in by_row))
+        lines += [" | ".join(cell(v) for v in row) for row in frame.select(by_row).iter_rows()]
+    return "\n".join(lines)
+
+
+def _range_line(column: pl.Series, cell: Callable[[Any], str]) -> str:
+    """One line for a sampled column of numbers or dates: its lowest and highest value among the rows, how many
+    different values they hold, and how many rows are empty when any is."""
+    name, held = f"- {one_line(column.name, NAME_CHARS)} ({dtype_text(column.dtype)})", column.drop_nulls()
+    empty = column.len() - held.len()
+    if not held.len():
+        return f"{name}: empty in every row"
+    different = held.n_unique()
+    values = "value" if different == 1 else "values"
+    said = f"{name}: lowest {cell(held.min())}, highest {cell(held.max())}; {different} different {values}"
+    return f"{said}, {empty} empty" if empty else said
 
 
 def _stated(part: str) -> list[tuple[str, int, bool]]:
@@ -3652,8 +3723,9 @@ def _option_key(text: str) -> str:
 
 
 def _sample_values(sources: Sequence[_Source]) -> list[str]:
-    """Each cell of the sample rows that went to the model, as it went (:func:`masked`), that holds a letter; numbers
-    are :func:`_shown_said`'s to judge."""
+    """Each cell of the sample rows the model was given, as a cell goes (:func:`masked`), that holds a letter, also of
+    a column that went as its lowest and highest value (:func:`_sample_text`); numbers are :func:`_shown_said`'s to
+    judge."""
     cells = [
         masked(value, SAMPLE_CHARS)
         for s in sources
@@ -3770,7 +3842,7 @@ def _json_table(rows: pl.DataFrame, truncated: bool, total: int | None = None) -
     frame = rows.select(columns)
     return {
         "columns": columns,
-        "types": [str(frame.schema[c]) for c in columns],
+        "types": [dtype_text(frame.schema[c]) for c in columns],
         "rows": [[json_cell(v) for v in row] for row in frame.iter_rows()],
         "truncated": truncated,
         "total_rows": total if truncated else rows.height,
@@ -3821,7 +3893,9 @@ def rerun_metric(kept: tasks.TaskFlow, user: Any) -> None:
         detail = result.error
     if result is not None and result.error is None:
         payload, sql = semantic_ask_service.on_service(
-            user, lambda service: service.metric_flow_data(asked["namespace_id"], query, result.metric.name)
+            user,
+            lambda service: service.metric_flow_data(asked["namespace_id"], query, result.metric.name),
+            asked["namespace_id"],
         )
         flow = (sql, payload)
         rows = _metric_rows(result)

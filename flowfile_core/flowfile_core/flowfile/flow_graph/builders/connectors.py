@@ -386,8 +386,8 @@ class ConnectorBuildersMixin(GraphMixinBase):
             offsets = result.metadata.get("offsets")
             if offsets is not None and _elsewhere():
                 self.flow_logger.warning(
-                    f"Node {node_kafka_source.node_id} read through a connection core never opens: its "
-                    "offsets are not committed"
+                    "Read through a connection core never opens: its offsets are not committed",
+                    node_id=node_kafka_source.node_id,
                 )
             elif offsets is not None:
                 node._on_flow_complete = make_kafka_commit_callback(

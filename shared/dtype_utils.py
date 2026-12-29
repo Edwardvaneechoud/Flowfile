@@ -59,3 +59,26 @@ def create_pl_df_type_save(raw_data: Iterable[Iterable], orient: str = "row") ->
         raw_data = zip(*raw_data, strict=False)
     raw_data = [make_column_constructible(standardize_col_dtype(values)) for values in raw_data]
     return pl.DataFrame(raw_data, orient="col")
+
+
+def _generic_dtype(dtype):
+    """*dtype* with every extension type in it, nested ones included, as the plain ``pl.Extension`` of its parts."""
+    if isinstance(dtype, pl.BaseExtension):
+        return pl.Extension(dtype.ext_name(), _generic_dtype(dtype.ext_storage()), dtype.ext_metadata())
+    if isinstance(dtype, pl.List):
+        return pl.List(_generic_dtype(dtype.inner))
+    if isinstance(dtype, pl.Array):
+        return pl.Array(_generic_dtype(dtype.inner), dtype.size)
+    if isinstance(dtype, pl.Struct):
+        return pl.Struct([pl.Field(field.name, _generic_dtype(field.dtype)) for field in dtype.fields])
+    return dtype
+
+
+def dtype_text(dtype) -> str:
+    """The one text Flowfile stores and sends for a Polars dtype, which ``safe_eval_pl_type`` reads back.
+
+    It is ``str(dtype)``, except that an extension type is always spelled ``Extension('name', storage, 'metadata')``.
+    A package that registers its types changes their ``str`` for the whole process (GeoPolars prints
+    ``PointXY(meta={...})``), so ``str`` would differ between two processes and could not be read back.
+    """
+    return str(_generic_dtype(dtype))

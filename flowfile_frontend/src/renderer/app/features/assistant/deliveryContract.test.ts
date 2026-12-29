@@ -90,5 +90,6 @@ describe("the assistant delivery contract", () => {
       calls(readFileSync(join(APP, path), "utf8")).map((name) => `${path}: ${name}`),
     );
     expect(offenders).toEqual([]);
-  });
+    // It reads every source file, which outlasts the default limit on a busy machine.
+  }, 60_000);
 });

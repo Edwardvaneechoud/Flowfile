@@ -13,6 +13,7 @@ from typing import Any
 
 from flowfile_core.ai import node_policy, safety
 from flowfile_core.ai.tools.dry_run import DryRunCache
+from flowfile_core.ai.tools.predictor import ZeroRowBudget
 
 from ._internal import (
     _TOOL_NAME_RE,
@@ -22,7 +23,7 @@ from ._internal import (
     _reject_and_audit,
     _resolve_flow,
 )
-from .coercions import _coerce_connection_id_to_flat, _unwrap_json_string_values
+from .coercions import _coerce_catalog_write, _coerce_connection_id_to_flat, _unwrap_json_string_values
 from .handlers.add import _handle_add_node
 from .handlers.codegen import _handle_codegen
 from .handlers.connections import (
@@ -56,15 +57,21 @@ def execute_tool_call(
     kept_columns: Collection[str] = (),
     staged_steps: dict[int, dict[str, Any]] | None = None,
     staged_changes: dict[int, dict[str, Any]] | None = None,
+    staged_inputs: dict[int, dict[str, list[int]]] | None = None,
+    run_budget: ZeroRowBudget | None = None,
 ) -> ToolExecutionResult:
     """Validate, predict, and dispatch a single LLM tool call.
 
     ``staged_steps`` are the payloads of the steps the caller's session staged and has not applied, by node id; a
     schema read of a staged step answers from them. ``staged_changes`` are its staged settings changes to steps of
     the canvas, the latest per node id: a staged step one of them points at is not withdrawn.
+    ``staged_inputs`` is what each step reads, by input handle, whose inputs its staged connections change; a staged
+    settings change of such a step is checked against those, and such a step no longer counts as a reader of a staged
+    step it was connected away from.
 
     ``send_values`` and ``kept_columns`` are the caller's data rule for this run
-    (:mod:`flowfile_core.ai.data_rule`); only ``read_node_preview`` reads them, and without them it answers no rows.
+    (:mod:`flowfile_core.ai.data_rule`): without them ``read_node_preview`` answers no rows, and a step added or
+    changed gives the model no error text that may quote a cell.
 
     ``flow`` is optional — if not provided, looked up via
     ``flow_file_handler.get_flow(flow_id, user_id)``. Tests can pass an explicit flow
@@ -73,6 +80,9 @@ def execute_tool_call(
     ``dry_run_cache`` is the per-session :class:`DryRunCache`. If ``None``, a
     fresh cache is created (no cross-call hit). Long-running planner sessions
     should reuse one cache so identical proposals don't re-pay the kernel cost.
+
+    ``run_budget`` is the :class:`ZeroRowBudget` of the caller's run. A caller that makes several calls passes one,
+    so a worker that hangs is waited for once per run and not at every step; without it the call waits on its own.
 
     The planner sets ``llm_provided_node_id`` when the LLM emitted
     ``node_id`` itself (instead of letting the planner allocate); the
@@ -160,9 +170,11 @@ def execute_tool_call(
             staged_offset_index=staged_offset_index,
             extra_upstream_positions=extra_upstream_positions,
             extra_upstream_schemas=extra_upstream_schemas,
-            send_values=send_values,
+            send_values=send_values and not kept_columns,
             staged_steps=staged_steps,
             staged_changes=staged_changes,
+            staged_inputs=staged_inputs,
+            run_budget=run_budget,
         )
 
     if domain == "schema":
@@ -273,6 +285,8 @@ def _handle_graph(
     send_values: bool = False,
     staged_steps: dict[int, dict[str, Any]] | None = None,
     staged_changes: dict[int, dict[str, Any]] | None = None,
+    staged_inputs: dict[int, dict[str, list[int]]] | None = None,
+    run_budget: ZeroRowBudget | None = None,
 ) -> ToolExecutionResult:
     if (
         op in _CHANGES_A_STEP
@@ -287,11 +301,11 @@ def _handle_graph(
             refusal_reason="node_policy",
             refusal_detail=ADDS_ONLY_REFUSAL.format(node_id=touched),
         )
+    # The policy reads the write a handler would make, not the one the call spelled.
+    asked = _coerce_catalog_write(tool_args) if op == "add_catalog_writer" else tool_args
     if (
         mode == "apply"
-        and node_policy.live_choice(
-            flow, tool_name, tool_args, insertion_context, words=_person_words(session_id, user_id)
-        )
+        and node_policy.live_choice(flow, tool_name, asked, insertion_context, words=_person_words(session_id, user_id))
         == "stage"
     ):
         return _reject_and_audit(
@@ -324,6 +338,9 @@ def _handle_graph(
             staged_offset_index=staged_offset_index,
             extra_upstream_positions=extra_upstream_positions,
             extra_upstream_schemas=extra_upstream_schemas,
+            send_values=send_values,
+            staged_steps=staged_steps,
+            run_budget=run_budget,
         )
 
     if op == "connect":
@@ -336,6 +353,7 @@ def _handle_graph(
             user_id,
             mode,
             audit_meta=audit_meta,
+            staged_steps=staged_steps,
         )
     if op == "delete_node":
         return _handle_delete_node(
@@ -348,6 +366,7 @@ def _handle_graph(
             mode,
             staged_steps=staged_steps,
             staged_changes=staged_changes,
+            staged_inputs=staged_inputs,
         )
     if op == "delete_connection":
         return _handle_delete_connection(tool_name, tool_args, redacted_args, flow, session_id, user_id, mode)
@@ -365,6 +384,8 @@ def _handle_graph(
             send_values=send_values,
             staged_steps=staged_steps,
             staged_changes=staged_changes,
+            staged_inputs=staged_inputs if mode == "stage" else None,
+            run_budget=run_budget,
         )
 
     # ``run_node`` / ``propose_subgraph`` are not in the catalog —

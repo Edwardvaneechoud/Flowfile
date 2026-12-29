@@ -2044,7 +2044,7 @@ class FlowNode:
         try:
             self._take_result(backend, SubmitResult(ref=ref, sample=None, handle=handle), None, None, preview)
         except Exception:
-            node_logger.warning("Failed to read the cache, rerunning the code")
+            node_logger.warning("Could not read its stored result, so it runs again")
             return False
         return True
 
@@ -2257,7 +2257,7 @@ class FlowNode:
         if node_logger is None:
             raise ValueError("node_logger is required")
         if not self.is_setup:
-            node_logger.warning(f"Node {self.__name__} is not setup, cannot run")
+            node_logger.warning("Not set up, so it cannot run")
             return
 
         self.executor.execute(

@@ -10,7 +10,7 @@ from __future__ import annotations
 import math
 import re
 from dataclasses import dataclass, field
-from datetime import date
+from datetime import date, timedelta
 from typing import Any
 
 from flowfile_core.catalog.semantic.activity import listed
@@ -53,8 +53,9 @@ class Rendered:
 class Gap:
     """Part of the question the answer cannot cover, found by the grounding (``semantic_ask``).
 
-    ``kind`` is ``split`` (a breakdown or a grain the metric cannot give) or ``filter`` (on ``column``; without a
-    ``reason``, ``what`` is a value the column does not hold). ``note`` is the note it was told in.
+    ``kind`` is ``split`` (a breakdown or a grain the metric cannot give; ``column`` is ``grain`` for a grain that can
+    be repaired), ``filter`` (on ``column``; without a ``reason``, ``what`` is a value the column does not hold) or
+    ``unused`` (a Group-by column the question names and the answer does not use). ``note`` is the note it was told in.
     """
 
     kind: str
@@ -68,7 +69,9 @@ def gap_sentences(gaps: list[Gap]) -> str:
     """What a partial answer leaves out, as sentences that follow the answer ("It is not split by station: …")."""
     out = [f"It is not split by {g.what}: {g.reason}." for g in gaps if g.kind == "split"]
     for g in gaps:
-        if g.kind == "filter" and g.reason:
+        if g.kind == "unused":
+            out.append(f"The question names {g.what}, which this answer does not use.")
+        elif g.kind == "filter" and g.reason:
             out.append(f"It is not filtered on {_column_words(g.column)}: {g.reason}.")
         elif g.kind == "filter":
             out.append(f"It is not filtered to {g.what!r}: that is not a value of {_column_words(g.column)}.")
@@ -203,19 +206,60 @@ def _item(label: str, value: float | int | None, fmt: str | None) -> SemanticAns
     return SemanticAnswerItem(label=label, value=value, text=format_number(value, fmt) if value is not None else "")
 
 
-def render(query: MetricQuery, result: MetricQueryResult, metric: Any, intent: Intent, gaps: list[Gap]) -> Rendered:
+def cut_periods(query: MetricQuery, time_column: str, first: Any, latest: Any, today: date) -> tuple[str, str]:
+    """How a trend's first and latest periods are not whole ones, each ``""`` for a whole period or one that cannot be
+    read: the first ``from <day>`` when a filter on the time column starts inside it; the latest ``so far`` while it
+    still runs on ``today``, ``up to <day>`` when such a filter ends inside it."""
+    try:
+        start, last = date.fromisoformat(str(first)[:10]), date.fromisoformat(str(latest)[:10])
+    except ValueError:
+        return "", ""
+    months = {"month": 1, "quarter": 3, "year": 12}.get(query.grain or "")
+    if months:
+        m = last.month - 1 + months
+        end = date(last.year + m // 12, m % 12 + 1, 1) - timedelta(days=1)
+    else:
+        end = last + timedelta(days=6 if query.grain == "week" else 0)
+    starts, ends = [], []
+    for f in query.filters:
+        if f.field.rpartition(".")[2] != time_column.rpartition(".")[2]:
+            continue
+        values = f.value if isinstance(f.value, list) else [f.value]
+        try:
+            low, high = date.fromisoformat(str(values[0])[:10]), date.fromisoformat(str(values[-1])[:10])
+        except (ValueError, IndexError):
+            continue
+        if f.op in (">", ">=", "=", "between"):
+            starts.append(low + timedelta(days=1) if f.op == ">" else low)
+        if f.op in ("<", "<=", "=", "between"):
+            ends.append(high - timedelta(days=1) if f.op == "<" else high)
+    head = f"from {format_period(max(starts), 'day')}" if starts and max(starts) > start else ""
+    if ends and min(ends) < min(end, today):
+        return head, f"up to {format_period(min(ends), 'day')}"
+    return head, "so far" if today <= end else ""
+
+
+def render(
+    query: MetricQuery,
+    result: MetricQueryResult,
+    metric: Any,
+    intent: Intent,
+    gaps: list[Gap],
+    today: date | None = None,
+) -> Rendered:
     """The answer sentence and its facts from ``result`` alone; ``answer`` is ``None`` when the rows cannot be read
     as an answer (an error, a missing metric column, a value that is not a number).
 
     What a partial answer leaves out (``gaps``) follows the answer; the notes of those gaps come back in
-    ``Rendered.notes`` so the caller does not list them a second time.
+    ``Rendered.notes`` so the caller does not list them a second time. A trend's first or latest period that is not a
+    whole one (:func:`cut_periods`, ``today`` being the day it is asked) is told beside the trend and never compared.
     """
     if result.error or metric.name not in result.columns:
         return Rendered()
     rows = result.rows
     mi = result.columns.index(metric.name)
     key_idx = [i for i, c in enumerate(result.columns) if i != mi]
-    truncated = bool(result.truncated) or (len(rows) >= query.limit and intent.n == 1)
+    truncated = bool(result.truncated) or (len(rows) >= query.limit and intent.n == 1 and bool(key_idx))
     facts = SemanticAnswerFacts(intent=intent.kind, truncated=truncated)
     where = filter_phrase(query)
     if not rows:
@@ -241,7 +285,12 @@ def render(query: MetricQuery, result: MetricQueryResult, metric: Any, intent: I
         facts.value = _item("", v, fmt) if v is not None else None
         text = f"The {name}{where} " + ("has no value." if v is None else f"is {format_number(v, fmt)}.")
     elif kind == "trend":
-        text = _trend(valued, name, fmt, grain, facts)
+        cut = ("", "")
+        if grain_col in result.columns:
+            gi = result.columns.index(grain_col)
+            head, tail = cut_periods(query, metric.time_column, rows[0][gi], rows[-1][gi], today or date.today())
+            cut = (head if values[0] is not None else "", tail if values[-1] is not None else "")
+        text = _trend(valued, name, fmt, grain, facts, cut)
     elif kind in ("top", "bottom"):
         text = _ranked(valued, name, metric, intent, facts)
     else:
@@ -309,14 +358,31 @@ def _breakdown(pairs: list[tuple[str, Any]], head: str, fmt: str | None, facts: 
     return f"{head}, across {len(pairs):,} groups: the highest are {_said(ranked, fmt)}."
 
 
-def _trend(pairs: list[tuple[str, Any]], name: str, fmt: str | None, grain: str, facts: SemanticAnswerFacts) -> str:
+def _trend(
+    pairs: list[tuple[str, Any]],
+    name: str,
+    fmt: str | None,
+    grain: str,
+    facts: SemanticAnswerFacts,
+    cut: tuple[str, str] = ("", ""),
+) -> str:
+    """The trend in words. A first or last period that is not a whole one (``cut``, as :func:`cut_periods` words
+    them) is said by itself, and highest, lowest and the change are those of the whole periods between them."""
     if not pairs:
         return f"No {grain} has a {name}."
-    name = name.capitalize()
+    name, pairs, told = name.capitalize(), list(pairs), ["", ""]
+    for at in (-1, 0):
+        if cut[at] and pairs:
+            label, value = pairs.pop(at)
+            told[at] = f" {label[:1].upper()}{label[1:]} is {format_number(value, fmt)} {cut[at]}."
+    tail = "".join(told)
+    grain = f"whole {grain}" if tail else grain
+    if not pairs:
+        return f"{name} has no {grain} in the result.{tail}"
     ll, lv = pairs[-1]
     facts.latest = _item(ll, lv, fmt)
     if len(pairs) == 1:
-        return f"{name} was {format_number(lv, fmt)} in {ll}, the only {grain} in the result."
+        return f"{name} was {format_number(lv, fmt)} in {ll}, the only {grain} in the result.{tail}"
     hi, lo = max(pairs, key=lambda p: p[1]), min(pairs, key=lambda p: p[1])
     facts.highest, facts.lowest = _item(*hi, fmt), _item(*lo, fmt)
     pl_, pv = pairs[-2]
@@ -331,5 +397,5 @@ def _trend(pairs: list[tuple[str, Any]], name: str, fmt: str | None, grain: str,
         move = f"about the same as {pl_}" if pct == 0 else f"{facts.direction} {pct}% from {pl_}"
     return (
         f"{name} was highest in {hi[0]} ({format_number(hi[1], fmt)}) and lowest in {lo[0]} "
-        f"({format_number(lo[1], fmt)}). The latest {grain}, {ll}, is {format_number(lv, fmt)}, {move}."
+        f"({format_number(lo[1], fmt)}). The latest {grain}, {ll}, is {format_number(lv, fmt)}, {move}.{tail}"
     )

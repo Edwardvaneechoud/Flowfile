@@ -638,6 +638,6 @@ def test_inline_action_local_provider_takes_on_device_prompt(
         assert "- Filter data (Transformations):" in system
         assert "### filter" not in system
     else:
-        assert "auto-switch to agent mode" in system
+        assert "auto-switch to agent mode" not in system
         assert "### filter" in system
         assert "Simple build" not in system

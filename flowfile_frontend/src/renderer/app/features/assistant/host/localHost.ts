@@ -230,7 +230,7 @@ export function createLocalAssistantHost(
       }
       case "undoLastChange": {
         const { pressHistory } = await import("../../../views/DesignerView/flowHistory");
-        const outcome = await pressHistory("undo", { flowId: command.flowId, fresh: true });
+        const outcome = await pressHistory("undo", command.flowId);
         if (outcome === "nothing") throw new Error(NOTHING_TO_UNDO);
         if (outcome === "failed") throw new Error("The last change could not be undone.");
         return;

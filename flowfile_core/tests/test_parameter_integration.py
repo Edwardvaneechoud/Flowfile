@@ -6,10 +6,12 @@ These tests verify the full pipeline:
 
 import os
 import tempfile
+from pathlib import Path
 
 import polars as pl
 import pytest
 
+from flowfile_core.configs.flow_log_format import read_log_line
 from flowfile_core.flowfile.execution import registry
 from flowfile_core.flowfile.execution.context import use_context
 from flowfile_core.flowfile.flow_graph import FlowGraph, add_connection
@@ -862,3 +864,10 @@ def test_retry_upstream_resolves_parameters(execution_location):
     assert upstream.results.errors is None
     assert _column(graph, 2, "output_field") == ["hello"]
     assert upstream.setting_input.entries[0].function == "${param_value}"
+    # What the rerun input does is on its own log; why it runs is on the log of the node that needed it.
+    log = [read_log_line(line) for line in Path(graph.flow_logger.get_log_filepath()).read_text().splitlines()]
+    rerun = log[next(i for i, line in enumerate(log) if line.event == "run_finished") + 1 :]
+    [why] = [line.node_id for line in rerun if "again" in line.message]
+    assert why == 3
+    assert {line.node_id for line in rerun if line.message.startswith("Running")} == {2, 3}
+    assert "Running formula" in next(line.message for line in rerun if line.node_id == 2)

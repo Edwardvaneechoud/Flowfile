@@ -15,7 +15,7 @@ import {
   AssistantApi,
   type AskBody,
   type AssistantTask,
-  type ProfileBody,
+  type ProfileSource,
 } from "../api/assistant.api";
 import type {
   AgentChatTurn,
@@ -26,7 +26,7 @@ import type {
 } from "../services/aiStreamClient";
 import { aiErrorText, aiFailure } from "../features/ai/frame/aiError";
 import { isSent, itemName } from "../features/ai/frame/sentLine";
-import type { PageContextItem } from "../features/assistant/pageContext";
+import { refId, type PageContextItem } from "../features/assistant/pageContext";
 import { assistantHost } from "../features/assistant/host";
 import { sourcesOf } from "../features/assistant/answerCard";
 import { parseMentions } from "../features/ai/mentionVocabulary";
@@ -84,7 +84,6 @@ import {
   REPLY_TABLES_WITHIN,
   agentEndingLine,
   PAGE_REF_KINDS,
-  PAGE_REF_ID,
   MAX_PAGE_REFS,
   taskEnded,
   SOURCES_COULD_NOT_ANSWER,
@@ -144,10 +143,6 @@ const nextMessageId = (): number => {
 // deltas into ~4 saves/sec instead of one per token. One conversation
 // lives in `localStorage` across every page, flow and Electron restart.
 const PERSIST_THROTTLE_MS = 250;
-// The longest flow name a turn may carry (core's `ChatTurn.elsewhere`).
-const FLOW_NAME_MAX = 200;
-// The longest change id a turn may carry (core's `ChatTurn.change`).
-const CHANGE_ID_MAX = 64;
 // How many cards of a restored trail are read at once.
 const TRAIL_READS_AT_ONCE = 4;
 
@@ -226,11 +221,11 @@ export const useAiStore = defineStore("ai", () => {
   });
   // The catalog tables in the chips, as an ask names them.
   const contextTables = computed<AskTable[]>(() =>
-    pageContext.value.flatMap((item) =>
-      item.kind === "ref" && item.refKind === "table" && /^\d+$/.test(item.id)
-        ? [{ key: item.key, id: Number(item.id), label: item.label }]
-        : [],
-    ),
+    pageContext.value.flatMap((item) => {
+      if (item.kind !== "ref" || item.refKind !== "table") return [];
+      const id = refId("table", item.id);
+      return id === null ? [] : [{ key: item.key, id, label: item.label }];
+    }),
   );
   const contextTableIds = computed<number[]>(() => contextTables.value.map((t) => t.id));
   // What an ask from the chat reads: the files, the chips' tables and those picked by hand.
@@ -282,20 +277,21 @@ export const useAiStore = defineStore("ai", () => {
   const page = computed<PageBody>(() => ({
     name: host.context.routeName,
     refs: pageContext.value
-      .flatMap((item) =>
-        item.kind === "ref" && PAGE_REF_KINDS.has(item.refKind) && PAGE_REF_ID.test(item.id)
-          ? [{ kind: item.refKind as PageRefKind, id: Number(item.id) }]
-          : [],
-      )
+      .flatMap((item) => {
+        if (item.kind !== "ref" || !PAGE_REF_KINDS.has(item.refKind)) return [];
+        const id = refId(item.refKind, item.id);
+        return id === null ? [] : [{ kind: item.refKind as PageRefKind, id }];
+      })
       .slice(0, MAX_PAGE_REFS),
   }));
-  // What a written reply reads: the page, then the catalog tables added to the row by hand, at most eight.
+  // What a written reply reads: the page, then the tables added by hand (a remote one with its name), at most eight.
   const chatPage = computed<PageBody>(() => {
     const refs = [...page.value.refs];
     for (const table of asks.pickedTables) {
       const taken = refs.some((r) => r.kind === "table" && r.id === table.id);
-      if (!taken && Number.isInteger(table.id) && table.id > 0) {
-        refs.push({ kind: "table", id: table.id });
+      if (!taken && Number.isInteger(table.id) && table.id !== 0) {
+        const name = table.id < 0 ? { name: table.label } : {};
+        refs.push({ kind: "table", id: table.id, ...name });
       }
     }
     return { ...page.value, refs: refs.slice(0, MAX_PAGE_REFS) };
@@ -390,7 +386,9 @@ export const useAiStore = defineStore("ai", () => {
     noSources.value &&
     asksData.value &&
     contextFlowId.value === null
-      ? (latestReply.value?.tables ?? []).filter((t) => !removedPageTables.value.includes(t.id))
+      ? (latestReply.value?.tables ?? []).filter(
+          (t) => t.id > 0 && !removedPageTables.value.includes(t.id),
+        )
       : [],
   );
   /**
@@ -581,26 +579,24 @@ export const useAiStore = defineStore("ai", () => {
     message.verdictNote = note;
   };
 
-  // The run's change just marked accepted or rejected, whose line in the trail comes next.
-  let decidedDiff: string | null = null;
-
   /** Add turns to the chat trail from outside the store; ids come from the store's own counter. A
-   * reply may name who answered and what was sent, which decides whether a later request carries it. */
+   * reply may name who answered and what was sent, which decides whether a later request carries it; the
+   * line of an accepted or rejected change names the change a run staged (`decisionOf`). */
   const appendMessages = (
     ...turns: (Pick<ChatMessage, "role" | "content"> &
       Partial<
-        Pick<ChatMessage, "answeredBy" | "sent" | "pending" | "nodeDesign" | "wireContent">
+        Pick<
+          ChatMessage,
+          "answeredBy" | "sent" | "pending" | "nodeDesign" | "wireContent" | "decisionOf"
+        >
       >)[]
   ): ChatMessage[] => {
     for (const turn of turns) {
-      const ofRun = decidedDiff !== null && isDecisionLine(turn) && turn.wireContent === undefined;
       messages.value.push({
         ...turn,
-        ...(ofRun ? { decisionOf: decidedDiff as string } : {}),
         id: nextMessageId(),
         createdAt: Date.now(),
       });
-      if (ofRun) decidedDiff = null;
     }
     // The list's own (reactive) messages, so a caller's later writes reach the view.
     return turns.length ? messages.value.slice(-turns.length) : [];
@@ -709,6 +705,9 @@ export const useAiStore = defineStore("ai", () => {
   const wasWithdrawn = (at: number): boolean =>
     withdrawals.value.some(({ from, to }) => at >= from && at <= to);
 
+  // The last undo or redo of the app window marked in this chat by the assistant's own window (its `seq`).
+  const heardStep = ref<number | null>(null);
+
   // ----- Hydrate from localStorage -----
   // Order matters: hydrate refs BEFORE wiring the watch so the initial
   // assignment doesn't trigger a redundant write of what we just read.
@@ -727,6 +726,7 @@ export const useAiStore = defineStore("ai", () => {
   };
   const _hydrated = loadPersistedAiState(undefined, undefined, storageOwner);
   _hydrate(_hydrated);
+  heardStep.value = _hydrated.heardStep ?? null;
   if (asks.files.length + asks.pickedTables.length === 0) {
     asks.restoreAdded(_hydrated.attachments);
   }
@@ -751,6 +751,7 @@ export const useAiStore = defineStore("ai", () => {
       messages: messages.value,
       agentModeAccepted: agentModeAccepted.value,
       attachments: _attachments(),
+      heardStep: heardStep.value,
     };
     persistAiState(chat, undefined, undefined, storageOwner);
   };
@@ -850,7 +851,6 @@ export const useAiStore = defineStore("ai", () => {
 
   const _emptyTrail = (): void => {
     abortStream();
-    decidedDiff = null;
     messages.value = [];
     chatCleared.value++;
     promotionBanner.value = null;
@@ -870,6 +870,7 @@ export const useAiStore = defineStore("ai", () => {
     lastInteractionKind.value = null;
     askLines.value = {};
     _hydrate(state);
+    heardStep.value = state.heardStep ?? null;
     if (state.agentModeAccepted) agentModeAccepted.value = true;
     if (state.mode === undefined) return;
     mode.value = state.mode;
@@ -906,6 +907,7 @@ export const useAiStore = defineStore("ai", () => {
       promotionBanner: promotionBanner.value,
       withdrawals: withdrawals.value,
       attachments: _attachments(),
+      heardStep: heardStep.value,
     };
     return toPlainJson(serializeChat(chat, variant));
   };
@@ -939,7 +941,7 @@ export const useAiStore = defineStore("ai", () => {
       promotionBanner: promotionBanner.value,
       withdrawals: withdrawals.value,
     };
-    _replaceChat({ ...kept, messages: next.messages });
+    _replaceChat({ ...kept, messages: next.messages, heardStep: next.heardStep });
     _dropSave();
   };
 
@@ -1154,12 +1156,11 @@ export const useAiStore = defineStore("ai", () => {
     const ranOn = run?.agentFlowId ?? run?.buildFlowId;
     const marks: TurnMarks = {};
     if (ranOn !== undefined && ranOn !== flowId) {
-      const name = flowNameOf(ranOn, run?.agentFlowName) ?? `Flow ${ranOn}`;
-      marks.elsewhere = name.slice(0, FLOW_NAME_MAX);
+      marks.elsewhere = flowNameOf(ranOn, run?.agentFlowName) ?? `Flow ${ranOn}`;
     }
     if (run?.agentChange === "undone") marks.undone = true;
     const change = m.decisionOf ?? run?.agentDiffId;
-    if (change) marks.change = change.slice(0, CHANGE_ID_MAX);
+    if (change) marks.change = change;
     return marks;
   };
 
@@ -1300,15 +1301,7 @@ export const useAiStore = defineStore("ai", () => {
     // Empty-content user messages can't happen (the composer trims + early
     // returns) but the same filter catches them defensively.
     const trail = _trailTurns(send_values, provider);
-    const wireMessages: ChatMessageBody[] = trail.map(
-      ({ role, content, elsewhere, undone, change }) => ({
-        role,
-        content,
-        ...(elsewhere ? { elsewhere } : {}),
-        ...(undone ? { undone } : {}),
-        ...(change ? { change } : {}),
-      }),
-    );
+    const wireMessages: ChatMessageBody[] = trail.map((t) => ({ ...t, values: undefined }));
     if (trail.some((t) => t.values)) reactivePlaceholder.fromValues = true;
 
     // Pass the page's flow so the backend can build a rich
@@ -1430,6 +1423,7 @@ export const useAiStore = defineStore("ai", () => {
           variant: PROMOTED_VARIANT_NAMES[surface] ?? PROMOTED_VARIANT_NAMES.agent_staged,
           since: Date.now(),
           ...(run.handed ? { handed: true } : {}),
+          ...(waiting ? { waitingDiffId: waiting.diffId } : {}),
         };
     noteAgentSources(flowId, run.tableIds);
     const body = {
@@ -1447,9 +1441,7 @@ export const useAiStore = defineStore("ai", () => {
       ...(run.dataQuestion ? { adds_only: true } : {}),
     };
     const agentStore = useAiAgentStore();
-    withdrawnKeeps = null;
     if (waiting) {
-      withdrawnKeeps = waiting.diffId;
       await agentStore.resumeAfterMessage(
         waiting.sessionId,
         run.prompt,
@@ -1465,9 +1457,6 @@ export const useAiStore = defineStore("ai", () => {
     }
     await (run.heldValues ? agentStore.start(body, { heldValues: true }) : agentStore.start(body));
   };
-
-  // The proposal that waited before the run now going, which taking that run back leaves waiting.
-  let withdrawnKeeps: string | null = null;
 
   /** The session and change of the proposal waiting on `flowId` when a Single-shot run made it: such a
    * run keeps its messages, so a follow-up goes on there and knows the waiting steps. The staged
@@ -1846,17 +1835,17 @@ export const useAiStore = defineStore("ai", () => {
   };
 
   // The one file or table in the sources, as a profile names it; null for none or several.
-  const _oneSource = (): Pick<ProfileBody, "file" | "table_id"> | null => {
-    const { files, table_ids } = chatSources.value;
+  const _oneSource = (): ProfileSource | null => {
+    const { files, table_ids, table_names } = chatSources.value;
     if (files.length + table_ids.length !== 1) return null;
-    return table_ids.length === 1
-      ? { file: null, table_id: table_ids[0] }
-      : { file: files[0], table_id: null };
+    if (table_ids.length === 0) return { file: files[0], table_id: null };
+    const name = table_names?.[table_ids[0]];
+    return { file: null, table_id: table_ids[0], ...(name ? { table_name: name } : {}) };
   };
 
   /** The profile's card in the trail, on the ask's model; false when there is no model for it. */
   const _profileCard = async (
-    source: Pick<ProfileBody, "file" | "table_id">,
+    source: ProfileSource,
     opts: { showsQuestion?: boolean } = {},
   ): Promise<boolean> => {
     const { provider, model, send_values } = settings.requestFor("assistant_ask");
@@ -1876,7 +1865,7 @@ export const useAiStore = defineStore("ai", () => {
   };
 
   /** "What's in this table?" from the chat: the profile's card in the trail, without the router. */
-  const profileFromChat = async (source: Pick<ProfileBody, "file" | "table_id">): Promise<void> => {
+  const profileFromChat = async (source: ProfileSource): Promise<void> => {
     if (streamingState.value === "streaming") return;
     await _profileCard(source, { showsQuestion: true });
   };
@@ -2070,7 +2059,6 @@ export const useAiStore = defineStore("ai", () => {
     step: number | null = null,
     label?: string,
   ): boolean => {
-    decidedDiff = null;
     const ending = messages.value.find(
       (m) => m.agentRunAt !== undefined && m.agentDiffId === diffId,
     );
@@ -2082,7 +2070,6 @@ export const useAiStore = defineStore("ai", () => {
     if (label) ending.agentHistoryLabel = label;
     const latest = Math.max(0, ...messages.value.map((m) => m.agentChangedAt ?? 0));
     ending.agentChangedAt = Math.max(Date.now(), latest + 1);
-    if (change !== "undone") decidedDiff = diffId;
     return true;
   };
 
@@ -2352,10 +2339,12 @@ export const useAiStore = defineStore("ai", () => {
 
   /** Takes back what a run "Keep this as chat" stopped had left: the change it staged, rejected so
    * nothing stays pinned to accept, and its ending's line, which later requests no longer carry; the
-   * ending is marked taken back, so the run still says so after a reload or a restart. */
+   * ending is marked taken back, so the run still says so after a reload or a restart. The change
+   * `waitingDiffId`, which waited before that run, stays. */
   const _withdrawRun = async (
     sessionId: string | null,
     since: number | undefined,
+    waitingDiffId: string | undefined,
   ): Promise<void> => {
     if (since !== undefined) {
       for (const m of messages.value) {
@@ -2368,7 +2357,7 @@ export const useAiStore = defineStore("ai", () => {
     try {
       const diffStore = useAiDiffStore();
       const staged = diffStore.waitingDiffs.find((diff) => diff.session_id === sessionId);
-      if (!staged || staged.diff_id === withdrawnKeeps) return;
+      if (!staged || staged.diff_id === waitingDiffId) return;
       await rejectDiff(staged.diff_id).catch((err: unknown) => {
         console.warn("ai-store: the staged change could not be withdrawn in core", err);
       });
@@ -2396,7 +2385,7 @@ export const useAiStore = defineStore("ai", () => {
     } catch (err) {
       console.warn("ai-store: failed to abort agent during undoPromotion", err);
     }
-    await _withdrawRun(sessionId, banner.since);
+    await _withdrawRun(sessionId, banner.since, banner.waitingDiffId);
 
     // a reply handed to the agent already has its written answer
     if (banner.handed) return;
@@ -2823,6 +2812,7 @@ export const useAiStore = defineStore("ai", () => {
     mode,
     agentModeAccepted,
     promotionBanner,
+    heardStep,
     pageContext,
     askLines,
     // computed

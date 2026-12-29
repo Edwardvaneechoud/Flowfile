@@ -423,6 +423,7 @@ RefusalReason = Literal[
     "would_create_cycle",
     "handle_not_available",
     "input_occupied",
+    "reconnect_invalid",
     "source_handle_conflict",
     "join_wire_invalid",
     "unrequested_wire_to_live",

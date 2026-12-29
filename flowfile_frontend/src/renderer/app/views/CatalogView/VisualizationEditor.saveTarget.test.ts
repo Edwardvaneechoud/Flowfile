@@ -57,7 +57,7 @@ vi.mock(
     return {
       default: defineComponent({
         setup(_, { expose }) {
-          expose({ exportCode: async () => [{ visId: "gw_1", name: "Chart 1" }] });
+          expose({ state: "ready", exportCode: async () => [{ visId: "gw_1", name: "Chart 1" }] });
           return () => h("div", { "data-testid": "builder" });
         },
       }),

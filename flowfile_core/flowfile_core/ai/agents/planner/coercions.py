@@ -16,37 +16,43 @@ from __future__ import annotations
 
 import json
 import re
+from collections.abc import Sequence
 from typing import Any
 
-_FORMULA_NAME_PATTERNS: tuple[tuple[str, int], ...] = (
-    (r"\bas\s+([A-Za-z_][A-Za-z0-9_]*)\b", 1),
-    (r"\ba\s+([A-Za-z_][A-Za-z0-9_]*)\s+column\b", 1),
-    (r"\bcolumn\s+(?:called|named)\s+([A-Za-z_][A-Za-z0-9_]*)\b", 1),
-    (r"\bnew\s+column\s+([A-Za-z_][A-Za-z0-9_]*)\b", 1),
+# Never a name unless quoted, as in "as before" or "a new column with the tax".
+_NOT_A_NAME = (
+    "a|an|the|new|column|data|in|on|of|by|to|as|and|from|it|is|i|we|you|with|for|that|which|using|well|before|above"
+    "|expected|text|something|anything|whatever|better|differently|again|please|like"
+)
+_NAME = rf"""(?!(?:{_NOT_A_NAME})\b)(["'`]?)([A-Za-z_]\w*)\b\1"""
+_FORMULA_NAME_PATTERNS = (
+    rf"(?<!not )(?<!n't )\b(?:call|(?:re)?name)\s+(?:it|(?:the|this|that)\s+column)\s+(?:(?:to|as)\s+)?{_NAME}",
+    rf"\b(?:column|be)\s+(?:called|named)\s+{_NAME}",
+    rf"(?<!not )(?<!same )\bas\s+(?!['\"]){_NAME}",
+    rf"(?<!it )\ba\s+{_NAME}\s+column\b",
+    rf"\bnew\s+column\s+{_NAME}",
 )
 
 
-def _derive_formula_output_column_name(user_prompt: str) -> str:
+def _derive_formula_output_column_name(user_prompt: str | Sequence[str]) -> str:
     """Best-effort extraction of the user's intended output-column name
     for the formula bare-string coercion. Falls back to ``"derived"``
     when no recognizable pattern fires.
+
+    ``user_prompt`` is one message, or the person's messages with the latest
+    first: the first message that names a column wins.
     """
-    text = (user_prompt or "").strip()
-    if not text:
-        return "derived"
-    for pattern, group in _FORMULA_NAME_PATTERNS:
-        m = re.search(pattern, text, flags=re.IGNORECASE)
-        if m is not None:
-            candidate = m.group(group)
-            if candidate and candidate.lower() not in {"new", "column", "data"}:
-                return candidate
+    for text in [user_prompt] if isinstance(user_prompt, str) else user_prompt:
+        for pattern in _FORMULA_NAME_PATTERNS:
+            if m := re.search(pattern, text or "", flags=re.IGNORECASE):
+                return m.group(2)
     return "derived"
 
 
 def _coerce_formula_bare_string_args(
     tool_args: dict[str, Any],
     *,
-    user_prompt: str,
+    user_prompt: str | Sequence[str],
 ) -> dict[str, Any]:
     """Auto-coerce the LLM's *bare-expression-string* shape for
     ``add_formula`` at agent_staged ``fill_settings``.
@@ -67,8 +73,8 @@ def _coerce_formula_bare_string_args(
       the value is a non-empty string (the formula text).
     * Synthesize ``{"field": {"name": <derived>, "data_type":
       "String"}, "function": <the string>}``.
-    * ``field.name`` is derived from the user prompt (best-effort
-      extraction of *"as <name>"* / *"a <name> column"*); falls
+    * ``field.name`` is derived from the user prompt, the latest
+      message first (best-effort extraction of *"as <name>"* / *"a <name> column"*); falls
       back to ``"derived"`` so the user can rename in the diff
       review.
     * The result is the OUTER envelope (``{"function": {...}}``).

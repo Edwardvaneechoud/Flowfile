@@ -268,6 +268,8 @@ export interface AskBody {
   question: string;
   files: string[];
   table_ids: number[];
+  // The name kept with a remote catalog's table id sent again; core answers 404 when it names another table now.
+  table_names?: Record<number, string>;
   send_values: boolean;
   provider: string;
   model: string | null;
@@ -281,14 +283,18 @@ export interface AskBody {
   turns?: AgentChatTurn[];
 }
 
-/** One file or one catalog table to profile. */
+/** One file or one catalog table to profile; `table_name` as an ask's `table_names`. */
 export interface ProfileBody {
   file: string | null;
   table_id: number | null;
+  table_name?: string;
   send_values: boolean;
   provider: string;
   model: string | null;
 }
+
+/** What a profile reads, without the settings it is sent with. */
+export type ProfileSource = Pick<ProfileBody, "file" | "table_id" | "table_name">;
 
 export interface FixRunBody {
   flow_id: number;

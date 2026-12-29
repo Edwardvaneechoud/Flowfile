@@ -20,6 +20,7 @@ import polars as pl
 from pydantic import BaseModel, ConfigDict
 
 from shared._version import get_version
+from shared.dtype_utils import dtype_text
 from shared.wire_model import WireModel
 
 PROTOCOL_VERSION = 5
@@ -39,9 +40,10 @@ PLUGIN_PACKAGES = (
     "deltalake",
     "pl_fuzzy_frame_match",
     "polars_expr_transformer",
+    "geopolars",
 )
 # The subset that registers Polars expression plugins (a plan carries each one's resolved library path).
-EXPRESSION_PLUGINS = ("polars_grouper", "polars_ds")
+EXPRESSION_PLUGINS = ("polars_grouper", "polars_ds", "geopolars")
 
 # Object-storage schemes every Flowfile process reads and writes; the declarer adds file and https.
 CLOUD_SCHEMES = frozenset({"s3", "az", "gs"})
@@ -129,7 +131,7 @@ _BASE64_BYTES = ConfigDict(ser_json_bytes="base64", val_json_bytes="base64")
 
 
 class WireColumn(WireModel):
-    """One column of a result: the ``name`` and ``data_type`` of ``FileColumn``, the dtype spelled ``str(dtype)``."""
+    """One column of a result: the ``name`` and ``data_type`` of ``FileColumn``, the dtype spelled by ``dtype_text``."""
 
     name: str
     data_type: str
@@ -187,8 +189,8 @@ class SubmitResult(BaseModel):
 
 
 def schema_to_wire(schema: pl.Schema) -> list[WireColumn]:
-    """The schema's columns in order, each dtype spelled ``str(dtype)``, which core reads back with its dtype parser."""
-    return [WireColumn(name=name, data_type=str(dtype)) for name, dtype in schema.items()]
+    """The schema's columns in order, each dtype spelled by ``dtype_text``, which core's dtype parser reads back."""
+    return [WireColumn(name=name, data_type=dtype_text(dtype)) for name, dtype in schema.items()]
 
 
 _BLOB_TIMEOUT = 600

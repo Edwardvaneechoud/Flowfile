@@ -721,14 +721,23 @@ def _import_artifacts(root: Path, owner_id: int) -> set[int]:
     return kept
 
 
+def _runs_on(kernel: Kernel) -> tuple:
+    """What a kernel's scripts can import depends on: its packages, whatever their order or spelling, and its image."""
+    from flowfile_core.kernel.matching import canonical_packages
+
+    packages = [str(package) for package in json.loads(kernel.packages or "[]")]
+    return canonical_packages(packages), kernel.image_flavour, kernel.custom_image
+
+
 def _import_kernels(root: Path, owner_id: int, ids_used: dict[str, str] | None = None) -> set[str]:
     """Recreate the owner's kernel definitions from kernels.yaml; return the kept ids.
 
     Upserts the Kernel config row by its stable id (only the definition — flavour, requested
     packages, resource limits). The derived image is not baked and no container is started: an
     imported kernel comes up STOPPED and is launched on demand, exactly like a freshly-created one.
-    ``resolved_packages`` stays empty until the kernel is next baked on this machine. ``ids_used``
-    receives ``{id in the file: id stored}``, so a notebook follows a kernel whose id was re-minted."""
+    ``resolved_packages`` is empty until the kernel is next started on this machine, for a new kernel
+    and for one whose packages or image the file changes. ``ids_used`` receives
+    ``{id in the file: id stored}``, so a notebook follows a kernel whose id was re-minted."""
     kept: set[str] = set()
     for entry in _manifest_entries(root, "kernels"):
         name = entry.get("name")
@@ -742,6 +751,7 @@ def _import_kernels(root: Path, owner_id: int, ids_used: dict[str, str] | None =
                 logger.warning("Project import: kernel id %s owned by another user; minting a fresh id", kernel_id)
                 kernel_id = str(uuid.uuid4())
             kernel = existing or Kernel(id=kernel_id, user_id=owner_id, resolved_packages="[]")
+            was = _runs_on(kernel)
             kernel.name = name
             kernel.user_id = owner_id
             kernel.packages = json.dumps(entry.get("packages") or [])
@@ -750,6 +760,8 @@ def _import_kernels(root: Path, owner_id: int, ids_used: dict[str, str] | None =
             kernel.gpu = bool(entry.get("gpu", False))
             kernel.image_flavour = entry.get("image_flavour") or "base"
             kernel.custom_image = entry.get("custom_image")
+            if _runs_on(kernel) != was:
+                kernel.resolved_packages = "[]"
             if existing is None:
                 db.add(kernel)
             db.commit()

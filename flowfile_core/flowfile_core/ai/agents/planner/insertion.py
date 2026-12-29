@@ -15,8 +15,8 @@ from typing import TYPE_CHECKING, Any
 from flowfile_core.ai import sessions
 from flowfile_core.ai.providers.base import ToolCall
 from flowfile_core.ai.tools import step_menu
-from flowfile_core.ai.tools.classification import classify_node_type
 from flowfile_core.ai.tools.executor import InsertionContext
+from flowfile_core.ai.tools.executor.refusals import has_no_output
 from flowfile_core.ai.tools.meta_ops import JOIN_SHAPED_NODE_TYPES
 
 from ._internal import (
@@ -147,7 +147,8 @@ def _resolve_insertion_context(
        Any other node's ``depending_on_ids`` are its inputs in that order
        (:func:`_listed_inputs`), also with a ``depending_on_id`` beside them.
     3. Most-recent in-batch staged ``add_*`` from ``session.staged_results``
-       (chained transformations: add_filter → add_sort).
+       (chained transformations: add_filter → add_sort), skipping one
+       without an output, such as a proposed ``catalog_writer``.
     4. ``session.selected_node_ids`` — the user's canvas selection at start
        time.
     5. ``session.pinned_node_ids`` — ``@``-mention targets at start time.
@@ -176,7 +177,7 @@ def _resolve_insertion_context(
     if tc.name and tc.name.startswith(_ADD_PREFIX):
         node_type = tc.name.removeprefix(_ADD_PREFIX)
     custom_inputs = step_menu.custom_inputs(node_type)
-    is_source_only = custom_inputs == 0 or (bool(node_type) and classify_node_type(node_type) == "source")
+    is_source_only = bool(node_type) and step_menu.is_source(node_type)
     joined = _join_inputs(node_type, args)
 
     # Tier 0 — staged stage 3: session state is canonical. The LLM at
@@ -227,6 +228,8 @@ def _resolve_insertion_context(
         if not upstream_ids:
             for entry in reversed(session.staged_results):
                 if not entry.tool_name.startswith(_ADD_PREFIX):
+                    continue
+                if has_no_output(entry.tool_name.removeprefix(_ADD_PREFIX)):
                     continue
                 payload = entry.staged_node_payload if isinstance(entry.staged_node_payload, dict) else {}
                 settings = payload.get("settings") if isinstance(payload.get("settings"), dict) else {}

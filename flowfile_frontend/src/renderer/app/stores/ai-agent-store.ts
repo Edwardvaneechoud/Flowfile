@@ -737,7 +737,7 @@ export const useAiAgentStore = defineStore("ai-agent", () => {
   const exportState = (variant: StateVariant = "live"): AgentState =>
     toPlainJson(serializeAgentState(_snapshot(), variant));
 
-  /** Replaces this store's state as it starts with `state`, its staged diff back in the diff store. */
+  /** Replaces this store's state as it starts with `state`. */
   const _replace = (state: AgentState): void => {
     _clearInMemory();
     _hydrate(state);
@@ -747,20 +747,23 @@ export const useAiAgentStore = defineStore("ai-agent", () => {
     currentSurface.value = state.currentSurface ?? null;
     liveAppliedCount.value = state.liveAppliedCount ?? 0;
     liveLayoutPromptVisible.value = state.liveLayoutPromptVisible ?? false;
-    _restoreDiff(state);
   };
 
-  /** Takes another window's export; false if malformed. A running run arrives idle: `reattach`. */
+  /** Takes another window's export; false if malformed. A running run arrives idle: `reattach`. The
+   * waiting diffs of a `live` one travel with the diff store's own export. */
   const importState = (value: unknown, variant: StateVariant = "live"): boolean => {
     const next = parseAgentState(value, { variant, strict: true });
     if (next === null) return false;
     _replace(next);
+    if (variant === "stored") _restoreDiff(next);
     return true;
   };
 
   /** Reads this store again from its sessionStorage, as at creation, writing nothing back. */
   const rehydrate = (): void => {
-    _replace(loadPersistedAgentState(undefined, undefined, storageOwner));
+    const next = loadPersistedAgentState(undefined, undefined, storageOwner);
+    _replace(next);
+    _restoreDiff(next);
     _dropSave();
   };
 

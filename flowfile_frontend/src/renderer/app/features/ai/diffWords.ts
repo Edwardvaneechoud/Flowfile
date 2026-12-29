@@ -1,7 +1,7 @@
 // A staged change in words: its steps named as the canvas shows them, and what an accept applied.
 import type { AcceptDiffResponse } from "../../services/aiDiffClient";
 import { plural } from "../../utils/text";
-import type { StagedConnection } from "./aiDiffTypes";
+import { opCount, type GraphDiffPayload, type StagedConnection } from "./aiDiffTypes";
 
 /** A step as the canvas shows it: its type's name and the description above it. */
 export interface StepName {
@@ -22,17 +22,31 @@ const handleNumber = (handle: string | undefined, side: "input" | "output"): num
   return index > 0 ? index + 1 : null;
 };
 
-const APP_SUMMARY =
-  /^(?:(?:Adds|Changes|Removes) \d+ steps?: .*|Changes how the steps are connected\.)(?:\n|$)/;
+type DiffWords = Pick<
+  GraphDiffPayload,
+  "rationale" | "summary" | "stopped_early" | "app_note" | "model_note"
+>;
 
 /**
- * What a change's rationale says beside its steps: core's first line lists the steps, which the card shows as
- * rows, so only what follows it is left (the model's note, or the app's own remark). An older change has no such
- * line and keeps its whole text. Empty when there is nothing more to say.
+ * What a change says beside its steps, which the card shows as rows: why the run stopped early, what the
+ * app did with the reply, and the model's own words, marked as the model's. Empty when there is nothing
+ * more to say. A change no agent staged has only its rationale.
  */
-export function besideTheSteps(rationale: string | null): string {
-  return (rationale ?? "").trim().replace(APP_SUMMARY, "").trim();
+export function besideTheSteps(diff: DiffWords): string {
+  const { summary, stopped_early, app_note, model_note } = diff;
+  if (summary || stopped_early || app_note || model_note) {
+    const note = model_note ? `The model's note: ${model_note}` : "";
+    return [stopped_early, app_note, note].filter(Boolean).join("\n").trim();
+  }
+  return (diff.rationale ?? "").trim();
 }
+
+/** The description core gives the undo step of an accepted diff (`ai/diff.py::_apply_checked`): the app's
+ * summary, else the first line of its rationale. */
+export const historyLabelOf = (diff: GraphDiffPayload): string => {
+  const said = (diff.summary || diff.rationale || "").trim().split("\n")[0].trim();
+  return said ? `AI diff: ${said}` : `AI diff (${opCount(diff)} ops)`;
+};
 
 export interface WireRow {
   text: string;

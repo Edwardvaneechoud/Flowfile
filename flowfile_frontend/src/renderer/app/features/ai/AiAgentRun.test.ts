@@ -601,7 +601,7 @@ describe("AiAgentRun on what became of its change", () => {
     expect(closing(await card())).toBe("6 changes ready for review");
     diffs.staged = { diff_id: "d-2" };
     diffs.replaced = ["d-1"];
-    expect(closing(await card())).toBe("Replaced by a newer proposal");
+    expect(closing(await card())).toBe("Replaced by a newer change");
     diffs.replaced = [];
     expect(closing(await card())).toBe("6 changes, no longer waiting for review");
     diffs.accepted = ["d-1"];
@@ -615,37 +615,21 @@ describe("AiAgentRun on what became of its change", () => {
 });
 
 describe("AiAgentRun of a stopped run", () => {
-  const boundary = (at: number): AgentEvent => ({
-    kind: "info",
-    payload: { message: "── new agent run ──" },
-    at,
-  });
-  const begun = (at: number): AgentEvent => ({ kind: "started", payload: {}, at });
-  const stoppedLine = (el: HTMLElement) =>
-    text(el.querySelector('[data-testid="agent-run-stopped"]'));
-  const show = async (mine: AgentEvent[], all: AgentEvent[], status: "aborted" | "failed") => {
-    const pinia = createPinia();
-    const store = useAiAgentStore(pinia);
-    store.events = all;
-    store.status = status;
-    return mountIn(AiAgentRun, { props: { events: mine }, pinia });
-  };
+  it("says Stopped for a stop, and not for a failed run once a newer one began", async () => {
+    const at = (kind: AgentEvent["kind"], when: number, payload = {}) => ({
+      kind,
+      payload,
+      at: when,
+    });
+    const boundary = (when: number) => at("info", when, { message: "── new agent run ──" });
+    const mine = [boundary(1), at("started", 2)];
+    const show = async (events: AgentEvent[]) => {
+      const pinia = createPinia();
+      useAiAgentStore(pinia).events = [...events, boundary(3), at("started", 4)];
+      return text(await mountIn(AiAgentRun, { props: { events }, pinia }));
+    };
 
-  it("says Stopped, not only that a run began", async () => {
-    const mine = [boundary(1), begun(2)];
-    const el = await show(mine, mine, "aborted");
-
-    expect(stoppedLine(el)).toBe("Stopped");
-    expect(text(el)).not.toContain("new agent run");
-  });
-
-  it("still says so once a newer run began, and not for a failed run or one that ends in a later card", async () => {
-    const mine = [begun(2)];
-    expect(stoppedLine(await show(mine, [...mine, boundary(3), begun(4)], "failed"))).toBe(
-      "Stopped",
-    );
-    expect(stoppedLine(await show(mine, mine, "failed"))).toBe("");
-    const later: AgentEvent = { kind: "complete", payload: { op_count: 0 }, at: 5 };
-    expect(stoppedLine(await show(mine, [...mine, later], "aborted"))).toBe("");
+    expect(await show(mine)).not.toMatch(/Stopped|new agent run/);
+    expect(await show([...mine, at("abort", 2)])).toContain("Stopped");
   });
 });

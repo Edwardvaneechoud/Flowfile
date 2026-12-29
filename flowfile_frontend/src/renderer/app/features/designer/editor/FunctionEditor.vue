@@ -40,6 +40,7 @@ import type { FlowParameter } from "@/types/flow.types";
 import { findParamSpans, paramInsertText, shortType, PARAM_INSERT_VARIANT } from "./paramTokens";
 import { isInsideStringOrComment } from "./formulaText";
 import { formulaKeywordCompletions } from "./formulaKeywordCompletions";
+import { describeDataType } from "../../../utils/geometry";
 
 interface Props {
   editorString: string;
@@ -175,7 +176,7 @@ const polarsCompletions: CompletionSource = (context: CompletionContext) => {
     props.columns
       .filter((column) => column.toLowerCase().startsWith(bracketContent))
       .forEach((column) => {
-        const dtype = props.columnTypes[column];
+        const dtype = describeDataType(props.columnTypes[column]);
         options.push({
           label: column,
           type: "variable",

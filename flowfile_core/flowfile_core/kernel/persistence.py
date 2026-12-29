@@ -161,6 +161,21 @@ def get_all_kernels(db: Session) -> list[tuple[KernelConfig, list[ResolvedPackag
     ]
 
 
+def get_kernel_definition(db: Session, kernel_id: str) -> tuple[KernelConfig, list[ResolvedPackage]] | None:
+    """One persisted kernel's config and the versions its last bake installed; ``None`` when it has no row."""
+    row = db.query(db_models.Kernel).filter(db_models.Kernel.id == kernel_id).first()
+    return None if row is None else (_row_to_config(row), _row_to_resolved(row))
+
+
+def save_resolved_packages(db: Session, kernel: KernelInfo) -> None:
+    """Record the versions a bake installed, only while the row still asks for the packages they are of."""
+    rows = db.query(db_models.Kernel).filter(
+        db_models.Kernel.id == kernel.id, db_models.Kernel.packages == json.dumps(kernel.packages)
+    )
+    rows.update({"resolved_packages": _resolved_packages_to_json(kernel.resolved_packages)})
+    db.commit()
+
+
 def _row_to_resolved(row: db_models.Kernel) -> list[ResolvedPackage]:
     raw = getattr(row, "resolved_packages", None)
     if not raw:

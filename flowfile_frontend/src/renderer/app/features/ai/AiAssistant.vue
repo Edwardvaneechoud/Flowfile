@@ -9,7 +9,7 @@ import { isDecisionLine, useAiStore, type AiMode, type ChatMessage } from "../..
 import { useAiSettingsStore } from "../../stores/ai-settings-store";
 import { useAssistantAskStore } from "../../stores/assistant-ask-store";
 import { useAiNodeDesignerStore } from "../../stores/ai-node-designer-store";
-import type { ProfileBody } from "../../api/assistant.api";
+import type { ProfileSource } from "../../api/assistant.api";
 import AiAgentRun from "./AiAgentRun.vue";
 import AiAvatar from "./AiAvatar.vue";
 import AiDiffPanel from "./AiDiffPanel.vue";
@@ -38,7 +38,6 @@ const nodeDesign = useAiNodeDesignerStore();
 const nodeChip = computed(() => aiStore.pageContext.find((c) => c.kind === "customNode") ?? null);
 const nodeBusy = computed(() => nodeChip.value !== null && nodeDesign.busy);
 
-type ProfileSource = Pick<ProfileBody, "file" | "table_id">;
 defineSlots<{
   // Above the box; `busy` while the chat or the agent runs, `profile` puts a profile's card in the trail.
   context?(props: { busy: boolean; profile: (source: ProfileSource) => void }): unknown;
@@ -484,14 +483,6 @@ const keepAsChatTitle = computed<string>(() =>
     ? "Stops the agent and takes back what it staged; the written reply stays as it is."
     : "Stops the agent, takes back what it staged and answers this message in the chat instead.",
 );
-
-// "Build this instead" under an answer or a reply; "Undo" under the app's offer to take a change back.
-const handleBuildInstead = (messageId: number): void => {
-  void aiStore.buildInstead(messageId);
-};
-const handleTakeBack = (messageId: number): void => {
-  void aiStore.takeBack(messageId);
-};
 
 // Unified mode dropdown next to Send. Persisted via the store's
 // sessionStorage `mode` key so refresh keeps the user's choice
@@ -1040,8 +1031,8 @@ const showStandaloneThinking = computed<boolean>(() => {
             @add-build="handleAddBuild"
             @hand-to-agent="handleHandToAgent"
             @hand-to-new-flow="handleHandToNewFlow"
-            @build-instead="handleBuildInstead"
-            @take-back="handleTakeBack"
+            @build-instead="aiStore.buildInstead"
+            @take-back="aiStore.takeBack"
           />
           <AiAgentRun
             v-else

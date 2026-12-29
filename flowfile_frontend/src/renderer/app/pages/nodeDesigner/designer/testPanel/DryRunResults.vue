@@ -32,7 +32,7 @@
         <div class="schema-chips">
           <span v-for="col in output.columns" :key="col.name" class="schema-chip">
             {{ col.name }}
-            <span class="schema-dtype">{{ col.data_type }}</span>
+            <span class="schema-dtype">{{ describeDataType(col.data_type) }}</span>
           </span>
         </div>
 
@@ -69,6 +69,7 @@
 <script setup lang="ts">
 import { computed } from "vue";
 import type { DryRunResponse, DryRunOutput } from "../../../../api/nodeDesigner";
+import { describeDataType } from "../../../../utils/geometry";
 
 const props = defineProps<{ result: DryRunResponse }>();
 

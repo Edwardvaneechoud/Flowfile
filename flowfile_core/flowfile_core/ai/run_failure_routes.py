@@ -15,7 +15,10 @@ builds a schema-grounded :class:`PromptContext` via
 :func:`flowfile_core.ai.context.render_prompt_context` (surface
 ``"explain"``), then appends a structured ``## Failure`` block
 carrying the error string + a "diagnose and suggest a fix"
-instruction. The composed ``[system, user]`` message pair is
+instruction. The node reference in its system message holds one line
+for every node type and the whole entry only for the node types of the
+failed node and the nodes it reads from (``reference_for_flow``): the
+explanation is about those. The composed ``[system, user]`` message pair is
 streamed through the SSE primitives exactly so the wire format
 matches ``/ai/chat/stream``.
 
@@ -181,6 +184,7 @@ def _failure_context(
         send_values=send_values,
         kept_columns=kept,
         user_id=user_id,
+        reference_for_flow=True,
     )
     label = getattr(node, "name", None) or getattr(node, "node_type", None) or f"node-{node_id}"
     user = _compose_failure_user_message(
@@ -237,7 +241,7 @@ async def explain_run_failure(
 
     provider = resolve(db, current_user.id, provider=body.provider, model=body.model, surface=SURFACE)
     values = may_send_values(body.send_values, provider)
-    kept = await asyncio.to_thread(kept_columns, db, flow)
+    kept = await asyncio.to_thread(kept_columns, db, flow, current_user.id)
     samples_mode = "regex" if values and provider.name != LOCAL_PROVIDER_ID else body.samples_mode
     _label, messages, ctx = await asyncio.to_thread(
         _failure_context,

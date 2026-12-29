@@ -52,17 +52,22 @@ from flowfile_core.schemas.input_schema import (
 from flowfile_core.schemas.transform_schema import (
     AggColl,
     BasicFilter,
+    DynamicRenameInput,
     FunctionInput,
     GateInput,
+    MultiFieldFormulaInput,
     PolarsCodeInput,
     SelectInput,
     SqlQueryInput,
+    TextToRowsInput,
+    WindowFunctionInput,
 )
 
 logger = logging.getLogger(__name__)
 
 VALUE_PLACEHOLDER = "<value>"
 KEPT_PLACEHOLDER = "<kept back>"
+_EVERY_COLUMN_OF = "every column of "
 LEFT_OUT_MARK = "<left out>"
 LEFT_OUT = "the error's text is left out, as it can quote values"
 _MARK = re.compile(r"<(?:value|kept back|left out|\d+ (?:rows?|charts?) left out)>")
@@ -153,10 +158,14 @@ def turns_that_may_go(turns: Iterable[Any], values: bool, kept: Iterable[str] = 
     """The earlier turns of a conversation (each with ``role`` and ``content``) a model may read: all of them when
     ``values`` (:func:`may_send_values` for that model), else the person's own and the assistant turns that are exactly
     one of :data:`APP_LINES` or that the browser marks as written with no data (``values`` false on the turn). An
-    assistant turn that names a column of ``kept`` (kept from AI) goes to no model."""
+    assistant turn that names a column of ``kept`` (kept from AI) goes to no model, and none but the app's lines while
+    a kept table's columns are not known (:func:`columns_not_known`)."""
     kept = list(kept)
+    unknown = columns_not_known(kept)
 
     def may_go(turn: Any) -> bool:
+        if unknown:
+            return turn.content in APP_LINES
         return (values or not holds_values(turn)) and not names_any(turn.content, kept)
 
     return [t for t in turns if t.role == "user" or may_go(t)]
@@ -179,11 +188,12 @@ def holds_mark(text: Any) -> bool:
     return isinstance(text, str) and _MARK.search(text) is not None
 
 
-def withheld_for(db: Any, table_ids: list[int]):
-    """What the semantic model keeps from AI among ``table_ids``, a ``Withheld``; read fails closed."""
+def withheld_for(db: Any, table_ids: list[int], user_id: int | None = None):
+    """What the semantic model keeps from AI among ``table_ids``, a ``Withheld``; read fails closed. A remote
+    catalog's table is kept by its facts as ``user_id`` reads them, whole without a person."""
     from flowfile_core.catalog.semantic.confidentiality import read_withheld
 
-    return read_withheld(db, table_ids)
+    return read_withheld(db, table_ids, user_id)
 
 
 def mask_literals(expression: str) -> str:
@@ -519,14 +529,18 @@ def _reader_columns(db: Any, node: Any, table_id: int) -> set[str]:
             names.update(column["name"] for column in json.loads(row.schema_json))
         except (TypeError, ValueError, KeyError):
             logger.warning("stored columns of catalog table %s could not be read", table_id)
+    return names | _node_columns(node, predict=not names)
+
+
+def _node_columns(node: Any, *, predict: bool = True) -> set[str]:
+    """The columns of a node's own schema, worked out now when it holds none and ``predict``."""
     predicted = getattr(getattr(node, "node_schema", None), "predicted_schema", None)
-    if not predicted and not names:
+    if not predicted and predict:
         try:
             predicted = node.get_predicted_schema()
         except Exception:  # noqa: BLE001
             predicted = None
-    names.update(column.column_name for column in predicted or [])
-    return names
+    return {column.column_name for column in predicted or []}
 
 
 def query_tables(db: Any, sql_query: str) -> list[int]:
@@ -743,30 +757,61 @@ def virtual_tables_withheld(
     return blocked
 
 
-def kept_columns(db: Any, graph: Any, table_ids: Iterable[int] = ()) -> frozenset[str]:
+def _remote_kept(graph: Any, node: Any, user_id: int | None) -> set[str]:
+    """What is kept from AI of the remote catalog's table a reader names, its parameters filled in, as ``user_id``
+    reads its facts. A table kept whole names every column of the node; when none is known, which later steps name
+    cannot be told, so every column the flow knows is named with a mark (:func:`columns_not_known`)."""
+    from flowfile_core.catalog.semantic.remote import withheld_columns
+    from flowfile_core.flowfile.parameter_resolver import resolved_settings
+
+    name = node.setting_input.catalog_full_table_name
+    if not name:
+        return set()
+    try:
+        name = resolved_settings(node).catalog_full_table_name
+    except ValueError:
+        kept = None
+    else:
+        kept = withheld_columns(user_id, name)
+    if kept is not None:
+        return set(kept)
+    return _node_columns(node) or {f"{_EVERY_COLUMN_OF}{name}"}.union(*(_node_columns(n) for n in graph.nodes))
+
+
+def columns_not_known(kept: Iterable[str]) -> bool:
+    """Whether ``kept`` holds a table kept whole whose columns are not known: no step's settings may go then."""
+    return any(name.startswith(_EVERY_COLUMN_OF) for name in kept)
+
+
+def kept_columns(db: Any, graph: Any, user_id: int | None = None, table_ids: Iterable[int] = ()) -> frozenset[str]:
     """The names of the columns ``graph``'s Catalog Reader nodes read that are kept from AI, with every name the flow
     derives from one of them, and those of the catalog tables ``table_ids``, which no node reads yet; a whole table
     kept back names all of its columns. A virtual table also checks its
-    upstream source tables and any kept-back column name of a local catalog table."""
-    readers = {
-        node: _reader_tables(db, node.setting_input) for node in graph.nodes if node.node_type == "catalog_reader"
-    }
+    upstream source tables and any kept-back column name of a local catalog table. A remote catalog's table is kept by
+    its facts as ``user_id``, the person asking, reads them, whole without a person."""
+    from flowfile_core.catalog import table_sources
+
+    all_readers = [node for node in graph.nodes if node.node_type == "catalog_reader"]
+    remote_readers = [n for n in all_readers if table_sources.is_remote(getattr(n.setting_input, "source", None))]
+    remote_kept = set().union(*(_remote_kept(graph, node, user_id) for node in remote_readers))
+    readers = {node: _reader_tables(db, node.setting_input) for node in all_readers if node not in remote_readers}
     if table_ids:
         readers[None] = set(table_ids)
     direct_ids = sorted({table_id for ids in readers.values() for table_id in ids})
     if not direct_ids:
-        return frozenset()
+        return with_derived(graph, remote_kept)
     virtual_sources = virtual_source_ids(db, direct_ids)
     all_ids = sorted(set(direct_ids) | {sid for s in virtual_sources.values() for sid in s})
-    withheld = withheld_for(db, all_ids)
+    withheld = withheld_for(db, all_ids, user_id)
     local_kept, complete = all_local_kept_names(db) if virtual_sources else (frozenset(), True)
     if not withheld and not local_kept and complete:
-        return frozenset()
-    names: set[str] = set()
+        return with_derived(graph, remote_kept)
+    names: set[str] = set(remote_kept)
     for node, ids in readers.items():
         for table_id in ids:
             if withheld.whole_table(table_id):
-                names.update(_reader_columns(db, node, table_id))
+                # A remote catalog's table named by id has no row here to list its columns.
+                names.update(_reader_columns(db, node, table_id) or {f"{_EVERY_COLUMN_OF}table {table_id}"})
             else:
                 names.update(withheld.columns.get(table_id, ()))
             if table_id in virtual_sources:
@@ -786,14 +831,22 @@ def kept_columns(db: Any, graph: Any, table_ids: Iterable[int] = ()) -> frozense
     return with_derived(graph, names)
 
 
-def flow_kept_columns(graph: Any) -> frozenset[str]:
+def flow_kept_columns(graph: Any, user_id: int | None = None) -> frozenset[str]:
     """:func:`kept_columns` on a database session of its own; a flow without a Catalog Reader asks no database."""
     if not any(node.node_type == "catalog_reader" for node in getattr(graph, "nodes", ())):
         return frozenset()
     from flowfile_core.database.connection import get_db_context
 
     with get_db_context() as db:
-        return kept_columns(db, graph)
+        return kept_columns(db, graph, user_id)
+
+
+def kept_in_open_flows(user_id: int) -> frozenset[str]:
+    """What :func:`flow_kept_columns` keeps in any flow ``user_id`` has open, for a request that names no flow: the
+    earlier turns it carries can be about each of them."""
+    from flowfile_core import flow_file_handler
+
+    return frozenset().union(*(flow_kept_columns(flow, user_id) for flow in flow_file_handler.get_user_flows(user_id)))
 
 
 @dataclass(frozen=True, eq=False)
@@ -805,17 +858,19 @@ class _Reader:
     node_schema: None = None
 
 
-def kept_columns_of_reader(settings: dict[str, Any]) -> frozenset[str]:
+def kept_columns_of_reader(settings: dict[str, Any], user_id: int | None = None) -> frozenset[str]:
     """The names of the columns kept from AI in what a Catalog Reader node with ``settings`` reads, a node a change
-    adds or edits and the canvas does not have yet."""
+    adds or edits and the canvas does not have yet; a remote catalog's table as ``user_id`` reads its facts."""
     reader = _Reader(NodeCatalogReader.model_validate(settings))
-    return flow_kept_columns(SimpleNamespace(nodes=[reader]))
+    return flow_kept_columns(SimpleNamespace(nodes=[reader]), user_id)
 
 
 def with_derived(graph: Any, names: Iterable[str]) -> frozenset[str]:
     """``names`` and every output name ``graph``'s nodes derive from one of them, until nothing new turns up: a rename's
-    or an aggregate's new name, a formula's output that reads one, and a column a node adds whose name holds one as an
-    ``_``-separated part (a join's ``right_email``, a group by's ``salary_sum``)."""
+    or an aggregate's new name, a window function's, a split column's, a formula's output that reads one, the name a
+    rename of many columns at once gives one, and a column a node adds whose name holds one as an ``_``-separated part
+    (a join's ``right_email``, a group by's ``salary_sum``). A node is anything with the ``setting_input``,
+    ``node_schema`` and ``all_inputs`` of one, so the steps a run staged count as the canvas's own do."""
     kept = {n for n in names if n}
     if not kept:
         return frozenset()
@@ -836,7 +891,31 @@ def _derived(node: Any, kept: set[str], part: re.Pattern[str]) -> set[str]:
     if inputs:
         before = {name for source in inputs for name in _schema_names(source)}
         names |= {name for name in _schema_names(node) if name not in before and part.search(name)}
+        names |= _renamed_in_bulk(node, inputs[0], kept)
     return names
+
+
+def _renamed_in_bulk(node: Any, source: Any, kept: set[str]) -> set[str]:
+    """The names a step that renames many columns by one rule gives to those of ``kept``: the rule's prefix and suffix
+    around each, and for a Rename columns step, which keeps the columns' order, the name in each one's place."""
+    settings = getattr(node, "setting_input", None)
+    rename = getattr(settings, "dynamic_rename_input", None)
+    many = getattr(settings, "multi_field_formula_input", None)
+    before, after = _columns_in_order(source), _columns_in_order(node)
+    if isinstance(rename, DynamicRenameInput):
+        affixes = {"prefix": (rename.prefix, ""), "suffix": ("", rename.suffix)}.get(rename.rename_mode, ("", ""))
+        by_place = {new for old, new in zip(before, after, strict=False) if old in kept and len(before) == len(after)}
+    elif isinstance(many, MultiFieldFormulaInput) and many.output_mode == "new":
+        affixes, by_place = (many.output_prefix, many.output_suffix), set()
+    else:
+        return set()
+    return by_place | ({f"{affixes[0]}{name}{affixes[1]}" for name in kept} & _schema_names(node))
+
+
+def _columns_in_order(node: Any) -> list[str]:
+    schema = getattr(node, "node_schema", None)
+    columns = getattr(schema, "predicted_schema", None) or getattr(schema, "result_schema", None) or []
+    return [column.column_name for column in columns]
 
 
 def _schema_names(node: Any) -> set[str]:
@@ -848,6 +927,10 @@ def _schema_names(node: Any) -> set[str]:
 def _derived_in(value: Any, kept: set[str]) -> set[str]:
     if isinstance(value, SelectInput | AggColl):
         return {value.new_name} if value.old_name in kept and value.new_name else set()
+    if isinstance(value, WindowFunctionInput):
+        return {value.new_column_name} if value.column in kept else set()
+    if isinstance(value, TextToRowsInput):
+        return {value.output_column_name} if value.column_to_split in kept and value.output_column_name else set()
     if isinstance(value, FunctionInput):
         return {value.field.name} if any(f"[{name}]" in (value.function or "") for name in kept) else set()
     if isinstance(value, RawData):
@@ -914,6 +997,7 @@ __all__ = [
     "settings_without_values",
     "holds_values",
     "kept_columns_of_reader",
+    "kept_in_open_flows",
     "turns_that_may_go",
     "virtual_source_ids",
     "virtual_tables_withheld",

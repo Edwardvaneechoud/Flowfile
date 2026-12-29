@@ -1359,6 +1359,71 @@ describe("useAiStore - a data question asks the data", () => {
     });
   });
 
+  it("asks from a remote catalog's page as from its own: the table by its id, the schema to look near", async () => {
+    mockSymbols.desktop.on = true;
+    mockSymbols.streamChat.mockImplementation(async (_body, handlers) => {
+      handlers.onDone?.("stop");
+    });
+    mockSymbols.assistantAsk.mockResolvedValue({ id: "t1", status: "queued" });
+    mockSymbols.assistantTask.mockImplementation(async (id: string) => answered(id));
+    const chip = (refKind: "namespace" | "flow" | "table", id: string) => ({
+      kind: "ref" as const,
+      key: `ref:${refKind}:${id}`,
+      label: `This ${refKind}`,
+      refKind,
+      id,
+    });
+    const store = _withProvider();
+    store.setPageContext([chip("namespace", "-9"), chip("flow", "-3")]);
+    expect(store.findsTables).toBe(true);
+    mockSymbols.routeMessage.mockResolvedValueOnce(route("ask"));
+    await store.sendMessage("What was total revenue last month?");
+    expect(mockSymbols.routeMessage.mock.calls[0][0].page.refs).toEqual([
+      { kind: "namespace", id: -9 },
+    ]);
+    expect(mockSymbols.assistantAsk.mock.calls[0][0]).toMatchObject({
+      table_ids: [],
+      find_tables: true,
+      near: { namespace_id: -9, dashboard_id: null },
+    });
+
+    store.setPageContext([chip("table", "-12")]);
+    expect(store.contextTables).toEqual([{ key: "ref:table:-12", id: -12, label: "This table" }]);
+    mockSymbols.routeMessage.mockResolvedValueOnce(route("chat"));
+    await store.sendMessage("what is this?");
+    expect(mockSymbols.streamChat.mock.calls[0][0].page.refs).toEqual([{ kind: "table", id: -12 }]);
+  });
+
+  it("sends a picked table of a remote catalog with its name to a profile and to a written reply", async () => {
+    mockSymbols.desktop.on = true;
+    mockSymbols.streamChat.mockImplementation(async (_body, handlers) => {
+      handlers.onDone?.("stop");
+    });
+    mockSymbols.assistantProfile.mockResolvedValue({ id: "p1", status: "queued" });
+    mockSymbols.assistantTask.mockImplementation(async (id: string) => answered(id));
+    const store = _withProvider();
+    useAssistantAskStore().addTable({
+      key: "picked:table:-3",
+      id: -3,
+      label: "lake.trade.invoices",
+    });
+
+    mockSymbols.routeMessage.mockResolvedValueOnce(route("chat"));
+    await store.sendMessage("what is an invoice?");
+    mockSymbols.routeMessage.mockResolvedValueOnce({ ...route("ask"), profile: true });
+    await store.sendMessage("whats in this table");
+
+    expect(mockSymbols.streamChat.mock.calls[0][0].page.refs).toEqual([
+      { kind: "table", id: -3, name: "lake.trade.invoices" },
+    ]);
+    expect(mockSymbols.routeMessage.mock.calls[0][0].page.refs).toEqual([]);
+    expect(mockSymbols.assistantProfile.mock.calls[0][0]).toMatchObject({
+      file: null,
+      table_id: -3,
+      table_name: "lake.trade.invoices",
+    });
+  });
+
   it("names the tables added by hand to a written reply, after the page's own and within eight, and not to the router", async () => {
     mockSymbols.desktop.on = true;
     mockSymbols.streamChat.mockImplementation(async (_body, handlers) => {
@@ -1384,9 +1449,13 @@ describe("useAiStore - a data question asks the data", () => {
     expect(mockSymbols.routeMessage.mock.calls[0][0].page).toEqual({ name: null, refs: own });
     expect(mockSymbols.streamChat.mock.calls[0][0].page).toEqual({
       name: null,
-      refs: [...own, ...[9, 11, 12, 13, 14, 15].map((id) => ({ kind: "table", id }))],
+      // a remote catalog's table (a negative id) is read as this install's own is, and says its name
+      refs: [
+        ...own,
+        { kind: "table", id: -5, name: "TABLECANARY-5" },
+        ...[9, 11, 12, 13, 14].map((id) => ({ kind: "table", id })),
+      ],
     });
-    expect(JSON.stringify(mockSymbols.streamChat.mock.calls[0][0].page)).not.toMatch(/CANARY/);
   });
 
   it("in Chat mode tells the router how many nodes are selected and asks the user to narrow a multiple selection", async () => {
@@ -2462,7 +2531,12 @@ describe("useAiStore - the conversation keeps no settings", () => {
     // Throttled flow-blob writes from earlier specs may still land during the
     // wait; what matters is that no flow-blob write ever carries a setting.
     for (const [state] of mockSymbols.persistAiState.mock.calls as [Record<string, unknown>][]) {
-      expect(Object.keys(state).sort()).toEqual(["agentModeAccepted", "attachments", "messages"]);
+      expect(Object.keys(state).sort()).toEqual([
+        "agentModeAccepted",
+        "attachments",
+        "heardStep",
+        "messages",
+      ]);
     }
   });
 });
@@ -4231,19 +4305,20 @@ describe("useAiStore - what became of a run goes with its turn", () => {
     store.keepAgentEnding(2, 200, { ...staged, diff_id: "d-2" }, "Customers");
     // the older run is decided last, so its line must not go to the newest run
     store.noteRunChange("d-2", "accepted", null);
-    store.appendMessages({ role: "user", content: "[Accepted] 1 step added." });
+    store.appendMessages({ role: "user", content: "[Accepted] 1 step added.", decisionOf: "d-2" });
     store.noteRunChange("d-1", "accepted", null);
-    store.appendMessages({ role: "user", content: "[Accepted] 2 steps added." });
+    store.appendMessages({ role: "user", content: "[Accepted] 2 steps added.", decisionOf: "d-1" });
     store.noteRunChange("d-2", "undone", null);
 
     const { history } = store.agentRequest("customers per country");
     const content = expect.any(String);
-    expect(history).toEqual([
+    const marks = [
       { role: "assistant", content, elsewhere: "Sales report", change: "d-1" },
       { role: "assistant", content, undone: true, change: "d-2" },
       { role: "user", content, undone: true, change: "d-2" },
       { role: "user", content, elsewhere: "Sales report", change: "d-1" },
-    ]);
+    ];
+    expect(history).toEqual(marks);
     expect(store.fixContext(1).history[0]).not.toHaveProperty("elsewhere");
     expect(store.fixContext(1).history[1]).toMatchObject({ elsewhere: "Customers", undone: true });
 
@@ -4252,12 +4327,6 @@ describe("useAiStore - what became of a run goes with its turn", () => {
       elsewhere: "Sales report",
     });
     // the chat stream and the node task get the same marks, which core words
-    const marks = [
-      { role: "assistant", content, elsewhere: "Sales report", change: "d-1" },
-      { role: "assistant", content, undone: true, change: "d-2" },
-      { role: "user", content, undone: true, change: "d-2" },
-      { role: "user", content, elsewhere: "Sales report", change: "d-1" },
-    ];
     expect(mockSymbols.streamChat.mock.calls[0][0].messages.slice(0, 4)).toEqual(marks);
     expect(store.nodeTurns().slice(0, 4)).toEqual(marks);
   });
@@ -4370,7 +4439,7 @@ describe("useAiStore - undo that", () => {
     mockSymbols.diffStore.currentDiff = { diff_id: "d", session_id: "s", flow_id: 1 };
     await store.sendMessage("undo that");
     const { id } = store.messages[1];
-    expect(store.messages[1].content).toBe("This proposal is not applied yet. Reject it?");
+    expect(store.messages[1].content).toBe("This change is not applied yet. Reject it?");
 
     await store.takeBack(id);
     expect(store.messages[1].undoOfferDone).toBeUndefined();
@@ -4475,6 +4544,20 @@ describe("useAiStore - a follow-up while a proposal waits", () => {
     expect(session).toBe("s");
     expect(prompt).toContain("still waiting for review");
     expect(context.asked).toBe("yes please, connect it to the totals");
+  });
+
+  it("leaves that change waiting when the follow-up's run is taken back", async () => {
+    const store = _withProvider();
+    useAiSettingsStore().selectedAgentSurface = "agent_complex";
+    mockSymbols.sessionForFollowup.mockReturnValue("s");
+    await store.sendMessage("yes please, connect it to the totals");
+    expect(store.promotionBanner?.waitingDiffId).toBe("d");
+
+    mockSymbols.agentSession.id = "s";
+    mockSymbols.diffStore.waitingDiffs = [{ diff_id: "d", session_id: "s", flow_id: 1 }];
+    mockSymbols.rejectDiff.mockClear();
+    await store.undoPromotion();
+    expect(mockSymbols.rejectDiff).not.toHaveBeenCalled();
   });
 
   it("starts anew on the default surface, or when another run made the proposal", async () => {

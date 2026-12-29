@@ -41,7 +41,7 @@
                 @dragover.prevent
                 @drop="onDrop(index)"
               >
-                {{ col_schema.name }} ({{ col_schema.data_type }})
+                {{ col_schema.name }} ({{ describeDataType(col_schema.data_type) }})
               </li>
             </div>
             <ContextMenu
@@ -77,6 +77,7 @@ import { useNodeSettings } from "../../../../../composables/useNodeSettings";
 import ContextMenu from "../pivot/ContextMenu.vue";
 import SettingsSection from "../pivot/SettingsSection.vue";
 import GenericNodeSettings from "../../../baseNode/genericNodeSettings.vue";
+import { describeDataType } from "../../../../../utils/geometry";
 
 const nodeStore = useNodeStore();
 const nodeRecordId = ref<null | NodeRecordId>(null);

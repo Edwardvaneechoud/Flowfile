@@ -225,7 +225,7 @@ async def inline_action(
     provider = resolve(db, current_user.id, provider=body.provider, model=body.model, surface=SURFACE)
     local = provider.name == LOCAL_PROVIDER_ID
     values = may_send_values(body.send_values, provider)
-    kept = await asyncio.to_thread(kept_columns, db, flow)
+    kept = await asyncio.to_thread(kept_columns, db, flow, current_user.id)
     ctx = render_prompt_context(
         flow,
         [body.node_id],
@@ -238,6 +238,7 @@ async def inline_action(
         local=local,
         send_values=values,
         kept_columns=kept,
+        whole_lists=body.action == "regenerate_code",
     )
 
     node_label = getattr(node, "name", None) or node_type or f"node-{body.node_id}"

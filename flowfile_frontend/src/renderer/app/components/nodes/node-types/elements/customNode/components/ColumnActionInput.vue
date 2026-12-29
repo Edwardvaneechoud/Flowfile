@@ -23,7 +23,7 @@
             :value="column.name"
           >
             <span>{{ column.name }}</span>
-            <span class="column-type">{{ column.data_type }}</span>
+            <span class="column-type">{{ describeDataType(column.data_type) }}</span>
           </el-option>
         </el-select>
       </div>
@@ -47,7 +47,7 @@
             :value="column.name"
           >
             <span>{{ column.name }}</span>
-            <span class="column-type">{{ column.data_type }}</span>
+            <span class="column-type">{{ describeDataType(column.data_type) }}</span>
           </el-option>
         </el-select>
       </div>
@@ -65,7 +65,7 @@
           @click="handleColumnClick(index, column.name, $event)"
           @contextmenu.prevent="openContextMenu(column.name, $event)"
         >
-          {{ column.name }} ({{ column.data_type }})
+          {{ column.name }} ({{ describeDataType(column.data_type) }})
         </li>
       </ul>
     </div>
@@ -135,6 +135,7 @@ import { ElIcon } from "element-plus";
 import { Delete } from "@element-plus/icons-vue";
 import type { ColumnActionInputComponent, ColumnActionRow } from "../interface";
 import type { FileColumn } from "../../../../baseNode/nodeInterfaces";
+import { describeDataType } from "../../../../../../utils/geometry";
 
 interface ColumnActionValue {
   rows: ColumnActionRow[];

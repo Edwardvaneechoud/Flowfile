@@ -11,7 +11,6 @@ can only agree. No data is read.
 
 from __future__ import annotations
 
-import re
 from collections.abc import Sequence
 from typing import Any, Literal
 
@@ -20,46 +19,26 @@ from flowfile_core.flowfile.flow_data_engine.formula_entries import FORMULA_CAST
 SchemaTrust = Literal["full", "names", "none"]
 """How far the input columns are known: names and types, names only (a staged step's prediction), or not at all."""
 
-_CAST_ADVICE = (
-    f"Type conversions are {', '.join(f'``{name}``' for name in FORMULA_CASTS)}: never ``to_int``, "
-    "``to_int64``, ``to_float64`` or a Polars ``.cast(...)``."
+DATE_ADVICE = (
+    "``to_date([c], '%d/%m/%Y')`` takes a format and reads ``25/04/2026``; text that does not fit it silently "
+    "becomes missing, so for a column with mixed formats write ``coalesce(to_date([c]), to_date([c], '%d/%m/%Y'))``. "
+    "Say so when some values fit none. ``year``, ``month`` and ``day`` read a date, never text: "
+    "``year(to_date([c]))``."
 )
-_WRITING_ADVICE = (
-    "Text replacement is ``replace([col], 'old', 'new')``. A column is ``[column name]``, never ``pl.col(...)``."
-)
-_IF_ADVICE = (
-    "A condition is written ``if [c] = 'x' then 'a' elseif [c] = 'y' then 'b' else [c] endif``: every ``if`` has "
-    "its ``then`` and ends with ``endif``, and there is no ``if(cond, a, b)``."
-)
-_CONTAINS_ADVICE = "Text is searched with ``contains([email], '@')``, never ``[email] contains '@'``."
-_DATE_ADVICE = (
-    "``to_date([c], '%d/%m/%Y')`` takes a format; text that does not fit it silently becomes missing, so for a "
-    "column with mixed formats write ``coalesce(to_date([c]), to_date([c], '%d/%m/%Y'))``. ``year``, ``month`` and "
-    "``day`` read a date, never text: ``year(to_date([c]))``."
-)
+"""How text becomes a date in a formula, and what happens to text that fits no format."""
 
-FORMULA_PITFALLS = f"{_CAST_ADVICE} {_WRITING_ADVICE} {_IF_ADVICE} {_CONTAINS_ADVICE} {_DATE_ADVICE}"
+FORMULA_PITFALLS = (
+    f"Type conversions are {', '.join(f'``{name}``' for name in FORMULA_CASTS)}: never ``to_int``, "
+    "``to_int64``, ``to_float64`` or a Polars ``.cast(...)``. Text replacement is "
+    "``replace([col], 'old', 'new')``. A column is ``[column name]``, never ``pl.col(...)``. "
+    "A condition is written ``if [c] = 'x' then 'a' elseif [c] = 'y' then 'b' else [c] endif``: every ``if`` has "
+    "its ``then`` and ends with ``endif``, and there is no ``if(cond, a, b)``. "
+    f"Text is searched with ``contains([email], '@')``, never ``[email] contains '@'``. {DATE_ADVICE}"
+)
 """The mistakes a model makes most in a formula; shown with the function list and with a refusal."""
 
-_ADVICE_FOR: tuple[tuple[str, re.Pattern[str]], ...] = (
-    (_IF_ADVICE, re.compile(r"\b(if|then|else|elseif|elif|endif|iif|ifnull|case|when|otherwise)\b", re.I)),
-    (_CONTAINS_ADVICE, re.compile(r"\b(contains|like|ilike)\b|\.str\.", re.I)),
-    (_DATE_ADVICE, re.compile(r"date|strptime|\b(year|month|day|week|quarter)\b|\.dt\.|%[dmyYHMS]", re.I)),
-    (
-        _CAST_ADVICE,
-        re.compile(r"\bto_(?!date)\w+|\bcast\b|astype|\b(int|float|str|bool)\s*\(|conversion|convert", re.I),
-    ),
-    (_WRITING_ADVICE, re.compile(r"\bpl\.|\bcol\s*\(|replace|\.str\.|\.dt\.", re.I)),
-)
-
-
-def formula_advice(*texts: str) -> str:
-    """The lines of :data:`FORMULA_PITFALLS` that fit ``texts`` (the formulas that failed and what was said of
-    them); all of them when none fits, since an error that names nothing known may be any of them."""
-    read = " ".join(text for text in texts if text)
-    fitting = [advice for advice, pattern in _ADVICE_FOR if pattern.search(read)]
-    return " ".join(fitting) if fitting else FORMULA_PITFALLS
-
+_ADVISED = ("parse", "type")
+"""The kinds of problem a refusal answers with :data:`FORMULA_PITFALLS`."""
 
 EVERY_ENTRY = (
     "When a Formula node has several entries, check every entry's syntax and function names, not only the one an "
@@ -127,23 +106,10 @@ def formula_refusal(
     lines.extend(f"- {line}" for _kind, line in problems)
     if any(kind == "missing_column" for kind, _line in problems) and columns:
         lines.append(f"Input columns: {', '.join(f'[{c.column_name}]' for c in columns)}.")
-    advice = _advice_for_problems(problems, [getattr(entry, "function", "") or "" for entry in entries])
-    if advice:
-        lines.append(advice)
+    if any(kind in _ADVISED for kind, _line in problems):
+        lines.append(FORMULA_PITFALLS)
     lines.append("Send the node again with every listed formula corrected, and the other entries as they were.")
     return "\n".join(lines)
-
-
-def _advice_for_problems(problems: Sequence[tuple[str, str]], expressions: Sequence[str]) -> str | None:
-    """How a formula is written, for the problems found: every pitfall that fits a formula that does not parse, and
-    for a type error only the lines its own words call for (a ``year`` of text gets the date line)."""
-    said = [line for _kind, line in problems]
-    if any(kind == "parse" for kind, _line in problems):
-        return formula_advice(*expressions, *said)
-    if any(kind == "type" for kind, _line in problems):
-        fitting = [advice for advice, pattern in _ADVICE_FOR if pattern.search(" ".join(said))]
-        return " ".join(fitting) or None
-    return None
 
 
 def predicate_refusal(expression: str, columns: Sequence[Any] | None, *, trust: SchemaTrust = "full") -> str | None:
@@ -162,9 +128,8 @@ def predicate_refusal(expression: str, columns: Sequence[Any] | None, *, trust: 
     lines = [f"The formula cannot run: {issue.message}"]
     if issue.kind == "missing_column" and columns:
         lines.append(f"Input columns: {', '.join(f'[{c.column_name}]' for c in columns)}.")
-    advice = _advice_for_problems([(issue.kind, issue.message)], [expression])
-    if advice:
-        lines.append(advice)
+    if issue.kind in _ADVISED:
+        lines.append(FORMULA_PITFALLS)
     return "\n".join(lines)
 
 
@@ -203,9 +168,7 @@ def multi_field_refusal(settings: Any, columns: Sequence[Any] | None, *, trust: 
     except ValueError:
         written = None
     if written is not None and written.kind == "parse":
-        lines = [f"The formula cannot run: {written.message}"]
-        advice = _advice_for_problems([(written.kind, written.message)], [formula])
-        return "\n".join([*lines, advice] if advice else lines)
+        return f"The formula cannot run: {written.message}\n{FORMULA_PITFALLS}"
     schema = _polars_schema(columns) if columns else None
     if schema is None or trust == "none":
         return None
@@ -237,9 +200,8 @@ def multi_field_refusal(settings: Any, columns: Sequence[Any] | None, *, trust: 
         'Apply it only to the columns it fits: name them in `selected_columns` with `selection_mode` "list", '
         'or pick their type with `selection_mode` "data_type".'
     )
-    advice = _advice_for_problems([(kind, message) for _name, kind, message in failed], [formula])
-    if advice:
-        lines.append(advice)
+    if any(kind in _ADVISED for _name, kind, _message in failed):
+        lines.append(FORMULA_PITFALLS)
     return "\n".join(lines)
 
 
@@ -266,18 +228,17 @@ def rename_formula_refusal(settings: Any) -> str | None:
     lines = [f"The formula cannot run: {issue.message}"]
     if issue.kind == "missing_column":
         lines.append("A Dynamic rename formula reads only `[column_name]`, each column's current name.")
-    advice = _advice_for_problems([(issue.kind, issue.message)], [formula])
-    if advice:
-        lines.append(advice)
+    if issue.kind in _ADVISED:
+        lines.append(FORMULA_PITFALLS)
     return "\n".join(lines)
 
 
 __all__ = [
     "EVERY_ENTRY",
+    "DATE_ADVICE",
     "FORMULA_PITFALLS",
     "SchemaTrust",
     "MULTI_FIELD_EMPTY",
-    "formula_advice",
     "formula_problems",
     "formula_refusal",
     "multi_field_refusal",

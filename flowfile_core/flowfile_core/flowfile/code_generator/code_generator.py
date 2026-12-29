@@ -49,7 +49,7 @@ from flowfile_core.flowfile.flow_data_engine.hierarchy import (
     hierarchy_function_name,
     hierarchy_node_id_casts,
 )
-from flowfile_core.flowfile.flow_data_engine.polars_code_parser import PolarsCodeParser, function_form
+from flowfile_core.flowfile.flow_data_engine.polars_code_parser import PolarsCodeParser, function_form, uses_geopolars
 from flowfile_core.flowfile.flow_graph import FlowGraph
 from flowfile_core.flowfile.flow_node.flow_node import FlowNode
 from flowfile_core.flowfile.param_types import coerce_param_value
@@ -59,16 +59,19 @@ from flowfile_core.flowfile.util.execution_orderer import compute_execution_plan
 from flowfile_core.flowfile.util.skip_rules import classify_graph, is_error_ish, uses_any_rule
 from flowfile_core.notebook.compare import strip_outer_parens
 from flowfile_core.schemas import input_schema, transform_schema
+from shared.dtype_utils import dtype_text
 from shared.excel_writer import resolve_excel_write_mode
 from shared.path_utils import DirectoryScanUnsupportedError, assert_directory_scan_supported
 
-# repr() leaves nested dtype names bare ('List(Int64)'); qualify them for a module importing only pl.
+# dtype_text leaves dtype names bare ('List(Int64)'); qualify them for a module importing only pl, never inside quotes.
 _POLARS_DTYPE_NAMES = sorted((name for name in dir(pl.datatypes) if name[:1].isupper()), key=len, reverse=True)
-_DTYPE_NAME_RE = re.compile(r"\b(" + "|".join(_POLARS_DTYPE_NAMES) + r")\b")
+_DTYPE_NAME_RE = re.compile(
+    r"""'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*"|\b(""" + "|".join(_POLARS_DTYPE_NAMES) + r")\b"
+)
 
 
 def _render_polars_dtype(dtype) -> str:
-    return _DTYPE_NAME_RE.sub(r"pl.\1", repr(dtype))
+    return _DTYPE_NAME_RE.sub(lambda m: f"pl.{m[1]}" if m[1] else m[0], dtype_text(dtype))
 
 
 # Emitted once for a flow with formula gates; mirrors flow_graph.execution._gate_formula_matches.
@@ -253,6 +256,7 @@ _SANDBOX_NAMESPACE_IMPORTS = {
     "base64": "import base64",
     "decimal": "import decimal",
     "time": "import time",
+    "geo": "import geopolars as geo",
 }
 
 
@@ -278,7 +282,7 @@ def _sandbox_import_table() -> dict[str, str]:
     return {
         name: _sandbox_import(name, value)
         for name, value in PolarsCodeParser().safe_globals.items()
-        if name not in ("__builtins__", "pl") and not hasattr(builtins, name)
+        if name not in ("__builtins__", "pl", "geo") and not hasattr(builtins, name)
     }
 
 
@@ -290,7 +294,10 @@ def _sandbox_imports(code: str) -> set[str]:
     except SyntaxError:
         return set()
     table = _sandbox_import_table()
-    return {table[node.id] for node in ast.walk(tree) if isinstance(node, ast.Name) and node.id in table}
+    imports = {table[node.id] for node in ast.walk(tree) if isinstance(node, ast.Name) and node.id in table}
+    if uses_geopolars(code):  # covers `.geo` on an expression too, which exists only once the package is imported
+        imports.add(_SANDBOX_NAMESPACE_IMPORTS["geo"])
+    return imports
 
 
 def _legacy_polars_code_body(code: str) -> tuple[list[str], str | None]:
@@ -1614,6 +1621,14 @@ class FlowGraphCodeConverter(
             return None
         return dropped or None
 
+    @staticmethod
+    def _select_casts(row: transform_schema.SelectInput) -> bool:
+        """Whether a select row's export casts the column. An extension type, such as a geometry's, is never a type
+        someone picked: the row repeats the one its column has."""
+        if not row.data_type or row.data_type.startswith("Extension("):
+            return False
+        return bool(row.data_type_change or row.is_altered)
+
     def _emit_select_chain(self, settings: input_schema.NodeSelect, var_name: str, input_df: str) -> None:
         """A ``keep_missing`` select over an unknown input as ``.drop()``, ``.rename()`` and a cast, in that order.
 
@@ -1627,7 +1642,7 @@ class FlowGraphCodeConverter(
         casts = [
             f"{self.framework}.col({self._py_str(row.new_name)}).cast({self._get_polars_dtype(row.data_type)})"
             for row in rows
-            if row.keep and (row.data_type_change or row.is_altered) and row.data_type
+            if row.keep and self._select_casts(row)
         ]
         chain = ""
         if drops:
@@ -1667,7 +1682,7 @@ class FlowGraphCodeConverter(
                 else:
                     expr = col
 
-                if (select_input.data_type_change or select_input.is_altered) and select_input.data_type:
+                if self._select_casts(select_input):
                     polars_dtype = self._get_polars_dtype(select_input.data_type)
                     expr = f"{expr}.cast({polars_dtype})"
 
@@ -1685,9 +1700,27 @@ class FlowGraphCodeConverter(
             # Nothing selected -> transparent passthrough; remap and emit nothing.
             self.node_var_mapping[settings.node_id] = input_df
 
+    def _geometry_as_text(self, node_id: int) -> str:
+        """The ``.with_columns(...)`` that turns the node's geometry inputs into text, as the worker's writers do."""
+        columns = []
+        for name, data_type in (self._input_column_types(node_id) or {}).items():
+            kind = data_type.split("'", 2)[1] if data_type.startswith("Extension('geoarrow.") else None
+            column = f"pl.col({self._py_str(name)})"
+            if kind == "geoarrow.wkt":
+                columns.append(f"{column}.ext.storage()")
+            elif kind == "geoarrow.wkb":
+                columns.append(f'{column}.ext.storage().bin.encode("hex")')
+            elif kind is not None:
+                self.imports.add(_SANDBOX_NAMESPACE_IMPORTS["geo"])
+                shape = f"geo.to_polygon({column})" if kind == "geoarrow.box" else column
+                columns.append(f"geo.to_wkt({shape}).ext.storage().alias({self._py_str(name)})")
+        return f".with_columns({', '.join(columns)})" if columns else ""
+
     def _handle_output(self, settings: input_schema.NodeOutput, var_name: str, input_vars: dict[str, str]) -> None:
         input_df = input_vars.get("main", "df")
         output_settings = settings.output_settings
+        if output_settings.file_type in ("csv", "excel"):
+            input_df += self._geometry_as_text(settings.node_id)
 
         if output_settings.file_type == "csv":
             self._add_code(f"{input_df}.sink_csv(")

@@ -54,7 +54,7 @@
                 <i class="fa-solid fa-circle-info"></i>
                 <div class="info-body">
                   <p><strong>AI is not open to you on this server</strong></p>
-                  <p>An administrator has not given you access to AI on this server.</p>
+                  <p>{{ NOT_ALLOWED_TEXT }}</p>
                 </div>
               </div>
               <div v-if="ownKeys.length" class="own-keys" data-testid="ai-not-allowed-keys">
@@ -95,6 +95,7 @@ import { computed, onMounted, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { ElButton, ElMessage } from "element-plus";
 import SettingsTabBar from "../../components/settings/SettingsTabBar.vue";
+import { NOT_ALLOWED_TEXT } from "../../features/ai/frame/aiError";
 import { useAiSettingsStore } from "../../stores/ai-settings-store";
 import { useAuthStore } from "../../stores/auth-store";
 import AssistantPanel from "./AssistantPanel.vue";

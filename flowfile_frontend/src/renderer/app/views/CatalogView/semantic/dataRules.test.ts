@@ -11,6 +11,7 @@ import {
   ruleKindsFor,
   rulesOf,
   rulesSummary,
+  runNote,
 } from "./dataRules";
 import { displayValue } from "./semanticFormat";
 
@@ -158,6 +159,21 @@ describe("results", () => {
     expect(rulesSummary(rules, found)).toBe("1 of 2 rules pass");
     expect(rulesSummary(rules, { [ruleKey("amount", rules[0].rule)]: result({}) })).toBe(
       "1 of 2 rules pass · 1 not run yet",
+    );
+  });
+});
+
+describe("runNote", () => {
+  const ran = (skipped: string | null, results: DataRuleResult[]) => [
+    { table_id: -7, skipped, results },
+  ];
+
+  it("says why no result is shown, and when the results are not kept", () => {
+    expect(runNote({ run_id: "r", tables: ran(null, [result({ table_id: -7 })]) }, -7)).toBeNull();
+    expect(runNote({ run_id: null, tables: [] }, -7)).toMatch(/^No accepted rules to run/);
+    expect(runNote({ run_id: null, tables: ran("It is virtual", []) }, -7)).toBe("It is virtual");
+    expect(runNote({ run_id: null, tables: ran(null, [result({ table_id: -7 })]) }, -7)).toBe(
+      "Only you see these results: the catalog did not keep them.",
     );
   });
 });

@@ -17,12 +17,15 @@ import asyncio
 import dataclasses
 import logging
 from collections.abc import AsyncIterator, Iterable
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
 from flowfile_core.ai import audit as audit_module
 from flowfile_core.ai import data_rule, diff_checks, node_policy, safety, sessions
 from flowfile_core.ai import diff as diff_module
 from flowfile_core.ai.call import ask_model
+from flowfile_core.ai.context.builder import holds_formula
+from flowfile_core.ai.place_record import source, type_name
 from flowfile_core.ai.providers.base import Message, Provider, ToolCall
 from flowfile_core.ai.tools import availability, step_menu
 from flowfile_core.ai.tools.classification import classify_node_type
@@ -38,7 +41,9 @@ from flowfile_core.ai.tools.meta_ops import (
     PICK_UPSTREAM_TOOL_NAME,
     VERIFY_COMPLETION_TOOL_NAME,
 )
+from flowfile_core.ai.tools.predictor import ZeroRowBudget
 from flowfile_core.ai.tools.registry import get_staged_fill_inner_field_name
+from flowfile_core.schemas.input_schema import NodeCatalogReader
 
 from . import plan_ledger
 from ._internal import (
@@ -79,10 +84,12 @@ from .messages import (
     _history_for_call,
     _refresh_system_prompt_for_stage,
     _staged_upstream_samples,
+    _with_chat_once,
+    told_with_step,
 )
 from .rationale import _arg_summary, _capture_rationale, _looks_like_question
 from .recovery import _recover_textual_tool_call
-from .staged_schemas import _collect_staged_upstream_schemas
+from .staged_schemas import _collect_staged_upstream_schemas, kept_with_staged, predict_again_below, staged_inputs
 
 if TYPE_CHECKING:
     from flowfile_core.flowfile.flow_graph import FlowGraph
@@ -98,7 +105,7 @@ _CLASSIFY_INTENT_NAME = CLASSIFY_INTENT_TOOL_NAME
 _PICK_NODE_TYPE_NAME = PICK_NODE_TYPE_TOOL_NAME
 _VERIFY_COMPLETION_NAME = VERIFY_COMPLETION_TOOL_NAME
 
-# Substring scan against ``session.user_prompt``. A match releases the
+# Substring scan against the person's own words (:func:`_typed_words`). A match releases the
 # source-only-add backstop (user explicitly named integration).
 _WIRING_INTENT_KEYWORDS: tuple[str, ...] = (
     "connect",
@@ -127,6 +134,12 @@ def _update_last_added_source(
     session.last_added_source = None
 
 
+def _typed_words(session: sessions.AgentSession) -> str:
+    """What the person typed for this run, the reason of their last rejection too. Never ``session.user_prompt``: it
+    frames the chat in the app's words, and a guess at what the person asked for would read those."""
+    return "\n".join(part for part in (session.person_words(), session.last_rejection) if part)
+
+
 def _should_force_other_after_source_add(
     session: sessions.AgentSession,
     op_kind: str,
@@ -137,7 +150,7 @@ def _should_force_other_after_source_add(
         return False
     if session.last_added_source is None:
         return False
-    user_text = (session.user_prompt or "").lower()
+    user_text = _typed_words(session).lower()
     if any(kw in user_text for kw in _WIRING_INTENT_KEYWORDS):
         return False
     return True
@@ -404,17 +417,78 @@ class _RejectedLiveApply(Exception):
         self.result = result
 
 
-def _kept_by_reader(flow: FlowGraph, result: Any) -> frozenset[str]:
+def _kept_by_reader(flow: FlowGraph, result: Any, user_id: int | None) -> frozenset[str]:
     """The column names kept from AI that a Read from Catalog step this call added or changed brings into the run."""
     if result.status == "rejected":
         return frozenset()
     payload = result.staged_node_payload or {}
     if payload.get("node_type") == "catalog_reader":
-        return data_rule.kept_columns_of_reader(payload.get("new_settings") or payload.get("settings") or {})
+        settings = payload.get("new_settings") or payload.get("settings") or {}
+        return data_rule.kept_columns_of_reader(settings, user_id)
     node = flow.get_node(result.node_id) if not payload and result.node_id is not None else None
     if node is None or node.node_type != "catalog_reader":
         return frozenset()
-    return data_rule.flow_kept_columns(flow)
+    return data_rule.flow_kept_columns(flow, user_id)
+
+
+def _take_kept(session: sessions.AgentSession, flow: FlowGraph, result: Any = None) -> None:
+    """Add to ``session.kept_columns`` what the run's own steps bring into it, before a reply is told to the model:
+    the columns kept from AI that a Read from Catalog step reads, all of them where the table is kept whole, and
+    every name a staged step derives from a kept one. Without a ``result`` the steps staged so far are read, since a
+    follow-up and a resume set the session's kept columns from the canvas alone."""
+    results = [result]
+    if result is None:
+        results = [
+            ToolExecutionResult(
+                status="staged",
+                tool_name=entry.tool_name,
+                staged_node_payload=entry.staged_node_payload,
+                predicted_output_schema=entry.staged_node_payload.get("predicted_output_schema"),
+            )
+            for entry in session.staged_results
+        ]
+    kept = set(session.kept_columns)
+    for each in results:
+        of_reader = _kept_by_reader(flow, each, session.user_id)
+        if data_rule.columns_not_known(of_reader):
+            of_reader |= {c["name"] for c in each.predicted_output_schema or [] if c.get("name")}
+        kept |= of_reader
+    session.kept_columns = sorted(kept_with_staged(session, flow, kept, result))
+
+
+def _staged_source_name(staged: dict[str, Any], user_id: int | None) -> dict[str, Any]:
+    """How the run's record names the source a staged step reads: the file, the catalog table with its id, or for
+    any other source the step's display name, as a step of the canvas is named; its settings may hold data values."""
+    settings = staged.get("settings") or {}
+    if staged.get("node_type") == "read":
+        received = settings.get("received_file") or {}
+        if name := Path(str(received.get("path") or received.get("name") or "")).name:
+            return source(name, "file")
+    if staged.get("node_type") == "catalog_reader":
+        reader = NodeCatalogReader.model_validate(settings)
+        name = reader.catalog_full_table_name or node_policy.catalog_table_name(reader, user_id)
+        if name:
+            table_id = reader.catalog_table_id
+            return {**source(name, "table"), **({"id": table_id} if table_id is not None else {})}
+    return source(type_name(staged.get("node_type")), "node")
+
+
+def _note_staged_source(session: sessions.AgentSession, staged: dict[str, Any] | None, result: Any) -> None:
+    """Keep on the session, for the run's record, what a reply on a staged source step told, whatever the step's kind:
+    how many of its columns, how many of them kept back, and how many rows a preview showed. That source is on no
+    canvas, so no source of the flow stands for it."""
+    names = {c["name"] for c in result.predicted_output_schema or [] if c.get("name")}
+    rows = int(result.extra.get("sample_rows") or 0)
+    if result.status == "rejected" or not (names or rows) or not staged:
+        return
+    if staged.get("kind") == "modification" or not step_menu.is_source(staged.get("node_type") or ""):
+        return
+    entry = _staged_source_name(staged, session.user_id)
+    key = f"{entry['kind']}:{_payload_node_id(staged) if entry['kind'] == 'node' else entry['name']}"
+    back = len(names & set(session.kept_columns))
+    before = session.staged_sources.get(key, {}).get("rows_sampled", 0)
+    told = {"columns": len(names) - back, "columns_kept_back": back, "rows_sampled": before + rows}
+    session.staged_sources[key] = {**entry, **told}
 
 
 def _dispatch_tool_call(**kwargs: Any) -> tuple[Any, Any]:
@@ -468,91 +542,18 @@ def _applied_summary(session: sessions.AgentSession) -> list[dict[str, Any]]:
     ]
 
 
-def _checked(graph_diff: Any, flow: FlowGraph, user_id: int, values: bool = True) -> str:
-    """Put on ``graph_diff`` what the person should know before accepting it, and answer the app's own sentence on
-    what the change does. Reads the sources of a change that joins, so it runs in a thread; never raises.
-
-    With ``values`` false the sentence names steps and files only: it goes back to a model as chat history, and the
-    settings of a step of the canvas hold values that model was not shown.
-    """
-    try:
-        _recheck_readers(graph_diff, flow)
-    except Exception:  # noqa: BLE001
-        logger.warning("planner: readers of a changed step in %s were not checked", graph_diff.diff_id, exc_info=True)
-    try:
-        graph_diff.warnings.extend(diff_module.stranded_warnings(flow, graph_diff))
-    except Exception:  # noqa: BLE001
-        logger.warning("planner: stranded steps of change %s could not be read", graph_diff.diff_id, exc_info=True)
-    diff_checks.add_warnings(graph_diff, flow, user_id)
-    try:
-        return diff_checks.summary(graph_diff, flow, values=values)
-    except Exception:  # noqa: BLE001
-        logger.warning("planner: change %s could not be summarised", graph_diff.diff_id, exc_info=True)
-        return ""
-
-
-def _recheck_readers(graph_diff: Any, flow: FlowGraph) -> None:
-    """Predict again every added step that reads, directly or through other added steps, from a step the run
-    changed after staging it (``restaged`` on its settings' payload, kept by the bundler as ``restaged_node_ids``).
-
-    Such a step was checked against the columns the changed step had before. Its predicted columns are replaced,
-    a ``will_fail`` it carried is dropped, and one is added when it cannot run over the columns it gets now. A step
-    whose inputs are not all known is left with no predicted columns and no warning.
-    """
-    from flowfile_core.ai.agents.planner.staged_schemas import _staged_dict_to_flowfile_column
-    from flowfile_core.ai.tools.predictor import _resolve_upstream_schemas, predict_schema_checked, schema_to_dict_list
-    from flowfile_core.schemas.schemas import get_settings_class_for_node_type
-
-    changed = set(graph_diff.restaged_node_ids)
-    if not changed:
-        return
-    predicted: dict[int, list[Any]] = {}
-    for add in graph_diff.additions:
-        node_id = add.settings.get("node_id")
-        context = add.insertion_context
-        ids = [*context.upstream_node_ids, *([context.right_input_node_id] if context.right_input_node_id else [])]
-        if not any(uid in changed for uid in ids):
-            columns = [_staged_dict_to_flowfile_column(c.model_dump()) for c in add.predicted_output_schema or []]
-            if columns and isinstance(node_id, int):
-                predicted[node_id] = columns
-            continue
-        changed.add(node_id)
-        graph_diff.warnings = [w for w in graph_diff.warnings if not (w.node_id == node_id and w.kind == "will_fail")]
-        add.predicted_output_schema = None
-        settings_cls = get_settings_class_for_node_type(add.node_type)
-        schemas, _ = _resolve_upstream_schemas(flow, ids, staged_schemas=predicted)
-        if settings_cls is None or len(schemas) != len(set(ids)) or not all(schemas.values()):
-            continue
-        columns, problem = predict_schema_checked(
-            add.node_type,
-            settings_cls.model_validate(add.settings),
-            schemas,
-            right_input_node_id=context.right_input_node_id,
-            flow=flow,
-            check_types=True,
-        )
-        if columns:
-            predicted[node_id] = columns
-            add.predicted_output_schema = [
-                diff_module.StagedSchemaColumn.model_validate(c) for c in schema_to_dict_list(columns) or []
-            ]
-        if problem is not None and problem.kind != "unknown":
-            graph_diff.warnings.append(
-                diff_module.DiffWarning(
-                    kind="will_fail", node_id=node_id, message=f"This step will fail: {problem.text}"
-                )
-            )
-
-
 async def _finish(
-    session: sessions.AgentSession, flow: FlowGraph | None = None, *, stopped_early: str | None = None
+    session: sessions.AgentSession,
+    flow: FlowGraph,
+    run_budget: ZeroRowBudget,
+    *,
+    stopped_early: str | None = None,
 ) -> PlannerEvent:
     """The closing event: the staged steps bundled into one diff for review.
 
     ``stopped_early`` is why the run ended before its work was done; the
-    diff is still offered and the event and its rationale say so. Given ``flow``, the diff carries its warnings
-    (:func:`_checked`) and its rationale starts with the app's own sentence on what the change does, then why it
-    stopped early, then the model's words as the model's note.
+    diff is still offered and the event and its rationale say so. The checks, the warnings and the words are put on
+    it by :func:`flowfile_core.ai.diff_checks.finish`, as on a change of the one-call path.
     """
     try:
         graph_diff = diff_module.bundle_staged_results(session.staged_results)
@@ -561,12 +562,6 @@ async def _finish(
         session.touch()
         return PlannerEvent(event="error", payload={"message": f"bundle failed: {exc}"})
 
-    from flowfile_core.ai.agents.one_call import MODEL_NOTE  # one_call imports this package
-
-    words = (session.last_assistant_text or "").strip()
-    stopped = (
-        f"Stopped early: {stopped_early}. The steps staged before that are below for review." if stopped_early else ""
-    )
     graph_diff = graph_diff.model_copy(
         update={
             "session_id": session.session_id,
@@ -575,19 +570,18 @@ async def _finish(
             "surface": session.surface,
         }
     )
-    done = ""
-    if flow is not None:
-        done = await asyncio.to_thread(_checked, graph_diff, flow, session.user_id, session.send_values)
-    if done:
-        # Under the app's sentence, the model's words are marked as the model's, as the one-call path marks them.
-        said = (done, stopped, f"{MODEL_NOTE}{words}" if words else "")
-    else:
-        said = (f"{stopped} {words}".strip(),)
-    rationale = "\n".join(part for part in said if part)[:RATIONALE_MAX_LEN] or None
-    graph_diff.rationale = rationale
+    await asyncio.to_thread(
+        diff_checks.finish,
+        graph_diff,
+        flow,
+        session,
+        model_note=session.last_assistant_text,
+        stopped_early=stopped_early,
+        run_budget=run_budget,
+    )
     diff_id = diff_module.register_diff(graph_diff)
     session.diff_id = diff_id
-    session.rationale = rationale
+    session.rationale = graph_diff.rationale
     session.status = "completed"
     session.touch()
     return PlannerEvent(
@@ -596,7 +590,7 @@ async def _finish(
             "session_id": session.session_id,
             "diff_id": diff_id,
             "op_count": _op_count(graph_diff),
-            "rationale": rationale,
+            "rationale": graph_diff.rationale,
             "diff_payload": graph_diff.model_dump(mode="json"),
             "stopped_early": stopped_early is not None,
             **({"stopped_reason": stopped_early} if stopped_early else {}),
@@ -608,7 +602,8 @@ async def _finish(
 async def _stop(
     session: sessions.AgentSession,
     message: str,
-    flow: FlowGraph | None = None,
+    flow: FlowGraph,
+    run_budget: ZeroRowBudget,
     *,
     explained: bool = False,
     **extra: Any,
@@ -619,7 +614,7 @@ async def _stop(
     words for the person, and with nothing staged the model's last plain explanation follows it.
     """
     if session.staged_results:
-        return await _finish(session, flow, stopped_early=message)
+        return await _finish(session, flow, run_budget, stopped_early=message)
     session.status = "failed"
     session.touch()
     if explained:
@@ -674,7 +669,8 @@ def _names_node(payload: dict[str, Any], node_id: int) -> bool:
 
 def _withdraw_staged_step(session: sessions.AgentSession, node_id: int) -> None:
     """Take a step the session staged out of what it has staged: the step itself and every staged connection that
-    starts or ends at it."""
+    starts or ends at it. A step cut from it since no longer names it as the input it was added on, and is judged
+    again when the change closes."""
     session.staged_results = [
         entry
         for entry in session.staged_results
@@ -683,6 +679,14 @@ def _withdraw_staged_step(session: sessions.AgentSession, node_id: int) -> None:
             or _names_node(entry.staged_node_payload, node_id)
         )
     ]
+    for payload in _staged_steps(session).values():
+        context = payload.get("insertion_context") or {}
+        if node_id in (*(context.get("upstream_node_ids") or []), context.get("right_input_node_id")):
+            payload["restaged"] = True
+            payload.pop("diff_warnings", None)
+        context["upstream_node_ids"] = [uid for uid in context.get("upstream_node_ids") or [] if uid != node_id]
+        if context.get("right_input_node_id") == node_id:
+            context["right_input_node_id"] = None
     session.staged_node_ids = [nid for nid in session.staged_node_ids if nid != node_id]
     if node_id not in session.withdrawn_node_ids:
         session.withdrawn_node_ids.append(node_id)
@@ -698,8 +702,104 @@ def _restage_step(session: sessions.AgentSession, node_id: int, entry: Any) -> N
     session.staged_results.append(entry)
 
 
+def _keep_staged(session: sessions.AgentSession, tool_name: str, result: ToolExecutionResult) -> None:
+    """Take a call's result into what the session has staged: a new entry, a step staged again in the place it had, a
+    step or a change taken back; nothing for a result that stages nothing."""
+    withdrawn = result.extra.get("withdrawn_node_id")
+    restaged = result.extra.get("restaged_node_id")
+    reverted = result.extra.get("reverted_node_id")
+    if isinstance(reverted, int):
+        session.staged_results = [
+            entry
+            for entry in session.staged_results
+            if entry.tool_name != _UPDATE_NAME or entry.staged_node_payload.get("node_id") != reverted
+        ]
+    elif isinstance(withdrawn, int):
+        # A step of this session that was never on the canvas: it leaves the staged work, no deletion.
+        _withdraw_staged_step(session, withdrawn)
+    elif result.staged_node_payload is not None:
+        again = isinstance(restaged, int)
+        entry = diff_module.StagedToolEntry(
+            tool_name=result.tool_name if again else tool_name,
+            audit_id=result.audit_id,
+            staged_node_payload=result.staged_node_payload,
+        )
+        if again:
+            _restage_step(session, restaged, entry)
+        else:
+            session.staged_results.append(entry)
+
+
+def _changed_step(result: ToolExecutionResult) -> int | None:
+    """The step whose settings an ``update_node_settings`` call changed, staged or applied, or changed back."""
+    restaged = result.extra.get("restaged_node_id")
+    return restaged if isinstance(restaged, int) else result.node_id
+
+
+def _step_of(call: ToolCall, result: ToolExecutionResult) -> str | None:
+    """The kind of step a tool reply is about, for what is told with that step alone: the step a refused add
+    names, or the one ``describe_step`` answered; ``None`` for any other reply."""
+    if call.name == step_menu.DESCRIBE_STEP:
+        asked = (call.arguments or {}).get("node_type")
+        described = result.status != "rejected" and isinstance(asked, str)
+        return asked.strip().removeprefix(_ADD_PREFIX).removeprefix("add_") if described else None
+    if call.name.startswith(_ADD_PREFIX) and result.status == "rejected":
+        return call.name.removeprefix(_ADD_PREFIX)
+    return None
+
+
+_UPDATE_NAME = "flowfile.graph.update_node_settings"
+_FORMULA_SETTINGS = frozenset({"function", "functions", "multi_field_formula_input", "filter_input", "gate_input"})
+"""The settings of a step that hold text in the formula language, or may."""
+
+
+def _wrote_formula(call: ToolCall, result: ToolExecutionResult) -> bool:
+    """Whether ``call`` placed or changed a step with text in the formula language, read from what was staged; a
+    refused change stages nothing, so there the settings it named are read, and a filter or a gate among them counts
+    whatever its mode."""
+    if call.name != _UPDATE_NAME and not call.name.startswith(_ADD_PREFIX):
+        return False
+    payload = result.staged_node_payload if isinstance(result.staged_node_payload, dict) else {}
+    if payload:
+        node_type = payload.get("node_type") or result.tool_name.removeprefix(_ADD_PREFIX)
+        return holds_formula(node_type, payload.get("new_settings") or payload.get("settings") or {})
+    settings = (call.arguments or {}).get("settings")
+    return call.name == _UPDATE_NAME and isinstance(settings, dict) and not _FORMULA_SETTINGS.isdisjoint(settings)
+
+
+def _with_step_help(
+    session: sessions.AgentSession, call: ToolCall, result: ToolExecutionResult, tools: list[Any], said: str
+) -> str:
+    """Single-shot's reply ``said`` to ``call`` with what the model needs about the step and does not hold yet.
+
+    A step is described once per call: ``describe_step`` answers one line for a step that has a tool of its own
+    among ``tools`` or that a message of this run describes, and a refused step gets its description only when
+    neither holds. What is told with a kind of step alone follows a reply about that step, once per run: where a
+    new catalog table may go, and the formula functions for a run whose system prompt leaves them out. Those
+    follow the first step that writes a formula, placed or changed, also when it is accepted
+    (:func:`_wrote_formula`): a formula written from memory can pass every check and still give a wrong result, such
+    as a date in another form that becomes missing.
+    """
+    told = [m.content for m in session.messages if m.role != "system"]
+    if call.name == step_menu.DESCRIBE_STEP and result.status != "rejected":
+        again = step_menu.held(str((call.arguments or {}).get("node_type") or ""), tools, told)
+        if again:
+            said = f"status: {result.status} | {again}"
+    elif result.status == "rejected":
+        whole = frozenset(t.name.removeprefix(_ADD_PREFIX) for t in tools if t.name.startswith(_ADD_PREFIX))
+        how = step_menu.help_after(call.name, told, whole)
+        if how:
+            said = f"{said}\n{how}"
+    wrote = _wrote_formula(call, result) or result.refusal_reason == "formula_validation"
+    step = _step_of(call, result) or ("formula" if wrote else None)
+    for more in told_with_step(session, step):
+        if not any(more in (text or "") for text in (said, *(m.content for m in session.messages))):
+            said = f"{said}\n{more}"
+    return said
+
+
 def _newly_stranded(session: sessions.AgentSession, flow: FlowGraph, told: set[int]) -> str | None:
-    """One line for the model naming the steps of the canvas its staged work now leaves without an input and that
+    """One line for the model naming the steps its staged work now leaves without an input and that
     it was not told of yet (``told`` is updated), else ``None``."""
     try:
         stranded = diff_module.stranded_steps(flow, diff_module.bundle_staged_results(session.staged_results))
@@ -712,9 +812,9 @@ def _newly_stranded(session: sessions.AgentSession, flow: FlowGraph, told: set[i
         return None
     named = ", ".join(f"node {node_id}" for node_id in new)
     return (
-        f"note: {named} now has no input and will fail when the flow runs. If a later step of yours connects it "
-        "again, go on; otherwise delete it with flowfile.graph.delete_node when it is no longer needed, or connect "
-        "it to the step it should read from."
+        f"note: {named} now has no input, or fewer than it needs, so a run leaves it out or fails on it. "
+        "If a later step of yours connects it again, go on; otherwise delete it with "
+        "flowfile.graph.delete_node when it is no longer needed, or connect it to the step it should read from."
     )
 
 
@@ -901,7 +1001,10 @@ async def _run_planner_loop(
             payload={"message": "resumed; re-snapshotted graph"},
         )
 
+    if session.staged_results:
+        await asyncio.to_thread(_take_kept, session, flow)
     dry_run_cache = DryRunCache()
+    run_budget = ZeroRowBudget()
     retries_for_step = 0
     # Set when a tool call is rejected this step; routes prose-only
     # follow-ups through the retry budget instead of breaking silently.
@@ -929,7 +1032,7 @@ async def _run_planner_loop(
 
     while True:
         if session.step_count >= session.max_steps:
-            yield await _stop(session, "max_steps reached", flow, max_steps=session.max_steps)
+            yield await _stop(session, "max_steps reached", flow, run_budget, max_steps=session.max_steps)
             return
 
         if session.status == "aborted":
@@ -998,7 +1101,7 @@ async def _run_planner_loop(
         try:
             response = await ask_model(
                 provider,
-                _history_for_call(session.messages) if staged else session.messages,
+                _history_for_call(_with_chat_once(session)) if staged else session.messages,
                 surface=current_surface,
                 user_id=session.user_id,
                 usage=usage,
@@ -1008,7 +1111,7 @@ async def _run_planner_loop(
             )
         except Exception as exc:  # noqa: BLE001 — collapse to a stable reason
             logger.warning("planner provider call failed: %s", exc)
-            yield await _stop(session, f"provider error: {exc}", flow)
+            yield await _stop(session, f"provider error: {exc}", flow, run_budget)
             return
 
         taken_from_plan, followed_plan_step = followed_plan_step, False
@@ -1111,7 +1214,7 @@ async def _run_planner_loop(
                             f"the model answered in words where a step was expected, {max_retries_per_step} times "
                             "in a row"
                         )
-                    yield await _stop(session, err_message, flow, explained=True)
+                    yield await _stop(session, err_message, flow, run_budget, explained=True)
                     return
                 if step_had_rejection:
                     reminder = (
@@ -1260,7 +1363,7 @@ async def _run_planner_loop(
                 # OBJECT wrapper. Coerce to the proper FunctionInput
                 # envelope so the wrap can proceed normally.
                 if picked_type == "formula":
-                    tool_args = _coerce_formula_bare_string_args(tool_args, user_prompt=session.user_prompt)
+                    tool_args = _coerce_formula_bare_string_args(tool_args, user_prompt=session.words_newest_first())
                 inner_field = get_staged_fill_inner_field_name(picked_type)
                 # Wrap inner-shape args under the canonical envelope
                 # field name. Stronger outer-envelope detection than the
@@ -1431,7 +1534,9 @@ async def _run_planner_loop(
             # the predictor's Tier 0a sees them and stops emitting
             # *"upstream not found"* warnings for nodes the agent staged
             # earlier in the same session.
-            extra_upstream_schemas: dict[int, Any] | None = _collect_staged_upstream_schemas(session) or None
+            extra_upstream_schemas: dict[int, Any] | None = (
+                await asyncio.to_thread(_collect_staged_upstream_schemas, session, flow, run_budget=run_budget) or None
+            )
             # The session's own staged steps: one of them may be read, changed or withdrawn like a step of the canvas.
             staged_steps = _staged_steps(session)
 
@@ -1485,6 +1590,7 @@ async def _run_planner_loop(
                     mode=dispatch_mode,  # type: ignore[arg-type]
                     flow=flow,
                     dry_run_cache=dry_run_cache,
+                    run_budget=run_budget,
                     llm_provided_node_id=llm_provided_node_id,
                     audit_meta=audit_meta,
                     staged_offset_index=staged_offset_index,
@@ -1495,6 +1601,7 @@ async def _run_planner_loop(
                     kept_columns=session.kept_columns,
                     staged_steps=staged_steps,
                     staged_changes=_staged_changes(session),
+                    staged_inputs=staged_inputs(session, flow),
                 )
             except Exception as exc:  # noqa: BLE001 — defence in depth
                 logger.exception("tool dispatch raised; treating as rejected")
@@ -1502,10 +1609,10 @@ async def _run_planner_loop(
                     role="tool",
                     tool_call_id=tc.id,
                     name=asked.name,
-                    content=f"dispatch raised: {exc}",
+                    content=data_rule.without_names(f"dispatch raised: {exc}", session.kept_columns),
                 )
                 session.messages.append(tool_msg)
-                last_refusal = str(exc)
+                last_refusal = data_rule.without_names(str(exc), session.kept_columns)
                 yield PlannerEvent(
                     event="tool_call_rejected",
                     payload={
@@ -1520,9 +1627,7 @@ async def _run_planner_loop(
                 )
                 continue
 
-            of_reader = await asyncio.to_thread(_kept_by_reader, flow, result)
-            if of_reader:
-                session.kept_columns = sorted({*session.kept_columns, *of_reader})
+            await asyncio.to_thread(_take_kept, session, flow, result)
 
             # Feed the result back into the conversation so the LLM can correct on retry
             said = _summarise_result_for_llm(result)
@@ -1535,13 +1640,13 @@ async def _run_planner_loop(
                 name=asked.name,
                 content=said,
             )
-            if result.status == "rejected" and session.surface == "agent_complex":
-                how = step_menu.help_after(tc.name, [m.content for m in session.messages if m.role == "tool"])
-                if how:
-                    tool_msg.content = f"{tool_msg.content}\n{how}"
+            if session.surface == "agent_complex":
+                tool_msg.content = _with_step_help(session, tc, result, tool_catalog, tool_msg.content)
             session.messages.append(tool_msg)
             # rows a preview read went to the model, so the run's record counts them
             session.rows_observed += int(result.extra.get("sample_rows") or 0)
+            staged_source = result.staged_node_payload or staged_steps.get(result.node_id)
+            await asyncio.to_thread(_note_staged_source, session, staged_source, result)
 
             if result.status == "rejected":
                 step_had_rejection = True
@@ -1652,6 +1757,10 @@ async def _run_planner_loop(
                 # ``asyncio.to_thread`` so the SSE generator's event loop
                 # stays free.
                 obs = await observe_after_apply(flow, live_node_id)
+                if obs.output_schema:
+                    # the run can tell columns the reply could not predict, a kept one under its new name among them
+                    seen = result.model_copy(update={"predicted_output_schema": obs.output_schema})
+                    await asyncio.to_thread(_take_kept, session, flow, seen)
                 shown_obs = _observation_for_model(obs, session.send_values, session.kept_columns)
                 session.rows_observed += len(shown_obs.sample_rows or [])
                 obs_block = data_rule.without_names(format_observation_block(shown_obs), session.kept_columns)
@@ -1685,6 +1794,7 @@ async def _run_planner_loop(
                                 "was left at the last state that worked"
                             ),
                             flow,
+                            run_budget,
                             explained=True,
                             session_id=session.session_id,
                         )
@@ -2102,36 +2212,11 @@ async def _run_planner_loop(
             if result.status in ("staged", "warned", "applied"):
                 withdrawn = result.extra.get("withdrawn_node_id")
                 restaged = result.extra.get("restaged_node_id")
-                reverted = result.extra.get("reverted_node_id")
-                if isinstance(reverted, int):
-                    session.staged_results = [
-                        entry
-                        for entry in session.staged_results
-                        if entry.tool_name != "flowfile.graph.update_node_settings"
-                        or entry.staged_node_payload.get("node_id") != reverted
-                    ]
-                elif isinstance(withdrawn, int):
-                    # A step of this session that was never on the canvas: it leaves the staged work, no deletion.
-                    _withdraw_staged_step(session, withdrawn)
-                elif isinstance(restaged, int) and result.staged_node_payload is not None:
-                    # A change to a step of this session is the step staged again, in the place it had.
-                    _restage_step(
-                        session,
-                        restaged,
-                        diff_module.StagedToolEntry(
-                            tool_name=result.tool_name,
-                            audit_id=result.audit_id,
-                            staged_node_payload=result.staged_node_payload,
-                        ),
-                    )
-                elif result.staged_node_payload is not None:
-                    session.staged_results.append(
-                        diff_module.StagedToolEntry(
-                            tool_name=tc.name,
-                            audit_id=result.audit_id,
-                            staged_node_payload=result.staged_node_payload,
-                        )
-                    )
+                _keep_staged(session, tc.name, result)
+                if tc.name == _UPDATE_NAME and isinstance(changed_id := _changed_step(result), int):
+                    await asyncio.to_thread(predict_again_below, session, flow, changed_id, run_budget=run_budget)
+                    named = await asyncio.to_thread(kept_with_staged, session, flow, session.kept_columns)
+                    session.kept_columns = sorted(named)
                 if result.staged_node_payload is not None or isinstance(withdrawn, int):
                     left_alone = await asyncio.to_thread(_newly_stranded, session, flow, stranded_told)
                     if left_alone:
@@ -2268,7 +2353,8 @@ async def _run_planner_loop(
         else:
             retries_for_step += 1
             if retries_for_step >= max_retries_per_step:
-                yield await _stop(session, _refused_tries(max_retries_per_step, last_refusal), flow, explained=True)
+                refused = _refused_tries(max_retries_per_step, last_refusal)
+                yield await _stop(session, refused, flow, run_budget, explained=True)
                 return
             yield PlannerEvent(
                 event="retry",
@@ -2319,4 +2405,4 @@ async def _run_planner_loop(
         return
 
     # A run whose last step was refused and never put right stopped early, whatever the model wrote.
-    yield await _finish(session, flow, stopped_early=_LAST_STEP_REFUSED if step_had_rejection else None)
+    yield await _finish(session, flow, run_budget, stopped_early=_LAST_STEP_REFUSED if step_had_rejection else None)

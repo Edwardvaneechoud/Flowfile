@@ -39,6 +39,7 @@ it("keeps the chat when the question is closed, and empties it when it is confir
   const el = await mountIn(AssistantHeader);
   const button = el.querySelector<HTMLButtonElement>("[data-testid='chat-new']")!;
   expect(button.getAttribute("aria-label")).toBe("New chat");
+  expect(button.querySelector(".assistant-header__new-chat-label")?.textContent).toBe("New chat");
 
   mocks.confirm.mockRejectedValueOnce("cancel");
   button.click();

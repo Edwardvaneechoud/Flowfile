@@ -13,13 +13,16 @@ import pytest
 from fastapi.testclient import TestClient
 
 from flowfile_core import flow_file_handler, main
-from flowfile_core.ai import agent_routes, diff, sessions
+from flowfile_core.ai import agent_routes, diff, record, sessions
 from flowfile_core.ai.context.catalog import agent_menu
+from flowfile_core.ai.place_record import type_name
 from flowfile_core.ai.providers.base import ChatResponse, ToolCall, Usage
 from flowfile_core.ai.tools import InsertionContext, execute_tool_call
+from flowfile_core.ai.tools.executor.handlers import add as add_handler
 from flowfile_core.auth.jwt import get_current_active_user
 from flowfile_core.auth.models import User as PydanticUser
 from flowfile_core.database.connection import get_db_context
+from flowfile_core.flowfile.flow_data_engine.flow_file_column.main import FlowfileColumn
 from flowfile_core.flowfile.flow_graph import FlowGraph
 from flowfile_core.schemas import input_schema, schemas
 from tests.semantic.world import add_table, build_world, drop_world, say
@@ -589,3 +592,122 @@ def test_virtual_table_is_offered_to_agent_staged_without_running_producer_and_r
             db.query(CatalogTable).filter(CatalogTable.id.in_([clean_id, *blocked_ids])).delete()
             db.query(FlowRegistration).filter(FlowRegistration.id == producer_id).delete()
             db.commit()
+
+
+_EMPTY_ID = 9863
+
+
+def _on_an_empty_canvas(monkeypatch, *calls: tuple[str, dict[str, Any]], **body: Any) -> tuple[list[str], dict[str, Any]]:
+    """The tool replies and the closing event of a run that makes ``calls``, one per turn, on a flow without steps."""
+    settings = schemas.FlowSettings(flow_id=_EMPTY_ID, execution_mode="Performance", execution_location="local")
+    flow_file_handler._flows[_EMPTY_ID] = FlowGraph(flow_settings=settings, name="draft")
+    flow_file_handler._register_user_session(_USER.id, _EMPTY_ID)
+    turns = [[ToolCall(id=f"c{i}", name=f"flowfile.{name}", arguments=a)] for i, (name, a) in enumerate(calls)]
+    provider = _Scripted([*turns, "Done."])
+    monkeypatch.setattr(agent_routes, "resolve", lambda *_a, **_kw: provider)
+    asked = {"flow_id": _EMPTY_ID, "prompt": "do the thing", "surface": "agent_complex", "provider": "openai", **body}
+    try:
+        response = TestClient(main.app).post("/ai/agent/start", json=asked)
+    finally:
+        flow_file_handler._flows.pop(_EMPTY_ID, None)
+        flow_file_handler._unregister_user_session(_USER.id, _EMPTY_ID)
+    events = _events(response.text)
+    assert not [payload for name, payload in events if name == "tool_call_rejected"], events
+    [complete] = [payload for name, payload in events if name == "complete"]
+    return [str(m.content) for m in provider.calls[-1] if m.role == "tool"], complete
+
+
+@pytest.mark.parametrize("send_values", [True, False])
+def test_the_record_names_a_table_added_by_id_whose_reply_told_columns_and_kept_one_back(
+    opened, world, monkeypatch, send_values
+):
+    """The step holds the table's id alone, since its table keeps a column from AI."""
+    say(world.field("orders", "card_number"), "confidentiality", "restricted")
+    reads = ("graph.add_catalog_reader", {"catalog_table_id": world.orders_id})
+
+    [reply], complete = _on_an_empty_canvas(monkeypatch, reads, send_values=send_values)
+
+    assert "order_id" in reply and "card_number" not in reply
+    [addition] = complete["diff_payload"]["additions"]
+    assert addition["settings"]["catalog_full_table_name"] is None
+    told = len(addition["predicted_output_schema"]) - 1
+    [table] = complete["sent"]["sources"]
+    assert complete["sent"]["level"] == "structure"
+    assert (table["name"], table["kind"], table["id"]) == (f"{world.catalog}.sales.orders", "table", world.orders_id)
+    assert (table["columns"], table["columns_kept_back"], table["rows_sampled"]) == (told, 1, 0)
+    assert table["chosen"] is True
+    kept = record.read(_USER.id, complete["record_id"])["sent"]
+    assert (kept["level"], kept["sources"]) == ("structure", [table])
+
+
+def _reads_columns(monkeypatch, node_type: str, names: tuple[str, ...]) -> None:
+    """``node_type``'s columns as its source would answer them; nothing is connected to."""
+    real = add_handler.predict_schema_checked
+
+    def predicted(kind: str, *args: Any, **kwargs: Any) -> Any:
+        if kind == node_type:
+            return [FlowfileColumn.from_input(name, "String") for name in names], None
+        return real(kind, *args, **kwargs)
+
+    monkeypatch.setattr(add_handler, "predict_schema_checked", predicted)
+
+
+_BANK = {"connection_mode": "reference", "database_connection_name": "bank", "query_mode": "query"}
+_QUERY = {"database_settings": {**_BANK, "query": "SELECT iban, holder FROM accounts WHERE holder = 'CELLVAL-9'"}}
+_TYPED = {"raw_data_format": {"columns": [{"name": "rate", "data_type": "Double"}], "data": [[1.5]]}}
+
+
+@pytest.mark.parametrize(
+    ("node_type", "settings", "names"),
+    [("database_reader", _QUERY, ("iban", "holder")), ("manual_input", _TYPED, ("rate",))],
+)
+def test_the_record_lists_a_staged_source_of_any_kind_whose_columns_a_reply_told(
+    opened, monkeypatch, node_type, settings, names
+):
+    _reads_columns(monkeypatch, node_type, names)
+
+    [reply], complete = _on_an_empty_canvas(monkeypatch, (f"graph.add_{node_type}", settings), send_values=False)
+
+    assert f"predicted columns: {', '.join(names)}" in reply
+    sent = complete["sent"]
+    assert (sent["level"], len(sent["sources"])) == ("structure", 1)
+    [source] = sent["sources"]
+    assert (source["name"], source["kind"], source["columns"]) == (type_name(node_type), "node", len(names))
+    assert "CELLVAL-9" not in json.dumps(sent)
+
+
+def test_the_record_lists_no_staged_source_whose_columns_no_reply_told(opened, monkeypatch):
+    _reads_columns(monkeypatch, "database_reader", ())
+
+    _, complete = _on_an_empty_canvas(monkeypatch, ("graph.add_database_reader", _QUERY))
+
+    assert (complete["sent"]["level"], complete["sent"]["sources"]) == ("nothing", [])
+
+
+def test_two_staged_sources_of_one_kind_are_two_entries_and_a_step_below_them_is_none(opened, monkeypatch):
+    _reads_columns(monkeypatch, "database_reader", ("iban", "holder"))
+    sort = {"node_id": 3, "upstream_node_ids": [1], "sort_input": [{"column": "iban", "how": "asc"}]}
+
+    _, complete = _on_an_empty_canvas(
+        monkeypatch,
+        ("graph.add_database_reader", {"node_id": 1, **_QUERY}),
+        ("graph.add_database_reader", {"node_id": 2, **_QUERY}),
+        ("graph.add_sort", sort),
+        ("schema.read_node_schema", {"node_id": 1}),
+    )
+
+    name = type_name("database_reader")
+    assert [(s["name"], s["columns"]) for s in complete["sent"]["sources"]] == [(name, 2), (name, 2)]
+
+
+def test_a_staged_source_is_listed_beside_the_flow_that_already_has_steps(opened, monkeypatch):
+    _reads_columns(monkeypatch, "database_reader", ("iban", "holder"))
+    reads = ToolCall(id="r", name="flowfile.graph.add_database_reader", arguments=_QUERY)
+    monkeypatch.setattr(agent_routes, "resolve", lambda *_a, **_kw: _Scripted([[reads], "Done."]))
+
+    asked = {"flow_id": _FLOW_ID, "prompt": "do the thing", "surface": "agent_complex", "provider": "openai"}
+    events = _events(TestClient(main.app).post("/ai/agent/start", json=asked).text)
+
+    [complete] = [payload for name, payload in events if name == "complete"]
+    listed = [(s["name"], s["kind"], s["columns"]) for s in complete["sent"]["sources"]]
+    assert listed[0][1] == "flow" and (type_name("database_reader"), "node", 2) in listed

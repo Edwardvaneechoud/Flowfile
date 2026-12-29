@@ -3,22 +3,33 @@
 Each node tool costs its settings schema and its long description on every model call, and most requests need a few
 common steps. So :data:`IN_FULL` goes whole, and every other step a run may add is one line in the description of
 :data:`PLACE_STEP`, which adds any of them. :data:`DESCRIBE_STEP` answers one step's settings when the line is not
-enough. The lists depend on the installed custom nodes and on whether the flow has a step, never on the request, so
-the start of the prompt stays the same between calls and a provider's prompt cache keeps working.
+enough. The lists depend on the installed custom nodes and on whether the flow has a step, so the start of the prompt
+stays the same between calls and a provider's prompt cache keeps working.
+
+A run the one-call path handed over names the steps it needs (``AgentSession.needed_steps``). No step then goes
+whole (:func:`whole_for`): every step is added through :data:`PLACE_STEP`, whose list is the short one of names
+(:func:`with_menu`), and the named steps are described in the run's opening message (:func:`named`), not in its tools.
+So every such run on an install shares one tool list and one system prompt, whatever it named, and a provider's
+prompt cache keeps that start from one hand-over to the next.
 
 A ``place_step`` call becomes the ``flowfile.graph.add_<node_type>`` call it stands for (:func:`as_add`) before
 anything else reads it, so the checks, the events and the staged change are those of a node tool. One that is refused
-gets the step's description with the reason (:func:`help_after`).
+gets the step's description with the reason (:func:`help_after`), unless the call holds it already (:func:`held`).
+
+The staged path chooses a step's type in a call of its own, and that call reads one line per type too
+(:func:`pick_lines`): the stage that fills in the settings gets the chosen type's long description. The long
+descriptions of every type were most of its 48,000 characters.
 """
 
 from __future__ import annotations
 
 import json
 import re
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from typing import Any, Final
 
 from flowfile_core.ai.providers.base import ToolCall, ToolSpec
+from flowfile_core.ai.tools.classification import classify_node_type
 from flowfile_core.ai.tools.schema_ops import DESCRIBE_STEP
 
 PLACE_STEP: Final[str] = "flowfile.graph.place_step"
@@ -50,6 +61,8 @@ IN_FULL: Final[frozenset[str]] = frozenset(
 )
 """The steps most requests are made of; their tools keep their settings schema and long description."""
 
+_SOURCES_IN_FULL: Final[frozenset[str]] = frozenset({"catalog_reader", "manual_input", "read"})
+
 _LINE_CHARS: Final[int] = 170
 
 _ABOUT: Final[dict[str, str]] = {
@@ -57,6 +70,30 @@ _ABOUT: Final[dict[str, str]] = {
     "gate": "Let the data through only while a condition holds, else skip the steps after it.",
 }
 """Lines for the steps whose long description does not start with what they do."""
+
+_PICK_ABOUT: Final[dict[str, str]] = {
+    **_ABOUT,
+    "catalog_writer": "Save the result as a new table in Flowfile's own catalog.",
+    "cross_join": "Pair every row of one input with every row of another, with no key column.",
+    "data_cleansing": (
+        "Clean columns in one pass: drop empty rows and columns, fill empty values with a blank or zero, strip "
+        "whitespace, letters, numbers or punctuation, change upper and lower case."
+    ),
+    "dynamic_rename": "Rename many columns at once by one rule; `select` renames single columns.",
+    "formula": (
+        "Add or replace a column worked out from the columns of the same row; it cannot count, sum or average "
+        "over rows."
+    ),
+    "join": "Combine two inputs on key columns whose values match exactly.",
+    "list_files": "List the files of a local folder, one row per file, without reading what they hold.",
+    "multi_field_formula": "One formula applied to many columns, each value worked out from its own row.",
+    "polars_code": "Polars code on the input, for a transformation the other steps cannot do.",
+    "window_functions": (
+        "Keep every row and add running totals, moving averages, ranks or an aggregate of the row's group."
+    ),
+}
+"""The pick-type call's lines for the steps whose first sentence is cut or says too little to choose by: there the
+line is all the model reads of a step, where :data:`PLACE_STEP` has the long description one call away."""
 
 _NOT_PLACEABLE: Final[frozenset[str]] = frozenset({"user_defined"})
 """The class behind custom nodes, no step of its own: an installed custom node is added by its own node_type."""
@@ -94,7 +131,72 @@ def _line(tool: ToolSpec) -> str:
     return f"- `{node_type}`: {_ABOUT.get(node_type) or _first_sentence(tool.long_description or tool.description)}"
 
 
-def _place_tool(others: Sequence[ToolSpec]) -> ToolSpec:
+def pick_lines(tools: Sequence[ToolSpec]) -> list[str]:
+    """One line per node tool of ``tools``: the step's type and what it does, for the call that chooses a type."""
+    types = [(tool, tool.name.removeprefix(_ADD)) for tool in tools]
+    return [f"- `{step}`: {_PICK_ABOUT[step]}" if step in _PICK_ABOUT else _line(tool) for tool, step in types]
+
+
+def named(tools: Sequence[ToolSpec], needed: Sequence[str]) -> list[str]:
+    """The steps of ``needed`` that ``tools`` let a run place, each once, in the order they were named."""
+    placeable = {tool.name.removeprefix(_ADD) for tool in tools if tool.name.startswith(_ADD)} - _NOT_PLACEABLE
+    return [step for step in dict.fromkeys(needed) if step in placeable]
+
+
+def whole_for(tools: Sequence[ToolSpec], needed: Sequence[str], *, empty: bool, tables: bool) -> frozenset[str]:
+    """The steps of ``tools`` that keep a tool of their own. A run that named the steps it ``needed`` has none for
+    them: they are described in its opening message and placed through :data:`PLACE_STEP`, so the tools do not change
+    with what was named. Only what the flow itself calls for stays whole: the sources when it started ``empty`` and
+    the catalog's reader when ``tables`` are offered. With none named, or none a run may place, it is
+    :data:`IN_FULL`."""
+    if not named(tools, needed):
+        return IN_FULL
+    return (_SOURCES_IN_FULL if empty else frozenset()) | ({"catalog_reader"} if tables else frozenset())
+
+
+def is_scoped(tools: Sequence[ToolSpec]) -> bool:
+    """Whether ``tools`` are those of a run that named its steps: a common step is then only in :data:`PLACE_STEP`."""
+    place = next((tool for tool in tools if tool.name == PLACE_STEP), None)
+    return place is not None and not IN_FULL.isdisjoint(place.parameters["properties"]["node_type"]["enum"])
+
+
+def _wiring_schema() -> dict[str, Any]:
+    return {
+        "upstream_node_ids": {
+            "type": "array",
+            "items": {"type": "integer"},
+            "description": "The step or steps it reads from, the left input first; empty for a source.",
+        },
+        "right_input_node_id": {
+            "type": ["integer", "null"],
+            "description": "The right input of a step that joins two inputs.",
+        },
+    }
+
+
+def _names(others: Sequence[ToolSpec], words: Mapping[str, str]) -> str:
+    """The steps of the short list: each by its type, with ``words`` for it or else its name in the app where the type
+    does not say it, then the custom nodes by type and name. What a step takes is :data:`DESCRIBE_STEP`'s to answer."""
+    from flowfile_core.configs.node_store import node_dict
+
+    steps: list[str] = []
+    custom: list[str] = []
+    for tool in others:
+        node_type = tool.name.removeprefix(_ADD)
+        template = node_dict.get(node_type)
+        name = " ".join(template.name.replace("`", "").split()) if template is not None else ""
+        if _is_custom(node_type):
+            custom.append(f"`{node_type}` ({name})" if name else f"`{node_type}`")
+            continue
+        said = set(name.casefold().split()) <= set(node_type.split("_"))
+        about = words.get(node_type) or ("" if said else name)
+        steps.append(f"`{node_type}` ({about})" if about else f"`{node_type}`")
+    listed = f"{', '.join(steps)}."
+    return f"{listed}\nCustom nodes installed here, chosen by their name: {', '.join(custom)}." if custom else listed
+
+
+def _place_tool(others: Sequence[ToolSpec], words: Mapping[str, str] | None = None) -> ToolSpec:
+    listed = "\n".join(_line(tool) for tool in others) if words is None else _names(others, words)
     return ToolSpec(
         name=PLACE_STEP,
         description=(
@@ -105,8 +207,7 @@ def _place_tool(others: Sequence[ToolSpec]) -> ToolSpec:
             "Add one of the steps below. It works like the 'flowfile.graph.add_<type>' tools: the step is checked "
             "against the live schema and wired to its input. Prefer the step made for the job over a workaround with "
             "several other steps or with code. Unless you are certain of a step's settings, call "
-            f"'{DESCRIBE_STEP}' with its node_type first: it answers the settings and an example.\n"
-            + "\n".join(_line(tool) for tool in others)
+            f"'{DESCRIBE_STEP}' with its node_type first: it answers the settings and an example.\n" + listed
         ),
         parameters={
             "type": "object",
@@ -118,32 +219,27 @@ def _place_tool(others: Sequence[ToolSpec]) -> ToolSpec:
                     "description": "The step's settings, as describe_step answers them.",
                     "additionalProperties": True,
                 },
-                "upstream_node_ids": {
-                    "type": "array",
-                    "items": {"type": "integer"},
-                    "description": "The step or steps it reads from, the left input first; empty for a source.",
-                },
-                "right_input_node_id": {
-                    "type": ["integer", "null"],
-                    "description": "The right input of a step that joins two inputs.",
-                },
+                **_wiring_schema(),
             },
             "required": ["node_type", "settings"],
         },
     )
 
 
-def with_menu(tools: Sequence[ToolSpec]) -> list[ToolSpec]:
-    """``tools`` with the node tools outside :data:`IN_FULL` folded into :data:`PLACE_STEP`; the others stay as they
-    are and in their order."""
-    others = [t for t in tools if t.name.startswith(_ADD) and t.name.removeprefix(_ADD) not in IN_FULL]
+def with_menu(
+    tools: Sequence[ToolSpec], whole: frozenset[str] = IN_FULL, words: Mapping[str, str] | None = None
+) -> list[ToolSpec]:
+    """``tools`` with the node tools outside ``whole`` folded into :data:`PLACE_STEP`; the others stay as they are and
+    in their order, a custom node with its form as its schema. The folded steps are one line each, or, with ``words``
+    (a few words per step type, for a run that named its steps), the short list of names (:func:`_names`)."""
+    others = [t for t in tools if t.name.startswith(_ADD) and t.name.removeprefix(_ADD) not in whole]
     if not others:
         return [t for t in tools if t.name != DESCRIBE_STEP]
     folded = {t.name for t in others}
     others = [t for t in others if t.name.removeprefix(_ADD) not in _NOT_PLACEABLE]
-    kept = [t for t in tools if t.name not in folded]
+    kept = [_custom_tool(t) if t.name.startswith(_ADD) else t for t in tools if t.name not in folded]
     last = max((i for i, t in enumerate(kept) if t.name.startswith(_ADD)), default=-1)
-    return [*kept[: last + 1], _place_tool(others), *kept[last + 1 :]]
+    return [*kept[: last + 1], _place_tool(others, words), *kept[last + 1 :]]
 
 
 def _custom_settings(given: dict[str, Any]) -> dict[str, Any]:
@@ -192,22 +288,38 @@ def custom_inputs(node_type: str | None) -> int | None:
     return None if template is None or template.multi else template.input
 
 
-def as_add(call: ToolCall) -> ToolCall:
-    """``call`` as the ``flowfile.graph.add_<node_type>`` call it stands for; any other call as it is."""
-    if call.name != PLACE_STEP:
-        return call
-    arguments = dict(call.arguments or {})
-    node_type = arguments.pop("node_type", None)
-    if not isinstance(node_type, str) or not node_type.strip():
-        return call
-    node_type = node_type.strip().removeprefix(_ADD).removeprefix("add_")
-    settings = arguments.pop("settings", None)
+def is_source(node_type: str) -> bool:
+    """Whether a step takes no input: a built-in source, or an installed custom node without inputs."""
+    return classify_node_type(node_type) == "source" or custom_inputs(node_type) == 0
+
+
+def _as_object(settings: Any) -> dict[str, Any]:
+    """Settings a call gave, as an object also when they came as JSON text; empty when they are neither."""
     if isinstance(settings, str):
         try:
             settings = json.loads(settings)
         except ValueError:
-            settings = None
-    settings = dict(settings) if isinstance(settings, dict) else {}
+            return {}
+    return dict(settings) if isinstance(settings, dict) else {}
+
+
+def as_add(call: ToolCall) -> ToolCall:
+    """``call`` as the ``flowfile.graph.add_<node_type>`` call it stands for; any other call as it is, with a
+    custom node's form values where they are saved."""
+    arguments = dict(call.arguments or {})
+    if call.name == PLACE_STEP:
+        node_type = arguments.pop("node_type", None)
+        if not isinstance(node_type, str) or not node_type.strip():
+            return call
+        node_type = node_type.strip().removeprefix(_ADD).removeprefix("add_")
+        settings = _as_object(arguments.pop("settings", None))
+    elif call.name.startswith(_ADD) and _is_custom(call.name.removeprefix(_ADD)):
+        node_type = call.name.removeprefix(_ADD)
+        settings = {key: arguments.pop(key) for key in [*arguments] if key not in _WIRING}
+        if isinstance(settings.get("settings"), str):
+            settings["settings"] = _as_object(settings["settings"])
+    else:
+        return call
     if _is_custom(node_type):
         settings = _custom_settings(settings)
     given = {key: value for key, value in arguments.items() if value not in (None, [])}
@@ -228,7 +340,16 @@ _VALUE_OF: Final[dict[str, str]] = {
 }
 
 
-def _field(component: Any) -> str:
+_TYPE_OF: Final[dict[str, str]] = {
+    "NumericInput": "number",
+    "SliderInput": "number",
+    "ToggleSwitch": "boolean",
+    "ColumnActionInput": "object",
+}
+
+
+def _value(component: Any) -> str:
+    """What a field of a custom node's form takes, in words."""
     kind = component.component_type
     if kind == "ColumnSelector":
         value = "a list of column names" if component.multiple else "a column name"
@@ -247,11 +368,54 @@ def _field(component: Any) -> str:
         actions = [option.value for option in getattr(component, "actions", [])]
         if actions:
             value += f", action one of {', '.join(actions)}"
-    label = f" ({component.label})" if component.label else ""
     needed = ", required" if getattr(component, "required", False) else ""
     default = getattr(component, "default", None)
     start = "" if default is None else f", default {default!r}"
-    return f"  - `{component.name}`{label}: {value}{needed}{start}"
+    return f"{value}{needed}{start}"
+
+
+def _field(component: Any) -> str:
+    label = f" ({component.label})" if component.label else ""
+    return f"  - `{component.name}`{label}: {_value(component)}"
+
+
+def _field_schema(component: Any) -> dict[str, Any]:
+    kind = component.component_type
+    schema: dict[str, Any] = {"type": _TYPE_OF.get(kind, "string"), "description": _value(component)}
+    options = [option.value for option in component.options] if getattr(component, "options", None) else []
+    if options and all(isinstance(option, str) for option in options):
+        schema["enum"] = options
+    elif options:
+        del schema["type"]  # an option may be a number
+    if kind == "MultiSelect" or getattr(component, "multiple", False):
+        item = {key: value for key, value in schema.items() if key != "description"}
+        return {"type": "array", "items": item, "description": schema["description"]}
+    return schema
+
+
+def _custom_tool(tool: ToolSpec) -> ToolSpec:
+    """``tool`` with the form of its custom node as its settings schema and :func:`describe`'s text as its long
+    description; a built-in step's tool as it is. A form that cannot be read leaves the settings open."""
+    node_type = tool.name.removeprefix(_ADD)
+    if not _is_custom(node_type):
+        return tool
+    entry = _custom_node(node_type)
+    state = _form(entry) if entry is not None else None
+    settings: dict[str, Any] = {"type": "object", "description": "The form's fields, by section."}
+    if state is not None:
+        settings["properties"] = {
+            section.name: {"type": "object", "properties": {c.name: _field_schema(c) for c in section.components}}
+            for section in state.sections
+        }
+    parameters = {"type": "object", "properties": {"settings": settings, **_wiring_schema()}, "required": ["settings"]}
+    text = _describe_custom(node_type)
+    return tool.model_copy(
+        update={
+            "description": _line(tool).removeprefix("- "),
+            "long_description": text.partition("\n")[2],
+            "parameters": parameters,
+        }
+    )
 
 
 def _form(entry: Any) -> Any | None:
@@ -386,28 +550,34 @@ def describe(node_type: str) -> str | None:
     return "\n".join(part for part in parts if part)
 
 
-def help_after(tool_name: str, told: Sequence[str | None]) -> str | None:
-    """What to add to the refusal of a step the model had no schema for: its description, unless one of ``told``, the
-    messages it has, holds it."""
+def _told(node_type: str, told: Sequence[str | None]) -> bool:
+    """Whether one of ``told``, the messages a call has, holds :func:`describe`'s text for ``node_type``: its heading
+    opens a line, or follows the status of a tool reply."""
+    heading = re.compile(rf"(?m)(?:^|\| )### {re.escape(node_type)}(?: \(custom node\))?$")
+    return any(text and heading.search(text) for text in told)
+
+
+def held(node_type: str, tools: Sequence[ToolSpec], told: Sequence[str | None]) -> str | None:
+    """One line in place of a step's description when the call already holds it: the step has a tool of its own among
+    ``tools``, whose parameters are its settings, or one of ``told``, the messages the call has, describes it. ``None``
+    when the call does not hold it."""
+    node_type = node_type.strip().removeprefix(_ADD).removeprefix("add_")
+    if any(tool.name == f"{_ADD}{node_type}" for tool in tools):
+        return (
+            f"`{node_type}` has a tool of its own in this call, `{_ADD}{node_type}`: its parameters are the step's "
+            "settings, and the tool catalog describes it."
+        )
+    if _told(node_type, told):
+        return f"The settings of `{node_type}` are in this conversation already, under `### {node_type}`."
+    return None
+
+
+def help_after(tool_name: str, told: Sequence[str | None], whole: frozenset[str] = IN_FULL) -> str | None:
+    """What to add to the refusal of a step the model had no schema for: its description, unless the step is one of
+    ``whole``, the steps this call has a tool for, or one of ``told``, the messages it has, holds it."""
     node_type = tool_name.removeprefix(_ADD)
-    if not tool_name.startswith(_ADD) or node_type in IN_FULL:
+    if not tool_name.startswith(_ADD) or node_type in whole:
         return None
-    if any(text and f"### {node_type}" in text for text in told):
+    if _told(node_type, told):
         return None
     return describe(node_type)
-
-
-__all__ = [
-    "DESCRIBE_STEP",
-    "IN_FULL",
-    "PLACE_STEP",
-    "as_add",
-    "custom_inputs",
-    "custom_update",
-    "describe",
-    "form_refusal",
-    "help_after",
-    "inputs_refusal",
-    "kernel_refusal",
-    "with_menu",
-]

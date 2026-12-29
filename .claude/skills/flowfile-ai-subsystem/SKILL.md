@@ -1,6 +1,6 @@
 ---
 name: flowfile-ai-subsystem
-description: Architecture and safe-extension guide for flowfile_core's /ai/* subsystem — the assist/copilot/planner surface map, the FEATURE_FLAG_AI router gate, the litellm lazy-import contract and its enforcing tests, BYOK provider resolution, per-process rate limiting, the prompt-log debugging runbook, the local llama.cpp model, and two maintainer-validated doctrines (prompt edits must be additive not subtractive; wrong-but-recoverable LLM payload shapes get normalized at the executor seam, not the schema or the prompt) — use when adding or debugging an AI route/agent/provider, when an agent tool call is being rejected or looping, when asked to "make the prompt more direct" or tighten AI/system prompts, when the LLM keeps emitting a wrong JSON shape for a tool call, or when investigating what a Flowfile LLM call actually saw/said.
+description: Architecture and safe-extension guide for flowfile_core's /ai/* subsystem — the assist/copilot/planner surface map, the FEATURE_FLAG_AI router gate, the litellm lazy-import contract and its enforcing tests, BYOK provider resolution, per-process rate limiting, the prompt-log debugging runbook, the local llama.cpp model, and two maintainer-validated doctrines (prompt edits must be additive not subtractive, a removal only when measured and recorded; wrong-but-recoverable LLM payload shapes get normalized at the executor seam, not the schema or the prompt) — use when adding or debugging an AI route/agent/provider, when an agent tool call is being rejected or looping, when asked to "make the prompt more direct" or tighten AI/system prompts, when the LLM keeps emitting a wrong JSON shape for a tool call, or when investigating what a Flowfile LLM call actually saw/said.
 ---
 
 # Flowfile AI subsystem
@@ -401,6 +401,17 @@ what "improving" a prompt actually means:
   interpret that as "shorten." Rewrite for clarity and force per line
   without deleting content. If real compression is wanted, that's a planned,
   test/dogfood-gated editorial pass — not a quick edit.
+- **When a removal is allowed.** Only text measured as showing no effect, on
+  a set the prompt was not tuned on and with a model in the class the prompt
+  is written for. Take it out as a recorded list, and put it back when a
+  later measurement shows a loss. The 2026-12 context pull request is the
+  example, in [prompt-removals.md](prompt-removals.md): 44 of its own
+  additions were taken out and 5 are back. The router's undo examples were
+  one: right answers fell from 97.5% to 93.2% without them and came back to
+  96.6%. It met the conditions for the one-call prompt only. The router, the
+  data question and the staged prompts were measured on tuned sets, and the
+  staged prompts with a strong model although they also serve small ones, so
+  do not cite it as proof that those can be shortened.
 
 ---
 

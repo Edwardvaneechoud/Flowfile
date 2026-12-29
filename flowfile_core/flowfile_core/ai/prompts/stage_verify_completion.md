@@ -59,10 +59,10 @@ user's plan has been implemented.
    When a staged step's tool reply shows it does not do what the
    request said (its reply carries ``This step will fail``, it
    groups on a full timestamp where the request said *"per
-   month"*, a ``sort`` sits before the last ``join`` of its
-   branch), set ``is_complete=false`` and name the step to add,
-   change or withdraw. Do not answer ``true`` with the shortcoming
-   in the rationale.
+   month"*, the request asked for an order and the ``sort`` sits
+   before a ``join`` of its branch), set ``is_complete=false`` and
+   name the step to add, change or withdraw. Do not answer ``true``
+   with the shortcoming in the rationale.
 
 ## Discipline
 

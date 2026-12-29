@@ -117,7 +117,7 @@ On a server with several users (`FLOWFILE_MODE=docker` or `server`) an administr
 | **Data values may be sent to a model** | Off: every model gets names and types only, the on-device model included, whatever a person's own switch says. `FLOWFILE_AI_SEND_DATA=0` does the same and cannot be switched back on here. |
 | **Who may use AI** | Everyone, or the members of the user groups ticked. Administrators always may. |
 
-A request the policy does not allow is refused in one sentence, for example "This server does not allow the model gpt-z of openai. It allows: gpt-a, gpt-b." Someone the policy leaves out sees "AI is not open to you on this server" in place of the AI settings. An administrator is held to the providers, models and data rule like everyone else.
+A request the policy does not allow is refused in one sentence, for example "This server does not allow the model gpt-z (openai). It allows: gpt-a, gpt-b." Someone the policy leaves out sees "AI is not open to you on this server" in place of the AI settings. An administrator is held to the providers, models and data rule like everyone else.
 
 **What AI read.** The same tab lists every AI request on the server, newest first: when, who, which kind of request and how it ended, the provider and model, what was sent (only the person's words, names and types, or values too), the tables and files with their column counts, and the tokens used. It never shows what someone asked, an answer or a row. A person's own record, with their question, stays theirs alone under **History**.
 

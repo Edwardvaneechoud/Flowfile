@@ -7,6 +7,10 @@ import type {
 import { describeRules } from "./dataRules";
 import { notesText } from "./semanticFacts";
 
+/** Whether a model's write controls are offered: only to someone who may propose facts in it. */
+export const mayWrite = (model: { can_write?: boolean } | null | undefined): boolean =>
+  model?.can_write !== false;
+
 /** The catalog page of a table (the same location CatalogView pushes when a table is selected). */
 export const tablePageLocation = (tableId: number) => ({
   name: "catalog",
@@ -58,6 +62,7 @@ export const ROLE_HELP =
 
 const ATTRIBUTE_LABELS: Record<string, string> = {
   role: "used as",
+  aggregate: "kind of calculation",
   checks: "data rules",
   ai_instructions: "note for the AI",
   notes: "facts",
@@ -67,7 +72,27 @@ const ATTRIBUTE_LABELS: Record<string, string> = {
 export const attributeLabel = (attribute: string, subjectKind?: string): string =>
   attribute === "ai_instructions" && subjectKind === "model"
     ? "instructions for the AI"
-    : (ATTRIBUTE_LABELS[attribute] ?? attribute);
+    : (ATTRIBUTE_LABELS[attribute] ?? attribute.replace(/_/g, " "));
+
+/** A fact's rationale as shown: a join stored where nothing computes says where it is measured. */
+export const rationaleText = (rationale: string): string =>
+  rationale.startsWith("Direction not checked: compute was not available")
+    ? "Direction not measured yet. The Joins tab measures it."
+    : rationale;
+
+/** A result cell as shown: a period's start, which the query answers as midnight, is its date. */
+export const periodText = (cell: string): string =>
+  cell.replace(/^(\d{4}-\d{2}-\d{2})[ T]00:00:00(\.0+)?$/, "$1");
+
+/** Questions to try, from the approved metrics: worded so that a metric named in the plural reads right too. */
+export function exampleQuestions(metrics: { name: string; dimensions: string[] }[]): string[] {
+  const [first, second] = metrics;
+  const words = (name: string) => name.replace(/_/g, " ");
+  const list = first ? [`Show ${words(first.name)}`] : [];
+  if (first?.dimensions.length) list.push(`${words(first.name)} by ${words(first.dimensions[0])}`);
+  if (second) list.push(`Show ${words(second.name)}`);
+  return list;
+}
 
 /**
  * A fact's value as a person reads it: a role by its label, data rules as words, facts as their count and newest
@@ -114,11 +139,21 @@ export const valueText = (value: unknown): string => {
 
 export const factText = (fact: SemanticFact | undefined): string => valueText(fact?.value);
 
+/**
+ * Who stated a proposal a person sent: "Rules", or "AI" with its provider and model. A source stored with the
+ * provider named twice (`ai:openai/openai/gpt-x`) reads with it once.
+ */
+export const statedBy = (source: string): string => {
+  const [kind, rest] = [source.split(":", 1)[0], source.slice(source.indexOf(":") + 1)];
+  if (kind === "inferred") return SOURCES.inferred.label;
+  return kind === "ai" ? `${SOURCES.ai.label} ${rest.replace(/^([^/]+)\/\1\//, "$1/")}` : source;
+};
+
 /** One sentence on who stated a fact that is waiting for review, for a tooltip. */
 export const sourceHint = (fact: SemanticFact): string => {
   const parts = [`Proposed by ${SOURCES[fact.source_kind].label.toLowerCase()}`];
   if (fact.confidence !== null) parts.push(`${Math.round(fact.confidence * 100)}% confident`);
-  if (fact.rationale) parts.push(fact.rationale);
+  if (fact.rationale) parts.push(rationaleText(fact.rationale));
   return parts.join(" · ");
 };
 

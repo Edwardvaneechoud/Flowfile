@@ -37,6 +37,7 @@ from flowfile_core.configs import settings
 from flowfile_core.flowfile.execution.errors import ComputeError, ComputeUnavailable, VersionMismatch
 from shared._version import get_version
 from shared.compute_protocol import PROTOCOL_VERSION, Capabilities, local_capabilities
+from shared.geometry import register_geopolars
 
 if TYPE_CHECKING:
     from flowfile_core.flowfile.execution.backends.worker import WorkerBackend
@@ -174,13 +175,13 @@ def capability_differences(core: Capabilities, backend: Capabilities) -> list[st
 
 
 def _probe_plans() -> dict[str, pl.LazyFrame]:
-    """One empty-frame plan per expression plugin, each calling one cheap expression of it, and one calling a trivial
-    Python function, under ``placement.PYTHON_FUNCTIONS``."""
+    """One empty-frame plan per expression plugin core has, each calling one cheap expression of it, and one calling a
+    trivial Python function, under ``placement.PYTHON_FUNCTIONS``."""
     import polars_ds  # imported here: core does not need it at startup
 
     from flowfile_core.flowfile.execution.placement import PYTHON_FUNCTIONS  # imported here: placement imports a lot
 
-    return {
+    probes = {
         "polars_grouper": pl.LazyFrame(schema={"a": pl.String, "b": pl.String}).select(
             graph_solver(pl.col("a"), pl.col("b"))
         ),
@@ -189,6 +190,12 @@ def _probe_plans() -> dict[str, pl.LazyFrame]:
             pl.col("x").map_batches(lambda s: s, return_dtype=pl.Int32)
         ),
     }
+    if register_geopolars():
+        import geopolars as geo
+
+        point = pl.LazyFrame(schema={"x": pl.Float64}).select(g=geo.point("x", "x"))
+        probes["geopolars"] = point.select(geo.distance("g", "g"))
+    return probes
 
 
 def ambient_refusal(backend_id: str) -> str:

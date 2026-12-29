@@ -38,6 +38,8 @@ _ROW_REFERENCES = (
     "datasource_id",
     "datasource_viz_id",
     "notebook_id",
+    "from_table_id",
+    "to_table_id",
 )
 _NEVER_LOCAL = ("catalog_table_id", "viz_id", "dashboard_id", "datasource_id", "datasource_viz_id")
 """The references of saved work: in a request for the hub each names a hub row, so a positive one is a mistake."""
@@ -45,8 +47,9 @@ _IN_A_LAYOUT = (*_NEVER_LOCAL, "table_id")
 """A dashboard's ``layout`` holds only rows of the catalog that keeps the dashboard, its tiles' tables too."""
 _SAVED_WORK = ("/catalog/visualizations", "/catalog/dashboards", "/catalog/notebooks")
 """The routes of saved work: a request for the hub on one of them names a hub schema, never one of this Flowfile."""
-_OPAQUE = ("spec", "cells")
-"""A chart's spec and a notebook's cells are documents of their own: an ``id`` inside them names no catalog row."""
+_OPAQUE = ("spec", "cells", "assertions")
+"""A chart's spec, a notebook's cells and a semantic model's ledger facts are documents of their own: an ``id`` inside
+them names no catalog row."""
 _THEIR_ID = re.compile(r"(?<=/)-(\d+)(?=/|$)")
 _THEIR_VALUE = re.compile(r"-\d+")
 

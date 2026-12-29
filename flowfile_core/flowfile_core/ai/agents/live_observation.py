@@ -40,6 +40,7 @@ from typing import Any
 from flowfile_core.ai import node_policy
 from flowfile_core.ai.feature_flag import send_data_allowed
 from flowfile_core.run_lock import get_flow_run_lock
+from shared.dtype_utils import dtype_text
 
 logger = logging.getLogger(__name__)
 
@@ -268,7 +269,7 @@ def _columns_to_dict_list(cols: Any) -> list[dict[str, Any]]:
     for col in cols:
         name = getattr(col, "column_name", None) or getattr(col, "name", "?")
         dtype = getattr(col, "data_type", None) or "Unknown"
-        out.append({"name": str(name), "data_type": str(dtype)})
+        out.append({"name": str(name), "data_type": dtype_text(dtype)})
     return out
 
 

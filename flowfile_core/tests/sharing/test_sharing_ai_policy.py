@@ -118,11 +118,9 @@ def test_the_policy_holds_the_provider_the_model_whose_key_and_the_data(client_f
     }
 
     bob_id = users["bob"].id
-    assert _refused(bob_id, provider="anthropic") == (
-        "This server does not allow anthropic. Pick another provider in Settings, AI."
-    )
+    assert _refused(bob_id, provider="anthropic") == "This server does not allow anthropic. It allows: openai."
     assert _refused(bob_id, provider="openai", model="gpt-z") == (
-        "This server does not allow the model gpt-z of openai. It allows: gpt-a, gpt-b."
+        "This server does not allow the model gpt-z (openai). It allows: gpt-a, gpt-b."
     )
     unnamed, named = _resolve(bob_id), _resolve(bob_id, provider="openai", model="gpt-b")
     assert (unnamed.name, unnamed.model, unnamed.api_key) == ("openai", "openai/gpt-a", "sk-server")
@@ -133,7 +131,7 @@ def test_the_policy_holds_the_provider_the_model_whose_key_and_the_data(client_f
     ping = bob.post("/ai/providers/anthropic/test").json()
     assert ping == {
         "ok": False,
-        "error": "This server does not allow anthropic. Pick another provider in Settings, AI.",
+        "error": "This server does not allow anthropic. It allows: openai.",
     }
     assert _status(bob, "openai")["status"] == "server"
     assert (_status(bob, "anthropic")["allowed"], _status(bob, "openai")["allowed_models"]) == (
@@ -156,13 +154,13 @@ def test_the_policy_holds_the_on_device_model_too(client_for, users, monkeypatch
     assert admin.put("/system/ai_policy", json={"models": {"local": ["qwen3.5-2b"]}}).status_code == 200
     assert _resolve(users["bob"].id).model == "openai/qwen3.5-2b"
     assert _resolve(users["bob"].id, provider="local", model="qwen3.5-2b").model == "openai/qwen3.5-2b"
-    assert "does not allow the model qwen3.5-9b of local" in _refused(
+    assert "does not allow the model qwen3.5-9b (local)" in _refused(
         users["bob"].id, provider="local", model="qwen3.5-9b"
     )
 
     assert admin.put("/system/ai_policy", json={"providers": ["openai"]}).status_code == 200
     assert _refused(users["bob"].id, provider="local") == (
-        "This server does not allow the on-device model. Pick another provider in Settings, AI."
+        "This server does not allow the on-device model. It allows: openai."
     )
     with pytest.raises(HTTPException) as nothing:
         _resolve(users["bob"].id)

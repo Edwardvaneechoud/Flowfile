@@ -36,6 +36,7 @@ from flowfile_core.flowfile.node_designer.codegen import CodegenError, generate_
 from flowfile_core.flowfile.node_designer.parsing import extract_example_inputs, extract_manifest
 from flowfile_core.flowfile.node_designer.state import DesignerState, SecretSelectorState
 from flowfile_core.schemas.input_schema import RawData
+from shared.dtype_utils import dtype_text
 from shared.path_utils import below, take_from_folder
 
 ErrorKind = Literal["syntax", "load", "settings", "execution", "timeout", "no_sample_data"]
@@ -452,7 +453,8 @@ def _read_kernel_output_previews(
             DryRunOutput(
                 name=name,
                 columns=[
-                    DryRunColumn(name=c, data_type=str(dt)) for c, dt in zip(head.columns, head.dtypes, strict=True)
+                    DryRunColumn(name=c, data_type=dtype_text(dt))
+                    for c, dt in zip(head.columns, head.dtypes, strict=True)
                 ],
                 rows=[list(r) for r in head.iter_rows()],
                 row_count=row_count,
