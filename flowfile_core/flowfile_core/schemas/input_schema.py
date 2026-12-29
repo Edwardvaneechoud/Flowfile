@@ -2304,6 +2304,74 @@ class NodeExplodeHierarchy(NodeSingleInput):
         return f"{h.parent_column} -> {h.child_column} ({h.output_detail}{qty})"
 
 
+class NodeGeoCreatePoints(NodeSingleInput):
+    """Settings for a node that makes a point geometry from an x and a y column."""
+
+    geo_create_points_input: transform_schema.GeoCreatePointsInput
+
+    def get_default_description(self) -> str:
+        """Describes the two coordinate columns and the column they become."""
+        c = self.geo_create_points_input
+        return f"{c.x_column}, {c.y_column} -> {c.output_column_name}"
+
+
+class NodeGeoBuffer(NodeSingleInput):
+    """Settings for a node that draws a polygon around every geometry at a distance."""
+
+    geo_buffer_input: transform_schema.GeoBufferInput
+
+    def get_default_description(self) -> str:
+        """Describes the distance, the geometry column and the coordinate system it is measured in."""
+        b = self.geo_buffer_input
+        measured = f" in {b.calculation_crs}" if b.calculation_crs else ""
+        return f"{b.distance:g} around {b.geometry_column}{measured}"
+
+
+class NodeGeoSpatialInfo(NodeSingleInput):
+    """Settings for a node that measures a geometry column: area, length, centroid, bounding box, point count."""
+
+    geo_spatial_info_input: transform_schema.GeoSpatialInfoInput
+
+    def get_default_description(self) -> str:
+        """Describes the geometry column and what is measured on it."""
+        s = self.geo_spatial_info_input
+        return f"{', '.join(s.measures)} of {s.geometry_column}"
+
+
+class NodeGeoDistance(NodeSingleInput):
+    """Settings for a node that measures the distance between two geometry columns."""
+
+    geo_distance_input: transform_schema.GeoDistanceInput
+
+    def get_default_description(self) -> str:
+        """Describes the two geometry columns."""
+        d = self.geo_distance_input
+        return f"{d.from_column} to {d.to_column}"
+
+
+class NodeGeoSpatialMatch(NodeMultiInput):
+    """Settings for a node that matches two inputs on how their geometries relate."""
+
+    geo_spatial_match_input: transform_schema.GeoSpatialMatchInput
+
+    def get_default_description(self) -> str:
+        """Describes the relation between the two geometry columns."""
+        m = self.geo_spatial_match_input
+        return f"{m.target_column} {m.relation} {m.universe_column}"
+
+
+class NodeGeoFindNearest(NodeMultiInput):
+    """Settings for a node that finds the nearest rows of a second input for every row of the first."""
+
+    geo_find_nearest_input: transform_schema.GeoFindNearestInput
+
+    def get_default_description(self) -> str:
+        """Describes how many neighbours are kept and within what distance."""
+        f = self.geo_find_nearest_input
+        reach = f" within {f.max_distance:g}" if f.max_distance is not None else ""
+        return f"Nearest {f.number_of_matches} of {f.universe_column} to {f.target_column}{reach}"
+
+
 class NodeUnique(NodeSingleInput):
     """Settings for a node that returns the unique rows from the data."""
 

@@ -107,4 +107,4 @@ This is the one-node form of a [Group by](#group-by) followed by a [Join](combin
 
 ---
 
-[← Combine Operations](combine.md) | [Next: Output Operations →](output.md)
+[← Combine Operations](combine.md) | [Next: Spatial →](spatial.md)

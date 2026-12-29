@@ -758,6 +758,52 @@ export interface ExplodeHierarchyInput {
   max_depth: number | null;
 }
 
+// Spatial Types
+
+export interface GeoCreatePointsInput {
+  x_column: string;
+  y_column: string;
+  crs: string | null;
+  output_column_name: string;
+}
+
+export interface GeoBufferInput {
+  geometry_column: string;
+  distance: number;
+  calculation_crs: string | null;
+  output_column_name: string;
+}
+
+export type SpatialMeasure = "area" | "length" | "centroid" | "bounding_box" | "point_count";
+
+export interface GeoSpatialInfoInput {
+  geometry_column: string;
+  measures: SpatialMeasure[];
+}
+
+export interface GeoDistanceInput {
+  from_column: string;
+  to_column: string;
+  output_column_name: string;
+}
+
+export type SpatialRelation = "intersects" | "contains" | "within" | "touches";
+
+export interface GeoSpatialMatchInput {
+  target_column: string;
+  universe_column: string;
+  relation: SpatialRelation;
+}
+
+export interface GeoFindNearestInput {
+  target_column: string;
+  universe_column: string;
+  number_of_matches: number;
+  max_distance: number | null;
+  distance_column_name: string;
+  rank_column_name: string;
+}
+
 // Graph Solver Types
 
 export interface GraphSolverInput {
@@ -1277,6 +1323,30 @@ export interface NodeGraphSolver extends NodeSingleInput {
 
 export interface NodeExplodeHierarchy extends NodeSingleInput {
   explode_hierarchy_input: ExplodeHierarchyInput;
+}
+
+export interface NodeGeoCreatePoints extends NodeSingleInput {
+  geo_create_points_input: GeoCreatePointsInput;
+}
+
+export interface NodeGeoBuffer extends NodeSingleInput {
+  geo_buffer_input: GeoBufferInput;
+}
+
+export interface NodeGeoSpatialInfo extends NodeSingleInput {
+  geo_spatial_info_input: GeoSpatialInfoInput;
+}
+
+export interface NodeGeoDistance extends NodeSingleInput {
+  geo_distance_input: GeoDistanceInput;
+}
+
+export interface NodeGeoSpatialMatch extends NodeMultiInput {
+  geo_spatial_match_input: GeoSpatialMatchInput;
+}
+
+export interface NodeGeoFindNearest extends NodeMultiInput {
+  geo_find_nearest_input: GeoFindNearestInput;
 }
 
 export interface NodeUserDefined extends NodeMultiInput {

@@ -38,6 +38,11 @@ from flowfile_core.flowfile.code_generator.param_codegen import (
     resolve_param_sentinels,
     restore_sentinels_to_refs,
 )
+from flowfile_core.flowfile.code_generator.spatial_handlers import (
+    SPATIAL_MATCH_OUTPUTS,
+    SpatialFlowFrameHandlersMixin,
+    SpatialHandlersMixin,
+)
 from flowfile_core.flowfile.code_generator.transform_handlers import TransformHandlersMixin
 from flowfile_core.flowfile.flow_data_engine.flow_file_column.main import FlowfileColumn
 from flowfile_core.flowfile.flow_data_engine.flow_file_column.utils import cast_str_to_polars_type
@@ -501,6 +506,12 @@ NODE_TYPE_VAR_LABEL: dict[str, str] = {
     "polars_code": "transformed",
     "graph_solver": "solved",
     "explode_hierarchy": "hierarchy",
+    "geo_create_points": "points",
+    "geo_buffer": "buffered",
+    "geo_spatial_info": "measured",
+    "geo_distance": "with_distance",
+    "geo_spatial_match": "spatial_match",
+    "geo_find_nearest": "nearest",
     "window_functions": "windowed",
     "train_model": "trained",
     "apply_model": "scored",
@@ -616,6 +627,7 @@ globals().setdefault("explore", flowfile_ctx.explore)'''
 class FlowGraphCodeConverter(
     JoinHandlersMixin,
     TransformHandlersMixin,
+    SpatialHandlersMixin,
     ConnectorHandlersMixin,
     CustomNodeHandlersMixin,
     ExpressionHelpersMixin,
@@ -2420,7 +2432,7 @@ class FlowGraphToPolarsConverter(FlowGraphCodeConverter):
         self._add_code(")")
 
 
-class FlowGraphToFlowFrameConverter(NativeHandlersMixin, FlowGraphCodeConverter):
+class FlowGraphToFlowFrameConverter(SpatialFlowFrameHandlersMixin, NativeHandlersMixin, FlowGraphCodeConverter):
     """Generates FlowFrame code (``import flowfile as ff``) from a FlowGraph. Supports all node types including I/O.
 
     Gates, subflows, Python Scripts, flow ports and custom nodes emit as the frame's native classes,
@@ -2530,6 +2542,8 @@ class FlowGraphToFlowFrameConverter(NativeHandlersMixin, FlowGraphCodeConverter)
             suffixes = [split.name for split in getattr(self._settings_for(node), "splits", None) or []]
             if self._is_filter_split(node):
                 rename[f"_filter_{em.node_id}_pred"], suffixes = f"{label}_pred", ["pass", "fail"]
+            if node.node_type == "geo_spatial_match":
+                suffixes = list(SPATIAL_MATCH_OUTPUTS)
             for name in [em.var_name, *(f"{prefix}_{suffix}" for suffix in suffixes)]:
                 if name == prefix or name.startswith(f"{prefix}_"):
                     rename[name] = label + name[len(prefix) :]

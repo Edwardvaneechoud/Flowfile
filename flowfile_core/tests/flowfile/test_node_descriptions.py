@@ -570,6 +570,38 @@ class TestNodeExplodeHierarchyDescription:
         assert node.get_default_description() == "parent_account -> account (levels)"
 
 
+# Spatial nodes
+
+@pytest.mark.parametrize(
+    "node_class, field, settings, expected",
+    [
+        (input_schema.NodeGeoCreatePoints, "geo_create_points_input",
+         transform_schema.GeoCreatePointsInput(x_column="lon", y_column="lat"), "lon, lat -> point"),
+        (input_schema.NodeGeoBuffer, "geo_buffer_input",
+         transform_schema.GeoBufferInput(geometry_column="point", distance=2.5), "2.5 around point"),
+        (input_schema.NodeGeoBuffer, "geo_buffer_input",
+         transform_schema.GeoBufferInput(geometry_column="point", distance=500, calculation_crs="EPSG:28992"),
+         "500 around point in EPSG:28992"),
+        (input_schema.NodeGeoSpatialInfo, "geo_spatial_info_input",
+         transform_schema.GeoSpatialInfoInput(geometry_column="region"), "area, length, centroid of region"),
+        (input_schema.NodeGeoDistance, "geo_distance_input",
+         transform_schema.GeoDistanceInput(from_column="home", to_column="work"), "home to work"),
+        (input_schema.NodeGeoSpatialMatch, "geo_spatial_match_input",
+         transform_schema.GeoSpatialMatchInput(target_column="point", universe_column="region", relation="within"),
+         "point within region"),
+        (input_schema.NodeGeoFindNearest, "geo_find_nearest_input",
+         transform_schema.GeoFindNearestInput(target_column="point", universe_column="store"),
+         "Nearest 1 of store to point"),
+        (input_schema.NodeGeoFindNearest, "geo_find_nearest_input",
+         transform_schema.GeoFindNearestInput(target_column="point", universe_column="store",
+                                              number_of_matches=3, max_distance=500),
+         "Nearest 3 of store to point within 500"),
+    ],
+)
+def test_spatial_node_description(node_class, field, settings, expected):
+    assert node_class(**BASE_KWARGS, **{field: settings}).get_default_description() == expected
+
+
 # NodeRecordId
 
 class TestNodeRecordIdDescription:

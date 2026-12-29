@@ -57,7 +57,7 @@ logger = logging.getLogger(__name__)
 
 _PROMPT_PATH = Path(__file__).resolve().parent.parent / "prompts" / "local_oneshot.md"
 _ADD_PREFIX = "flowfile.graph.add_"
-_TWO_INPUT_TYPES = frozenset({"join", "fuzzy_match", "cross_join"})
+_TWO_INPUT_TYPES = frozenset({"join", "fuzzy_match", "cross_join", "geo_spatial_match", "geo_find_nearest"})
 _DEFAULT_OUTPUT_HANDLE = "output-0"
 
 

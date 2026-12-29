@@ -28,6 +28,9 @@ Everything Flowfile can do to your data is one of the actions on this page — r
 | Turn columns back into rows | **Unpivot data** | [Aggregations](aggregate.md#unpivot-data) |
 | Running total, rank or moving average | **Window functions** | [Aggregations](aggregate.md#window-functions) |
 | Count the rows | **Count records** | [Aggregations](aggregate.md#count-records) |
+| Put rows with a longitude and latitude on the map | **Create points** | [Spatial](spatial.md#create-points) |
+| Find which zone or region each location lies in | **Spatial match** | [Spatial](spatial.md#spatial-match) |
+| Find the closest store, depot or branch | **Find nearest** | [Spatial](spatial.md#find-nearest) |
 | Read every file in a folder | **List files** | [Input Sources](input.md#list-files) |
 | Look at the data before deciding what to do | **Explore data** | [Output Operations](output.md#explore-data) |
 | Save a result colleagues can query and chart | **Write to Catalog** | [Output Operations](output.md#catalog-writer) |
@@ -36,7 +39,7 @@ Everything Flowfile can do to your data is one of the actions on this page — r
 
 Nothing here fits? [Build your own node](../node-designer.md) in the Node Designer, or [install one someone else published](../community-nodes.md).
 
-## The six categories
+## The seven categories
 
 The palette groups actions the same way this reference does, under the same headings.
 
@@ -66,6 +69,12 @@ The palette groups actions the same way this reference does, under the same head
 
     5 actions. Summarize and restructure: group, pivot, unpivot, count, window calculations.
 
+-   :material-map-marker-radius: **[Spatial](spatial.md)**
+
+    ---
+
+    6 actions. Work with locations and shapes: make points, draw zones, measure, and match on place or distance.
+
 -   :material-brain: **[Machine Learning](ml.md)**
 
     ---
@@ -82,21 +91,25 @@ The palette groups actions the same way this reference does, under the same head
 
 ## Every action, A to Z
 
-49 actions as of 2026-09. The palette is the live list; this table is generated from the same source (`flowfile_core/flowfile_core/configs/node_store/nodes.py`) and each name matches what the palette shows.
+55 actions as of 2026-12. The palette is the live list; this table is generated from the same source (`flowfile_core/flowfile_core/configs/node_store/nodes.py`) and each name matches what the palette shows.
 
 | Action | What it does | Category | Lite |
 |---|---|---|:--:|
 | [Add record Id](transform.md#add-record-id) | Generate unique identifiers for each row | Transformations | ● |
 | [API response](output.md#api-response) | Return this dataset as the body of an HTTP API endpoint | Output | |
 | [Apply Model](ml.md#apply-model) | Score data with a trained model | Machine Learning | |
+| [Buffer](spatial.md#buffer) | Draw a polygon around every point, line or polygon at a set distance | Spatial | |
 | [Count records](aggregate.md#count-records) | Calculate the total number of rows | Aggregations | ● |
+| [Create points](spatial.md#create-points) | Make a point on the map from an x (longitude) and a y (latitude) column | Spatial | |
 | [Cross join](combine.md#cross-join) | Create all possible combinations between two datasets | Combine | ● |
 | [Data cleansing](transform.md#data-cleansing) | Fix nulls, whitespace, unwanted characters and casing in one step | Transformations | |
+| [Distance](spatial.md#distance) | Measure how far apart two geometry columns are, row by row | Spatial | |
 | [Drop duplicates](transform.md#drop-duplicates) | Remove duplicate rows based on selected columns | Transformations | ● |
 | [Evaluate Model](ml.md#evaluate-model) | Compare actual vs predicted columns and compute quality metrics | Machine Learning | |
 | [Explode hierarchy](combine.md#explode-hierarchy) | Explode a bill of materials or chart of accounts to every level; quantities multiply along each path | Combine | |
 | [Explore data](output.md#explore-data) | Interactive data exploration and analysis | Output | ● |
 | [Filter data](transform.md#filter-data) | Keep only rows that match your conditions | Transformations | ● |
+| [Find nearest](spatial.md#find-nearest) | Find the closest rows of a second dataset for every row of the first | Spatial | |
 | [Flow Input](input.md#flow-input) | Named entry point for data when this flow runs inside another flow | Input | |
 | [Flow Output](output.md#flow-output) | Named exit point exposing this dataset when the flow runs inside another flow | Output | |
 | [Formula](transform.md#formula) | Create or modify columns using custom expressions | Transformations | ● |
@@ -123,6 +136,8 @@ The palette groups actions the same way this reference does, under the same head
 | [Run Flow](combine.md#run-flow) | Execute a flow from the catalog, mapping data and parameters into it | Combine | |
 | [Select data](transform.md#select-data) | Choose, rename, and reorder columns to keep | Transformations | ● |
 | [Sort data](transform.md#sort-data) | Order your data by one or more columns | Transformations | ● |
+| [Spatial info](spatial.md#spatial-info) | Measure a geometry: area, length, centroid, bounding box and point count | Spatial | |
+| [Spatial match](spatial.md#spatial-match) | Match two datasets on where their geometries intersect, contain or touch each other | Spatial | |
 | [SQL Query](transform.md#sql-query) | Write SQL queries against connected data sources | Transformations | |
 | [Take Sample](transform.md#take-sample) | Work with a subset of your data | Transformations | ● |
 | [Text to rows](transform.md#text-to-rows) | Split text into multiple rows based on a delimiter | Transformations | |

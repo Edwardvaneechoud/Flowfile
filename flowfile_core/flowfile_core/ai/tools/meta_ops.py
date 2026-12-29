@@ -56,7 +56,7 @@ PICK_UPSTREAM_TOOL_NAME: Final[str] = "flowfile.meta.pick_upstream"
 # picked type is in this set so cross-join / join / fuzzy-match never
 # stage with only one wire connected.
 JOIN_SHAPED_NODE_TYPES: Final[frozenset[str]] = frozenset(
-    {"join", "cross_join", "fuzzy_match"}
+    {"join", "cross_join", "fuzzy_match", "geo_spatial_match", "geo_find_nearest"}
 )
 
 

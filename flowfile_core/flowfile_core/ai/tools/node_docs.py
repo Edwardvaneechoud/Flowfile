@@ -52,6 +52,7 @@ NODE_GROUP_TO_SIDEBAR_LABEL: Final[dict[str, str]] = {
     "input": "Input Sources",
     "transform": "Transformations",
     "combine": "Combine Operations",
+    "spatial": "Spatial",
     "aggregate": "Aggregations",
     "ml": "Machine Learning",
     "output": "Output Operations",
@@ -354,6 +355,82 @@ NODE_LONG_DESCRIPTIONS: Final[dict[str, str]] = {
         '{"explode_hierarchy_input": {"parent_column": "assembly", "child_column": "component", '
         '"quantity_column": "qty", "top_level_only": true}}. '
         "Often followed by a 'join' on descendant and a 'group_by' on ancestor."
+    ),
+    "geo_create_points": (
+        "Make points from lon/lat. Takes an x and a y column. The usual "
+        "first step before any other spatial node: those need a geometry column, and this node "
+        "makes one (``geo.from_wkt`` in 'polars_code' reads shapes stored as text). Use when the "
+        "user has latitude/longitude columns and wants distances, zones or a spatial lookup. "
+        "``x_column`` is the LONGITUDE and ``y_column`` the LATITUDE. ``crs`` names the coordinate "
+        "system the numbers are in (default EPSG:4326). Input columns are kept. Don't use to "
+        "geocode addresses — it only reads numbers. Example: "
+        '{"geo_create_points_input": {"x_column": "lon", "y_column": "lat", "crs": "EPSG:4326", '
+        '"output_column_name": "point"}}. '
+        "Often paired upstream of 'geo_buffer', 'geo_spatial_match' or 'geo_find_nearest'."
+    ),
+    "geo_buffer": (
+        "Zones around geometries. Use for trade areas and delivery zones: it adds a polygon ``distance`` "
+        "away from every geometry. Needs a geometry column, made by 'geo_create_points' or "
+        "``geo.from_wkt`` in 'polars_code'. ``distance`` is in the units of the "
+        "geometry's coordinate system, which is DEGREES on longitude/latitude (EPSG:4326). To give it in metres set "
+        "``calculation_crs`` to a projected system that covers the data (e.g. EPSG:28992 for the "
+        "Netherlands); the polygon comes back in the original system. Don't use to find what "
+        "lies within a distance of something — 'geo_find_nearest' with ``max_distance`` does "
+        "that directly. Example: "
+        '{"geo_buffer_input": {"geometry_column": "point", "distance": 500, '
+        '"calculation_crs": "EPSG:28992", "output_column_name": "buffer"}}. '
+        "Often paired upstream of 'geo_spatial_match'."
+    ),
+    "geo_spatial_info": (
+        "Area, length, centroid. Adds one ``<geometry_column>_<measure>`` column per entry of "
+        "``measures`` (``area``, ``length``, ``centroid``, ``bounding_box``, ``point_count``). "
+        "Needs a geometry column, made by 'geo_create_points' or ``geo.from_wkt`` in "
+        "'polars_code'. On longitude/latitude, length is in metres and area in square metres; "
+        "otherwise in the coordinate system's units. ``length`` of a polygon is its outer ring; "
+        "a point has no area or length. Don't use for the distance between two geometries — "
+        "that's 'geo_distance'. Example: "
+        '{"geo_spatial_info_input": {"geometry_column": "region", "measures": ["area", "centroid"]}}. '
+        "Often paired downstream of 'geo_buffer' or upstream of 'sort' (largest areas first)."
+    ),
+    "geo_distance": (
+        "Distance between geometries. Measures two columns of the SAME row. Metres on "
+        "longitude/latitude, otherwise the coordinate system's units. Needs two geometry columns "
+        "in one coordinate system, each made by 'geo_create_points' or ``geo.from_wkt`` in "
+        "'polars_code'; two 'geo_create_points' in a row turn origin and destination coordinates "
+        "into both. Don't use to compare rows of two tables — 'geo_find_nearest' does that. "
+        "Example: "
+        '{"geo_distance_input": {"from_column": "origin", "to_column": "destination", '
+        '"output_column_name": "distance"}}. '
+        "Often followed by 'filter' or a 'formula' that turns metres into kilometres."
+    ),
+    "geo_spatial_match": (
+        "Join on location. Rows of two inputs pair up on how their geometries relate instead of on a "
+        "key: which region is each point in, which areas overlap. Takes TWO inputs: the LEFT is the "
+        "target, the RIGHT the universe; ``relation`` reads 'target <relation> universe' "
+        "(``intersects``, ``contains``, ``within``, ``touches``), so points in regions "
+        "is ``within`` with the points on the LEFT. "
+        "Both need a geometry column in the same coordinate system, made by 'geo_create_points' "
+        "or ``geo.from_wkt`` in 'polars_code'. TWO outputs: output-0 has one row per matching "
+        "pair (target columns, then universe columns, a clashing name gets ``_right``), output-1 "
+        "the target rows that matched nothing. Don't use when the inputs share a key — that's "
+        "'join'. Example: "
+        '{"geo_spatial_match_input": {"target_column": "point", "universe_column": "region", '
+        '"relation": "within"}}. '
+        "Often paired downstream of 'geo_create_points' and upstream of 'group_by' (count per region)."
+    ),
+    "geo_find_nearest": (
+        "Find the nearest rows. Looks them up in a second input: the closest store per "
+        "customer, the three nearest depots. Takes TWO inputs: the LEFT is the target, the RIGHT "
+        "the universe. Both need a geometry column in the same coordinate system, made by "
+        "'geo_create_points' or ``geo.from_wkt`` in 'polars_code'. Output: target columns, "
+        "universe columns (a clashing name gets ``_right``), the distance (metres on "
+        "longitude/latitude, else the coordinate system's units) and the rank, 1 being the "
+        "nearest. ``max_distance`` drops pairs further apart, so a target with nothing in reach "
+        "leaves no row. Compares every target row with every universe row, so keep one side "
+        "small. Don't use for a distance within one row — that's 'geo_distance'. Example: "
+        '{"geo_find_nearest_input": {"target_column": "customer_point", "universe_column": '
+        '"store_point", "number_of_matches": 1, "max_distance": 5000}}. '
+        "Often paired downstream of two 'geo_create_points'."
     ),
     "python_script": (
         "Run a Python function in the isolated kernel_runtime sandbox; receives "
@@ -942,6 +1019,57 @@ NODE_USER_INSTRUCTIONS: Final[dict[str, str]] = {
         "then filter descendant=screw. Pitfall: the result is a new table, not the input with extra "
         "columns — join other attributes back on ancestor or descendant; a cycle in the data fails "
         "the run."
+    ),
+    "geo_create_points": (
+        "Settings panel: the x (longitude) column, the y (latitude) column, the coordinate system "
+        "the numbers are in (EPSG:4326 for ordinary longitude/latitude) and the name of the new "
+        "column. Worked example: 'put my stores on the map' → drag 'Create points' from Spatial, "
+        "x=lon, y=lat, output column=point. The other Spatial nodes need a geometry column like "
+        "this one; shapes stored as text can be read with `geo.from_wkt` in 'Polars code' instead. "
+        "Pitfall: x is the longitude and y the latitude — swapping them puts the points in the "
+        "wrong place without an error."
+    ),
+    "geo_buffer": (
+        "Settings panel: the geometry column, the distance, an optional coordinate system to "
+        "measure in, and the name of the new column. Worked example: 'draw a 500 metre zone around "
+        "each Dutch store' → drag 'Create points' first, then 'Buffer' from Spatial, geometry "
+        "column=point, distance=500, measure in EPSG:28992. Pitfall: without a coordinate system "
+        "to measure in, the distance is in the units of the coordinates, so 500 on "
+        "longitude/latitude means 500 degrees."
+    ),
+    "geo_spatial_info": (
+        "Settings panel: the geometry column and what to measure (area, length, centroid, bounding "
+        "box, point count). Each choice adds a column named after the geometry column, such as "
+        "`region_area`. Worked example: 'how large is each region?' → drag 'Spatial info' from "
+        "Spatial, geometry column=region, measure area. Pitfall: on longitude/latitude areas are in "
+        "square metres and lengths in metres, so divide in a 'Formula' for kilometres; a point has "
+        "no area or length."
+    ),
+    "geo_distance": (
+        "Settings panel: the two geometry columns to measure between and the name of the new "
+        "column. Worked example: 'how far is each delivery from its depot?' → use 'Create points' "
+        "twice, once for the delivery and once for the depot coordinates, then drag 'Distance' "
+        "from Spatial and pick the two columns. The result is in metres on longitude/latitude. "
+        "Pitfall: both columns must be in the same row and the same coordinate system; to look up "
+        "the closest row of another table use 'Find nearest'."
+    ),
+    "geo_spatial_match": (
+        "Settings panel: the geometry column of each input and the relation between them "
+        "(intersects, contains, within, touches), read as 'target relation universe'. Two inputs: "
+        "Target and Universe. Two outputs: matched (one row per pair) and unmatched (target rows "
+        "without a match). Worked example: 'which district is each customer in?' → drag 'Spatial "
+        "match' from Spatial, connect the customer points to Target and the districts to Universe, "
+        "relation=within. Pitfall: the direction matters — with the districts as Target you need "
+        "contains instead. Both inputs need a geometry column in the same coordinate system."
+    ),
+    "geo_find_nearest": (
+        "Settings panel: the geometry column of each input, how many matches to keep per row, an "
+        "optional maximum distance, and the names of the distance and rank columns. Two inputs: "
+        "Target and Universe. Worked example: 'closest store for every customer' → drag 'Find "
+        "nearest' from Spatial, connect the customers to Target and the stores to Universe, keep 1 "
+        "match. Pitfall: every target row is compared with every universe row, so two large inputs "
+        "are slow — filter one first; with a maximum distance, a row with nothing in reach is left "
+        "out. Both inputs need a geometry column in the same coordinate system."
     ),
     "python_script": (
         "Settings panel: 'Kernel' (the runtime the script executes in), "

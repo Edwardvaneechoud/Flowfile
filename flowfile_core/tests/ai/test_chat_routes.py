@@ -1327,7 +1327,7 @@ def test_the_flow_chat_rule_keeps_the_chat_prompt_within_its_budget() -> None:
     from flowfile_core.ai.context.builder import _load_prompt
 
     text = "\n\n".join((assemble_system_prompt("explain"), _load_prompt("chat_page"), _load_prompt("chat_in_flow")))
-    assert len(text) // 4 <= 12_000
+    assert len(text) // 4 <= 13_000
 
 
 def test_flow_chat_shows_samples_for_unrun_catalog_reader_and_counts_rows_sampled(

@@ -50,6 +50,12 @@ NODE_TYPE_TO_SETTINGS_CLASS = {
     "text_to_rows": input_schema.NodeTextToRows,
     "graph_solver": input_schema.NodeGraphSolver,
     "explode_hierarchy": input_schema.NodeExplodeHierarchy,
+    "geo_create_points": input_schema.NodeGeoCreatePoints,
+    "geo_buffer": input_schema.NodeGeoBuffer,
+    "geo_spatial_info": input_schema.NodeGeoSpatialInfo,
+    "geo_distance": input_schema.NodeGeoDistance,
+    "geo_spatial_match": input_schema.NodeGeoSpatialMatch,
+    "geo_find_nearest": input_schema.NodeGeoFindNearest,
     "python_script": input_schema.NodePythonScript,
     "polars_code": input_schema.NodePolarsCode,
     "sql_query": input_schema.NodeSqlQuery,
@@ -690,6 +696,31 @@ class NodeTag(str, Enum):
     BILL_OF_MATERIALS = "bill of materials"
     ROLLUP = "rollup"
     TREE = "tree"
+
+    # Spatial
+    SPATIAL = "spatial"
+    GEOSPATIAL = "geospatial"
+    GEO = "geo"
+    GEOMETRY = "geometry"
+    GIS = "gis"
+    MAP = "map"
+    POINT = "point"
+    LATITUDE = "latitude"
+    LONGITUDE = "longitude"
+    COORDINATES = "coordinates"
+    BUFFER = "buffer"
+    ZONE = "zone"
+    TRADE_AREA = "trade area"
+    AREA = "area"
+    LENGTH = "length"
+    CENTROID = "centroid"
+    BOUNDING_BOX = "bounding box"
+    DISTANCE = "distance"
+    SPATIAL_JOIN = "spatial join"
+    POINT_IN_POLYGON = "point in polygon"
+    INTERSECTS = "intersects"
+    NEAREST = "nearest"
+    CLOSEST = "closest"
 
     # Identifiers & ordering
     RECORD_ID = "record id"

@@ -211,6 +211,40 @@ def _explode_hierarchy(settings: input_schema.NodeExplodeHierarchy) -> ColumnRef
     return ColumnReferences(main=refs)
 
 
+@_extractor("geo_create_points")
+def _geo_create_points(settings: input_schema.NodeGeoCreatePoints) -> ColumnReferences:
+    g = settings.geo_create_points_input
+    return ColumnReferences(main=[g.x_column, g.y_column])
+
+
+@_extractor("geo_buffer")
+def _geo_buffer(settings: input_schema.NodeGeoBuffer) -> ColumnReferences:
+    return ColumnReferences(main=[settings.geo_buffer_input.geometry_column])
+
+
+@_extractor("geo_spatial_info")
+def _geo_spatial_info(settings: input_schema.NodeGeoSpatialInfo) -> ColumnReferences:
+    return ColumnReferences(main=[settings.geo_spatial_info_input.geometry_column])
+
+
+@_extractor("geo_distance")
+def _geo_distance(settings: input_schema.NodeGeoDistance) -> ColumnReferences:
+    g = settings.geo_distance_input
+    return ColumnReferences(main=[g.from_column, g.to_column])
+
+
+@_extractor("geo_spatial_match")
+def _geo_spatial_match(settings: input_schema.NodeGeoSpatialMatch) -> ColumnReferences:
+    g = settings.geo_spatial_match_input
+    return ColumnReferences(left=[g.target_column], right=[g.universe_column])
+
+
+@_extractor("geo_find_nearest")
+def _geo_find_nearest(settings: input_schema.NodeGeoFindNearest) -> ColumnReferences:
+    g = settings.geo_find_nearest_input
+    return ColumnReferences(left=[g.target_column], right=[g.universe_column])
+
+
 @_extractor("pivot")
 def _pivot(settings: input_schema.NodePivot) -> ColumnReferences | None:
     p = settings.pivot_input
