@@ -306,7 +306,7 @@ def _text(value: pl.Expr, dtype: pl.DataType) -> pl.Expr:
     return value.dt.to_string("polars") if isinstance(dtype, pl.Duration) else value.cast(pl.String)
 
 
-def _measures(schema: pl.Schema, values: bool = True) -> list[pl.Expr]:
+def _measures(schema: pl.Schema, values: bool) -> list[pl.Expr]:
     """One row of measures over each column, without ``values`` only its counts. A nested or an extension column (a
     geometry) is only counted for missing values."""
     out: list[pl.Expr] = [pl.len().alias("rows")]
@@ -378,7 +378,7 @@ def _measured(plan: pl.LazyFrame, schema: pl.Schema, backend: Any) -> dict[str, 
     from flowfile_core.flowfile.flow_data_engine import bounded
 
     try:
-        return bounded.single_row(backend, plan.select(_measures(schema)), "no rows")
+        return bounded.single_row(backend, plan.select(_measures(schema, values=True)), "no rows")
     except Exception as exc:
         if not _polars_said_no(exc):
             raise
