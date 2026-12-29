@@ -411,6 +411,26 @@ def test_a_flow_of_spatial_nodes_predicts_and_runs(spatial_graph):
     assert nearest["Amsterdam"]["point"] == "POINT(4.9 52.37)"
 
 
+def test_the_preview_map_reads_a_spatial_result_as_longitude_and_latitude(spatial_graph):
+    graph = spatial_graph
+    assert graph.run_graph().success
+
+    answer = graph.get_node(4).get_map_rows()
+
+    assert [(c.name, c.crs) for c in answer.geometry_columns] == [
+        ("point", DEGREES),
+        ("zone", DEGREES),
+        ("zone_centroid", DEGREES),
+    ]
+    assert answer.columns == ["city", "lon", "lat", "zone_area"]
+    assert [row["city"] for row in answer.rows] == ["Amsterdam", "Utrecht", "Rotterdam"]
+    assert answer.rows[0]["point"] == "POINT(4.9 52.37)"
+    assert answer.rows[0]["zone"].startswith("POLYGON((")
+    unmatched = graph.get_node(7).get_map_rows(output_handle="output-1")
+    assert [c.name for c in unmatched.geometry_columns] == ["point"]
+    assert unmatched.rows == []
+
+
 def test_spatial_match_sends_the_rows_without_a_match_out_of_its_second_output(running_worker):
     graph = make_graph(9393)
     add_manual_input(graph, 1, CITIES)

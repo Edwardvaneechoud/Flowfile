@@ -23,6 +23,18 @@ Every node here except Create points reads a **geometry column**: a column that 
 
 A text column is not a geometry, even when it holds WKT. A geometry column that stores its shapes as WKT, WKB (bytes) or boxes is refused as well, with an error that names the `geo` function to convert it with.
 
+## Seeing the result on a map
+
+After a run, the data preview of a node whose result has a geometry column gets a **View** switch: **Table** or **Map**. The map draws the first 1,000 rows of the result.
+
+- Each geometry column is a layer with its own colour. Click a column above the map to hide or show it.
+- Point at a shape to see the other values of its row.
+- A column in another coordinate system is moved to longitude and latitude for the map only; the data itself does not change.
+- A column that names no coordinate system is read as longitude and latitude. Shapes that fall outside that range are left out, and the map says how many.
+- A shape with more than 20,000 points is drawn as its bounding box, and a column that stores its shapes as WKB, or as WKT in another coordinate system, is not drawn. The map says so in both cases.
+
+The map needs a result to read, so it is not offered before a run or in Performance mode. The background comes from OpenStreetMap and needs an internet connection; without one the shapes are drawn on a blank background.
+
 ## Coordinate systems and units
 
 A geometry column names its coordinate system by a code, which decides the unit of its measurements:

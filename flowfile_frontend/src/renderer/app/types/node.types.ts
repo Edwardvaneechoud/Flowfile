@@ -46,6 +46,26 @@ export interface TableExample {
   has_run_with_current_setup: boolean;
 }
 
+// GET /node/map_rows: the first rows of a result, every geometry as WKT text in longitude and latitude.
+export interface MapGeometryColumn {
+  name: string;
+  /** The coordinate system the column itself is in; null when it names none. */
+  crs: string | null;
+  /** Rows whose shape has too many points and is sent as its bounding box. */
+  boxed: number;
+}
+
+export interface NodeMapRows {
+  geometry_columns: MapGeometryColumn[];
+  /** Geometry columns that are not drawn, each with the sentence that says why. */
+  skipped: Record<string, string>;
+  /** The other columns in `rows`, shown when a shape is pointed at. */
+  columns: string[];
+  rows: Record<string, any>[];
+  limit: number;
+  has_more: boolean;
+}
+
 // Node Data Types
 
 export interface NodeData {

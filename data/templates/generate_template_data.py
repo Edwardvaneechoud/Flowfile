@@ -574,6 +574,32 @@ def generate_bill_of_materials():
     write_csv("part_costs.csv", ["part", "unit", "unit_cost"], [list(row) for row in part_costs])
 
 
+def generate_store_locations():
+    """Eight Dutch stores and 240 customers by longitude and latitude, for the spatial nodes demo.
+
+    Most customers live around a store, so they fall inside its 15 km service area; one in six is
+    placed anywhere in the country and is served by its nearest store instead.
+    """
+    rng = random.Random(42)
+    stores = [
+        ("S01", "Amsterdam", 4.9041, 52.3676), ("S02", "Rotterdam", 4.4777, 51.9244),
+        ("S03", "Utrecht", 5.1214, 52.0907), ("S04", "Eindhoven", 5.4697, 51.4416),
+        ("S05", "Groningen", 6.5665, 53.2194), ("S06", "Zwolle", 6.0830, 52.5168),
+        ("S07", "Maastricht", 5.6910, 50.8514), ("S08", "Arnhem", 5.8987, 51.9851),
+    ]
+    write_csv("store_locations.csv", ["store_id", "store_city", "store_lon", "store_lat"], [list(s) for s in stores])
+
+    rows = []
+    for i in range(1, 241):
+        if i % 6 == 0:
+            lon, lat = rng.uniform(3.9, 6.9), rng.uniform(51.0, 53.3)
+        else:
+            _, _, store_lon, store_lat = rng.choice(stores)
+            lon, lat = rng.gauss(store_lon, 0.12), rng.gauss(store_lat, 0.07)
+        rows.append([f"C{i:04d}", round(lon, 5), round(lat, 5), rng.randint(1, 12)])
+    write_csv("store_customers.csv", ["customer_id", "lon", "lat", "orders_last_year"], rows)
+
+
 if __name__ == "__main__":
     print("Generating template data files...")
     generate_sales_data()
@@ -590,4 +616,5 @@ if __name__ == "__main__":
     generate_supermarket_sales()
     generate_customer_segments()
     generate_bill_of_materials()
+    generate_store_locations()
     print("Done!")

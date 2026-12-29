@@ -37,6 +37,7 @@ from flowfile_core.flowfile.flow_data_engine.bounded import head_rows
 from flowfile_core.flowfile.flow_data_engine.column_stats import ColumnStatsUnavailable, compute_column_stats
 from flowfile_core.flowfile.flow_data_engine.flow_data_engine import FlowDataEngine
 from flowfile_core.flowfile.flow_data_engine.flow_file_column.main import FlowfileColumn
+from flowfile_core.flowfile.flow_data_engine.map_rows import MAP_ROW_LIMIT, read_map_rows
 from flowfile_core.flowfile.flow_data_engine.subprocess_operations import (
     ExternalCloudWriter,
     ExternalDatabaseFetcher,
@@ -74,7 +75,7 @@ from flowfile_core.flowfile.parameter_resolver import apply_parameters_in_place,
 from flowfile_core.flowfile.setting_generator import setting_generator, setting_updator
 from flowfile_core.flowfile.utils import HASH_EXCLUDED_KEYS, get_hash
 from flowfile_core.schemas import input_schema, schemas
-from flowfile_core.schemas.output_model import FileColumn, NodeData, TableExample
+from flowfile_core.schemas.output_model import FileColumn, NodeData, NodeMapRows, TableExample
 
 schema_prefetch_blocked: ContextVar[bool] = ContextVar("schema_prefetch_blocked", default=False)
 """Set while the calling context must start no schema prefetch (notebook build mode); other contexts still do."""
@@ -2596,19 +2597,40 @@ class FlowNode:
         if sink := self._sink_source():
             return sink[0].get_column_stats(column_name, output_handle=sink[1], backend=backend)
         engine = self.get_cached_result(output_handle)
-        if backend is None:
-            if settings.FLOWFILE_COMPUTE_PROTOCOL:
-                backend = self.result_backend(output_handle)
-                if backend is None:
-                    with self._in_execution_context():
-                        backend = current_context().backend
-            else:
-                backend = current_context().backend
-        stats = compute_column_stats(engine, column_name, backend=backend)
+        stats = compute_column_stats(engine, column_name, backend=backend or self._read_backend(output_handle))
         # The engine's schema list was rebound (copy-on-write); follow it so self.schema carries the stats.
         if engine is self.results.resulting_data:
             self.node_schema.result_schema = engine.schema
         return stats
+
+    def _read_backend(self, output_handle: str) -> ComputeBackend:
+        """The backend a bounded read over this node's cached result runs on.
+
+        With ``FLOWFILE_COMPUTE_PROTOCOL`` on, the backend holding the output's result, else the context of
+        the node's graph. With it off, ``current_context()``'s, which outside a run is the default backend.
+        """
+        if not settings.FLOWFILE_COMPUTE_PROTOCOL:
+            return current_context().backend
+        backend = self.result_backend(output_handle)
+        if backend is None:
+            with self._in_execution_context():
+                backend = current_context().backend
+        return backend
+
+    def get_map_rows(self, output_handle: str = DEFAULT_OUTPUT_HANDLE, limit: int = MAP_ROW_LIMIT) -> NodeMapRows:
+        """The first rows of this node's cached result with every geometry as longitude and latitude text.
+
+        One bounded read on the backend ``_read_backend`` picks; the node is never executed.
+
+        Raises:
+            ColumnStatsUnavailable: There is no cached result to read without executing.
+            MapRowsUnavailable: The result has no column a map can draw.
+            ComputeError: The backend could not compute the rows.
+        """
+        if sink := self._sink_source():
+            return sink[0].get_map_rows(output_handle=sink[1], limit=limit)
+        engine = self.get_cached_result(output_handle)
+        return read_map_rows(engine.data_frame.lazy(), engine.polars_schema(), self._read_backend(output_handle), limit)
 
     def get_table_example(
         self, include_data: bool = False, output_handle: str = DEFAULT_OUTPUT_HANDLE
