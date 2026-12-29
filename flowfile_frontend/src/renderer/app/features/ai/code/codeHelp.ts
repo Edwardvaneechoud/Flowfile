@@ -74,6 +74,7 @@ const FAILED = "That did not work. Try again, or say it in another way.";
 export function reasonText(answer: CodeHelpAnswer): string {
   if (answer.reason === "timeout") return "The model took too long. Try again.";
   if (answer.reason === "provider_error") return "The AI provider gave an error. Try again.";
+  if (answer.reason === "cut_off") return "The answer was too long and was cut off. Ask for less.";
   if (answer.explanation) return answer.explanation;
   if (answer.reason === "unchanged") return "The code already does this.";
   return FAILED;

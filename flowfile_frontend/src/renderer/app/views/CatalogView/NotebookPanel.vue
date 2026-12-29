@@ -447,7 +447,7 @@ flowfile_ctx.explore(df)      # full explorer</code></pre>
       <div class="nb-add-row">
         <button
           type="button"
-          class="nb-add-btn"
+          class="btn nb-add-btn"
           :disabled="structuralDisabled"
           @click="onAddCell('python')"
         >
@@ -457,7 +457,7 @@ flowfile_ctx.explore(df)      # full explorer</code></pre>
         <button
           v-if="aiSettings.aiUsable"
           type="button"
-          class="nb-add-btn nb-add-btn--ai"
+          class="btn btn-ai-soft nb-add-btn nb-add-btn--ai"
           data-testid="nb-add-ai-cell"
           :disabled="structuralDisabled"
           @click="onAddAiCell"
@@ -468,7 +468,7 @@ flowfile_ctx.explore(df)      # full explorer</code></pre>
       </div>
     </div>
 
-    <div class="nb-sr-only" role="status" aria-live="polite">{{ announcement }}</div>
+    <div class="sr-only" role="status" aria-live="polite">{{ announcement }}</div>
 
     <!-- Save As: name + catalog namespace (so the notebook lands in the tree) -->
     <el-dialog v-model="saveAsVisible" title="Save notebook" width="420px" append-to-body>
@@ -1985,14 +1985,6 @@ async function onDelete() {
   background: var(--color-accent);
   pointer-events: none;
 }
-.nb-sr-only {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  overflow: hidden;
-  clip: rect(0 0 0 0);
-  white-space: nowrap;
-}
 .nb-primer {
   margin-bottom: var(--spacing-3);
   padding: var(--spacing-3) 14px;
@@ -2051,21 +2043,11 @@ async function onDelete() {
   margin-top: var(--spacing-3);
 }
 .nb-add-btn {
-  display: inline-flex;
-  align-items: center;
   gap: 6px;
   height: 30px;
   padding: 0 12px 0 10px;
-  border: 1px solid var(--color-border-primary);
-  border-radius: var(--border-radius-lg);
-  background: var(--color-background-primary);
-  box-shadow: var(--shadow-xs);
+  border-color: var(--color-border-primary);
   color: var(--color-text-secondary);
-  font-family: inherit;
-  font-size: var(--font-size-sm);
-  font-weight: var(--font-weight-medium);
-  cursor: pointer;
-  transition: all var(--transition-fast);
 }
 .nb-add-btn > i {
   font-size: 10px;
@@ -2080,17 +2062,12 @@ async function onDelete() {
 }
 .nb-add-btn--ai {
   border-color: var(--color-ai-border);
-  background: color-mix(in srgb, var(--color-ai) 5%, var(--color-background-primary));
   color: var(--color-ai-text);
 }
 .nb-add-btn--ai:hover:not(:disabled) {
   border-color: var(--color-ai);
-  background: color-mix(in srgb, var(--color-ai) 12%, var(--color-background-primary));
+  background: var(--color-ai-subtle-hover);
   color: var(--color-ai-text);
-}
-.nb-add-btn:disabled {
-  opacity: 0.45;
-  cursor: not-allowed;
 }
 
 /* Hover-to-insert zone between cells: a hairline with a small ghost "+" chip. */

@@ -57,6 +57,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel
 
+from flowfile_core.ai.data_rule import error_without_plan
 from flowfile_core.ai.tools.classification import (
     is_predictable_via_mirror,
 )
@@ -204,7 +205,7 @@ class PredictionProblem:
 
 def _one_line(error: BaseException) -> str:
     """The error's own first lines as one line, without the plan Polars prints under it."""
-    text = str(error).split("Resolved plan until failure")[0]
+    text = error_without_plan(str(error))
     lines = [line.strip() for line in text.splitlines() if line.strip()]
     said = " ".join(lines[:3]) or type(error).__name__
     return said if len(said) <= _PROBLEM_CHARS else f"{said[: _PROBLEM_CHARS - 3]}..."

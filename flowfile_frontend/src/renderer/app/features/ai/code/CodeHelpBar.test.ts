@@ -4,6 +4,7 @@ import { createApp, h, reactive, type FunctionalComponent } from "vue";
 import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { createPinia } from "pinia";
 import { deferred } from "../../../__fixtures__/promises";
+import "../../../__fixtures__/domPurifyNodeName";
 import { settle, text } from "../../../__fixtures__/mount";
 
 const mocks = vi.hoisted(() => ({
@@ -281,7 +282,7 @@ describe("CodeHelpBar", () => {
   it("fills one button at a time: using the code, or asking again once the question changed", async () => {
     mocks.codeHelp.mockResolvedValue(answer());
     const { find, click, type } = await bar();
-    const main = (id: string) => find(id)!.classList.contains("is-main");
+    const main = (id: string) => find(id)!.classList.contains("btn-ai");
     await type("Add a total");
     expect(main("code-help-write")).toBe(true);
     await click("code-help-write");
@@ -295,7 +296,7 @@ describe("CodeHelpBar", () => {
     const { find, click, type } = await bar();
     await type("Add a total");
     await click("code-help-write");
-    expect(find("code-help-use")!.classList.contains("is-main")).toBe(false);
+    expect(find("code-help-use")!.classList.contains("btn-ai")).toBe(false);
     expect(find("code-help-check")!.querySelector("code")!.textContent).toBe("amont");
   });
 

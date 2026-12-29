@@ -31,7 +31,6 @@ from flowfile_core.ai import code_check, data_rule
 from flowfile_core.ai.call import ModelUnavailable, ask_model
 from flowfile_core.ai.code_check import NOT_CHECKED, Check
 from flowfile_core.ai.providers.base import Message, Provider
-from flowfile_core.ai.safety import scrub_value_regex
 
 logger = logging.getLogger(__name__)
 
@@ -44,7 +43,6 @@ FACTS_CHARS = 8_000
 ERROR_CHARS = 3_000
 COLUMNS_SHOWN = 60
 SAMPLE_ROWS = 5
-SAMPLE_CHARS = 40
 MAX_FRAMES = 20
 STEP_TYPES: tuple[str, ...] = ("polars_code", "sql_query", "python_script")
 _PACKAGES_WORTH_NAMING = frozenset(
@@ -54,9 +52,6 @@ _PACKAGES_WORTH_NAMING = frozenset(
     }
 )  # fmt: skip
 _PROMPTS = Path(__file__).resolve().parent / "prompts"
-_BLOCK = re.compile(r"```[ \t]*(\w*)[^\n]*\n(.*?)```", re.DOTALL)
-_OPEN_BLOCK = re.compile(r"```[ \t]*(\w*)[^\n]*\n(.*)\Z", re.DOTALL)
-_THINK = re.compile(r"<think>.*?</think>", re.DOTALL)
 
 Place = Literal["polars_code", "sql_query", "python_script", "flow_notebook", "notebook"]
 Action = Literal["write", "fix", "explain"]
@@ -70,6 +65,7 @@ class Frame:
     columns: list[tuple[str, str]] = field(default_factory=list)
     values: dict[str, list[str]] = field(default_factory=dict)
     known: bool = True
+    rows_sampled: int = 0
 
 
 @dataclass
@@ -93,6 +89,7 @@ class Asked:
     values: bool = False
     kept: frozenset[str] = frozenset()
     names: set[str] = field(default_factory=set)
+    offered: list[dict[str, Any]] = field(default_factory=list)
     check: Callable[[str], Check] = lambda _code: NOT_CHECKED
 
     @property
@@ -131,16 +128,38 @@ def _shown_columns(frame: Frame, kept: frozenset[str]) -> list[tuple[str, str]]:
 
 
 def _frame_lines(frame: Frame, kept: frozenset[str], values: bool) -> list[str]:
+    """A frame and its columns, each name written as the flow's context writes it (``context.builder``): whole, and
+    in quotes when it holds more than plain characters."""
+    from flowfile_core.ai.context.builder import (
+        INEXACT_NAME_NOTE,
+        ColumnSnapshot,
+        _sanitize_column_name,
+        _shown_column_name,
+    )
+
     if not frame.known:
         return [f"- `{frame.name}`: its columns are not known"]
     columns = _shown_columns(frame, kept)
     lines = [f"- `{frame.name}`"]
     for name, dtype in columns[:COLUMNS_SHOWN]:
+        written = _sanitize_column_name(name)
+        column = ColumnSnapshot(name=written, data_type=dtype, name_exact=written == name)
+        line = f"  - {_shown_column_name(column)} ({dtype})"
+        if not column.name_exact:
+            line += f" {INEXACT_NAME_NOTE}"
         shown = frame.values.get(name) if values else None
-        lines.append(f"  - {name} ({dtype})" + (f": such as {', '.join(shown)}" if shown else ""))
+        lines.append(line + (f": such as {', '.join(shown)}" if shown else ""))
     if len(columns) > COLUMNS_SHOWN:
         lines.append(f"  - and {len(columns) - COLUMNS_SHOWN} more columns")
     return lines
+
+
+def _frames_section(heading: str, frames: Sequence[Frame], kept: frozenset[str], values: bool) -> str:
+    from flowfile_core.ai.context.builder import QUOTED_NAMES_NOTE
+
+    lines = [line for frame in frames[:MAX_FRAMES] for line in _frame_lines(frame, kept, values)]
+    quoted = any(line.startswith('  - "') for line in lines)
+    return "\n".join([heading, *([QUOTED_NAMES_NOTE] if quoted else []), *lines])
 
 
 def _cut(text: str, limit: int, *, end: bool = False) -> str:
@@ -165,13 +184,11 @@ def user_message(asked: Asked, hidden: data_rule.HiddenLiterals | None) -> str:
     parts: list[str] = []
     if asked.frames:
         heading = "## Inputs" if asked.place in STEP_TYPES else "## Frames of the other cells"
-        lines = [line for frame in asked.frames[:MAX_FRAMES] for line in _frame_lines(frame, asked.kept, asked.values)]
-        parts.append("\n".join([heading, *lines]))
+        parts.append(_frames_section(heading, asked.frames, asked.kept, asked.values))
     elif asked.place in STEP_TYPES:
         parts.append("## Inputs\nThis step has no inputs.")
     if asked.held:
-        lines = [line for frame in asked.held[:MAX_FRAMES] for line in _frame_lines(frame, asked.kept, False)]
-        parts.append("\n".join(["## Frames the kernel holds after the last run", *lines]))
+        parts.append(_frames_section("## Frames the kernel holds after the last run", asked.held, asked.kept, False))
     if asked.packages:
         parts.append(f"## Packages on the kernel\n{', '.join(asked.packages)}")
     if asked.facts and asked.values:
@@ -197,10 +214,9 @@ def user_message(asked: Asked, hidden: data_rule.HiddenLiterals | None) -> str:
 def read_reply(text: str) -> tuple[str, str | None]:
     """The sentences and the code of a reply; ``None`` without a code block. The longest block is the code, and a block
     the reply never closed counts, so a cut-off answer is seen as one that does not parse."""
-    text = _THINK.sub("", text or "").strip()
-    blocks = list(_BLOCK.finditer(text))
-    if not blocks and text.count("```") % 2 == 1 and (cut := _OPEN_BLOCK.search(text)) is not None:
-        blocks = [cut]
+    from flowfile_core.ai.local_model.code_build import fenced_blocks
+
+    text, blocks = fenced_blocks(text)
     if not blocks:
         return text, None
     code = max(blocks, key=lambda block: len(block.group(2)))
@@ -252,6 +268,8 @@ async def help_with_code(
     timeout: float = TIME_LIMIT_SECONDS,
 ) -> Answer:
     """Ask the model and check its code; never raises for what the model does."""
+    from flowfile_core.ai.local_model.code_build import is_cut_off
+
     hides = not asked.values or bool(asked.kept)
     hidden = data_rule.HiddenLiterals(asked.names, asked.kept) if hides else None
     messages = [
@@ -276,9 +294,12 @@ async def help_with_code(
         text = response.content or ""
         said, code = read_reply(text)
         if hidden is not None:
-            said = hidden.restore(said)
+            said = hidden.restore_in(said)
         if asked.action == "explain":
             return Answer(explanation=said or None, reason=None if said else "empty_response")
+        if is_cut_off(text) and response.finish_reason != "stop":
+            # Half the code would replace all of it.
+            return best or Answer(reason="cut_off")
         if code is None or not code.strip():
             # An answer can describe code and leave it out, so one without a block is asked about once.
             if attempt == 1 and said and deadline - time.monotonic() > 5:
@@ -301,26 +322,28 @@ async def help_with_code(
     return best or Answer(reason="empty_response")
 
 
-def _sample_values(node: Any, columns: Sequence[tuple[str, str]]) -> dict[str, list[str]]:
-    """A few values per column from rows already in core's memory, masked as every sample is; empty without them."""
+def _sample_values(node: Any, columns: Sequence[tuple[str, str]]) -> tuple[dict[str, list[str]], int]:
+    """A few values per column from rows already in core's memory, masked as every sample is, and how many rows they
+    come from; none without them."""
     from flowfile_core.ai.context.builder import _safe_get_sample_data
+    from flowfile_core.ai.context.source_facts import masked_values
+    from flowfile_core.flowfile.flow_data_engine.flow_file_column.utils import get_polars_type
 
     rows = _safe_get_sample_data(node, SAMPLE_ROWS) or []
     found: dict[str, list[str]] = {}
     for name, dtype in columns:
-        seen: list[str] = []
-        for row in rows:
-            value = row.get(name)
-            if value is None:
-                continue
-            text = str(scrub_value_regex(value)).replace("\n", " ")
-            text = text if len(text) <= SAMPLE_CHARS else f"{text[: SAMPLE_CHARS - 3]}..."
-            text = f'"{text}"' if dtype.startswith(("String", "Categorical", "Enum")) else text
-            if text not in seen:
-                seen.append(text)
-        if seen:
-            found[name] = seen
-    return found
+        shown = masked_values((row.get(name) for row in rows), get_polars_type(dtype))
+        if shown:
+            found[name] = list(dict.fromkeys(shown))
+    return found, len(rows) if found else 0
+
+
+def _output_schema(source: Any, handle: str) -> list[Any] | None:
+    """The columns of an output other than a step's first, when the step has told them."""
+    known = source._named_schemas.get(handle)
+    if known is None and handle in source._named_outputs:
+        known = source._named_outputs[handle].schema
+    return list(known) if known else None
 
 
 def _sources_above(nodes: Sequence[Any]) -> list[Any]:
@@ -379,16 +402,21 @@ def step_context(
     """The inputs of a code step with their columns, and the check of its code. ``cells`` are a Python Script step's,
     the one being written under ``cell_id``, and ``held`` the frames its kernel holds."""
     from flowfile_core.ai.tools.predictor import _resolve_upstream_schemas
+    from flowfile_core.flowfile.flow_node.multi_output import DEFAULT_OUTPUT_HANDLE
 
     inputs = list(node.all_inputs)
     schemas, _ = _resolve_upstream_schemas(flow, [source.node_id for source in inputs])
+    for source, handle in node._incoming_edges():
+        if handle != DEFAULT_OUTPUT_HANDLE:
+            # The schema found by step is its first output's.
+            schemas[source.node_id] = _output_schema(source, handle)
     sees = asked.values and not asked.kept
     labels: dict[int, str] = {}
     for name, source in zip(input_names(node, asked.place), inputs, strict=True):
         schema = schemas.get(source.node_id)
         columns = [(column.column_name, column.data_type) for column in schema or []]
-        values = _sample_values(source, columns) if sees else {}
-        asked.frames.append(Frame(name, columns, values, known=bool(schema)))
+        values, rows = _sample_values(source, columns) if sees else ({}, 0)
+        asked.frames.append(Frame(name, columns, values, known=bool(schema), rows_sampled=rows))
         asked.names.update([name, *(column for column, _ in columns)])
         labels[source.node_id] = f"`{name}`"
     if sees:
@@ -452,6 +480,7 @@ def _menu(asked: Asked, db: Any, user: Any, *, flow_id: int, table_ids: Sequence
         if call != "ff":
             lines = [_READ_CALL.sub(r"flowfile_ctx.read_catalog_table(\1, schema=\2)", line) for line in lines]
         asked.tables = "\n".join(["## Catalog tables", _TABLES_INTRO, *lines])
+        asked.offered = [table for table in menu.tables if table.get("schema")]
     return SimpleNamespace(tables=menu.tables, offered=offered)
 
 
@@ -507,8 +536,8 @@ def flow_notebook_context(
         asked.names.update(column for column, _ in columns)
         if reached:
             continue  # a cell runs before the ones below it, so their frames are not there yet
-        values = _sample_values(node, columns) if sees else {}
-        asked.frames.append(Frame(assigned[-1], columns, values, known=bool(columns)))
+        values, rows = _sample_values(node, columns) if sees else ({}, 0)
+        asked.frames.append(Frame(assigned[-1], columns, values, known=bool(columns), rows_sampled=rows))
         canvas.append(node)
         if len(cell.node_ids) == 1:
             labels[node.node_id] = f"`{assigned[-1]}`"

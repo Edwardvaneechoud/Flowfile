@@ -83,6 +83,7 @@ describe("reasonText", () => {
       "The code already does this.",
     );
     expect(reasonText(answer({ code: null, reason: "timeout" }))).toContain("too long");
+    expect(reasonText(answer({ code: null, reason: "cut_off" }))).toContain("cut off");
   });
 });
 

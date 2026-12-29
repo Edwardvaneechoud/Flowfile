@@ -85,11 +85,11 @@
       </template>
     </div>
 
-    <button class="add-cell-button" :disabled="structuralDisabled" @click="addCell">
+    <button class="btn add-cell-button" :disabled="structuralDisabled" @click="addCell">
       <i class="fa-solid fa-plus"></i> Add Cell
     </button>
 
-    <div class="nb-sr-only" role="status" aria-live="polite">{{ announcement }}</div>
+    <div class="sr-only" role="status" aria-live="polite">{{ announcement }}</div>
   </div>
 </template>
 
@@ -453,18 +453,6 @@ const resetSession = async () => {
   z-index: 2;
 }
 
-.nb-sr-only {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  margin: -1px;
-  padding: 0;
-  border: 0;
-  overflow: hidden;
-  white-space: nowrap;
-  clip: rect(0 0 0 0);
-}
-
 /* Hover-to-insert gap: a hairline and "+" appear on hover. */
 .nb-insert-zone {
   position: relative;
@@ -511,32 +499,17 @@ const resetSession = async () => {
 
 .add-cell-button {
   display: flex;
-  align-items: center;
-  justify-content: center;
   gap: 6px;
   height: 28px;
   margin: 8px auto;
   padding: 0 12px 0 10px;
-  border: 1px solid var(--color-border-primary);
-  border-radius: var(--border-radius-lg);
-  background: var(--color-background-primary);
-  box-shadow: var(--shadow-xs);
-  cursor: pointer;
-  font-family: inherit;
-  font-size: var(--font-size-sm);
-  font-weight: var(--font-weight-medium);
+  border-color: var(--color-border-primary);
   color: var(--color-text-secondary);
-  transition: all 0.15s;
 }
 
 .add-cell-button:hover:not(:disabled) {
   border-color: var(--el-color-primary);
   color: var(--el-color-primary);
   background: var(--el-color-primary-light-9);
-}
-
-.add-cell-button:disabled {
-  opacity: 0.4;
-  cursor: not-allowed;
 }
 </style>

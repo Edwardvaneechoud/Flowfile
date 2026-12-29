@@ -181,19 +181,13 @@
         Code hidden · {{ codeLineCount }} {{ codeLineCount === 1 ? "line" : "lines" }}
       </button>
 
-      <CodeHelpBar
-        v-if="aiOffered && pres.aiOpen"
-        :key="`${ownerId}:${cell.id}`"
+      <CellAiBar
+        v-if="aiOffered"
         class="nb-cell-ai"
-        :context="codeHelp!"
-        :code="cell.code"
-        :error="cell.output?.error"
-        :start="pres.aiStart"
-        :take-start="() => takeCellAiStart(ownerId, cell.id)"
-        closable
-        autofocus
+        :owner-id="ownerId"
+        :cell="cell"
+        :code-help="codeHelp!"
         @use="(code: string) => emit('update:code', code)"
-        @close="onAiClosed"
       />
 
       <div class="nb-cell-status">
@@ -202,15 +196,7 @@
           :has-output="cell.cellType === 'python' && !!cell.output"
           :sync-state="syncState"
         />
-        <button
-          v-if="aiOffered && !pres.aiOpen && cell.output?.error"
-          type="button"
-          class="nb-cell-fix"
-          data-testid="nb-cell-fix"
-          @click="openCellAi(ownerId, cell.id, 'fix')"
-        >
-          <span class="material-icons" aria-hidden="true">auto_awesome</span> Fix with AI
-        </button>
+        <CellAiFix v-if="aiOffered" :owner-id="ownerId" :cell="cell" />
       </div>
 
       <!-- Output -->
@@ -230,29 +216,23 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, watch, nextTick } from "vue";
+import { computed, onBeforeUnmount, watch } from "vue";
 import { Codemirror } from "vue-codemirror";
 import { EditorView } from "@codemirror/view";
-import { getCellView, registerCellView, unregisterCellView } from "./editorViews";
+import { registerCellView, unregisterCellView } from "./editorViews";
 import { setSyncErrorMark, syncErrorLineField, type SyncErrorMark } from "./syncErrorLine";
-import {
-  cellPresentation,
-  closeCellAi,
-  openCellAi,
-  takeCellAiStart,
-  toggleCodeCollapsed,
-  toggleOutputCollapsed,
-} from "./cellPresentation";
+import { cellPresentation, toggleCodeCollapsed, toggleOutputCollapsed } from "./cellPresentation";
 import CellActionMenu from "./CellActionMenu.vue";
+import CellAiBar from "./CellAiBar.vue";
+import CellAiFix from "./CellAiFix.vue";
 import CellStatusBadge from "./CellStatusBadge.vue";
 import type { CellRuntime, SyncState } from "./notebookRuntimeState";
 import CellOutput from "../nodes/node-types/elements/pythonScript/CellOutput.vue";
 import { buildNotebookEditorExtensions } from "../nodes/node-types/elements/pythonScript/notebookEditor";
 import { formatExecutionTime } from "../nodes/node-types/elements/pythonScript/notebookDisplay";
 import type { CellType, NotebookCellModel } from "./types";
-import CodeHelpBar from "../../features/ai/code/CodeHelpBar.vue";
 import type { CodeHelpContext } from "../../features/ai/code/codeHelp";
-import { useAiSettingsStore } from "../../stores/ai-settings-store";
+import { useCellAi } from "./useCellAi";
 import { openTileLink } from "../../views/DashboardsView/tileLinks";
 
 const props = defineProps<{
@@ -314,24 +294,11 @@ const allowedTypes = computed<CellType[]>(() => props.allowedTypes ?? ["python",
 const pres = computed(() => cellPresentation(props.ownerId, props.cell.id));
 const codeLineCount = computed(() => props.cell.code.split("\n").length);
 
-const aiSettings = useAiSettingsStore();
-const aiOffered = computed(
-  () => !!props.codeHelp && props.cell.cellType === "python" && aiSettings.aiUsable,
-);
-/** The bar that held the focus is gone: go on in the cell's editor. */
-const onAiClosed = () => {
-  closeCellAi(props.ownerId, props.cell.id);
-  void nextTick(() => {
-    if (document.activeElement === document.body) {
-      getCellView(props.ownerId, props.cell.id)?.focus();
-    }
-  });
-};
-
-const toggleAi = () =>
-  pres.value.aiOpen
-    ? closeCellAi(props.ownerId, props.cell.id)
-    : openCellAi(props.ownerId, props.cell.id);
+const { aiOffered, toggleAi } = useCellAi(() => ({
+  ownerId: props.ownerId,
+  cellId: props.cell.id,
+  offered: !!props.codeHelp && props.cell.cellType === "python",
+}));
 
 // A link in the rendered markdown opens outside the app, never in it.
 function onRenderedClick(event: MouseEvent) {
@@ -714,28 +681,6 @@ onBeforeUnmount(() => {
 
 .nb-cell-ai {
   margin-top: var(--spacing-2);
-}
-
-.nb-cell-fix {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  height: 24px;
-  padding: 0 9px 0 7px;
-  border: none;
-  border-radius: var(--border-radius-md);
-  background: var(--color-ai-subtle);
-  color: var(--color-ai-text);
-  font-family: inherit;
-  font-size: var(--font-size-xs);
-  font-weight: var(--font-weight-medium);
-  cursor: pointer;
-}
-.nb-cell-fix:hover {
-  background: var(--color-ai-subtle-hover);
-}
-.nb-cell-fix .material-icons {
-  font-size: 13px;
 }
 
 .nb-cell-status {

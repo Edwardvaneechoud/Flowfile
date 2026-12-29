@@ -19,7 +19,7 @@
       />
       <button
         type="button"
-        class="chart-prompt__generate"
+        class="btn btn-ai-soft chart-prompt__generate"
         data-testid="chart-prompt-generate"
         :disabled="!canGenerate"
         :title="ready ? 'Generate (⌘/Ctrl+Enter)' : 'The chart builder is still loading'"
@@ -412,34 +412,10 @@ onBeforeUnmount(() => {
   padding: 5px 10px;
 }
 .chart-prompt__generate {
-  display: inline-flex;
-  align-items: center;
   gap: 4px;
   height: 32px;
   padding: 0 12px;
-  font-size: 13px;
-  font-weight: 500;
-  color: var(--color-ai-text);
-  background-color: var(--color-ai-subtle);
-  border: 1px solid var(--color-ai-border);
-  border-radius: 4px;
-  cursor: pointer;
-  white-space: nowrap;
-  transition:
-    background-color 0.15s,
-    color 0.15s;
-}
-.chart-prompt__generate:hover:not(:disabled) {
-  background-color: var(--color-ai);
-  color: #ffffff;
-}
-.chart-prompt__generate:focus-visible {
-  outline: 2px solid var(--color-focus-ring-accent, var(--color-accent));
-  outline-offset: 2px;
-}
-.chart-prompt__generate:disabled {
-  opacity: 0.5;
-  cursor: not-allowed;
+  border-color: var(--color-ai-border);
 }
 .chart-prompt__generate .material-icons {
   font-size: 15px;

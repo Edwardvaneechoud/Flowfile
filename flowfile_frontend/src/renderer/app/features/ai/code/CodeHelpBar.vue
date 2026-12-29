@@ -10,6 +10,7 @@ import {
 } from "../../../api/ai.api";
 import { findScrollParent } from "../../../components/notebook/useCellDrag";
 import { useAiSettingsStore } from "../../../stores/ai-settings-store";
+import { renderSafeMarkdown } from "../../../lib/markdown";
 import { isComposingKey } from "../../search/globalSearchHotkey";
 import { isAbortError } from "../frame/aiError";
 import AiResultFrame from "../frame/AiResultFrame.vue";
@@ -72,15 +73,11 @@ const placeholder = computed(() =>
   hasCode.value ? "Ask AI to change this code" : "Ask AI to write this code",
 );
 const check = computed(() => (answer.value?.code ? checkLine(answer.value) : null));
-const saidParts = computed(() =>
-  answer.value
-    ? textParts(
-        answer.value.code || !answer.value.reason
-          ? (answer.value.explanation ?? "")
-          : reasonText(answer.value),
-      )
-    : [],
-);
+const saidHtml = computed(() => {
+  const got = answer.value;
+  if (!got) return "";
+  return renderSafeMarkdown(got.code || !got.reason ? got.explanation : reasonText(got));
+});
 /** The answer on screen is the model's own words, not one of the app's sentences. */
 const saidBy = computed(() => {
   const got = answer.value;
@@ -267,7 +264,7 @@ onBeforeUnmount(() => {
       <div class="code-help__row">
         <span class="code-help__mark" data-testid="code-help-mark">
           <span class="material-icons" aria-hidden="true">auto_awesome</span>
-          <span class="code-help__hidden">AI</span>
+          <span class="sr-only">AI</span>
         </span>
         <el-input
           ref="promptRef"
@@ -287,7 +284,7 @@ onBeforeUnmount(() => {
         <button
           v-if="busy"
           type="button"
-          class="code-help__btn is-tint"
+          class="btn btn-ai-soft code-help__btn is-tint"
           data-testid="code-help-stop"
           @click="stop"
         >
@@ -298,8 +295,8 @@ onBeforeUnmount(() => {
           <button
             v-if="hasCode && error"
             type="button"
-            class="code-help__btn is-small"
-            :class="answer?.code ? 'is-soft' : 'is-tint'"
+            class="btn btn-ai-soft code-help__btn is-small"
+            :class="{ 'is-tint': !answer?.code }"
             data-testid="code-help-fix"
             @click="ask('fix')"
           >
@@ -308,7 +305,7 @@ onBeforeUnmount(() => {
           <button
             v-if="hasCode"
             type="button"
-            class="code-help__btn is-small is-soft"
+            class="btn btn-ai-soft code-help__btn is-small"
             data-testid="code-help-explain"
             @click="ask('explain')"
           >
@@ -316,8 +313,8 @@ onBeforeUnmount(() => {
           </button>
           <button
             type="button"
-            class="code-help__btn is-icon code-help__send"
-            :class="answer?.code && !asksAnew ? 'is-tint' : 'is-main'"
+            class="btn btn-icon code-help__btn code-help__send"
+            :class="answer?.code && !asksAnew ? 'btn-ai-soft is-tint' : 'btn-ai'"
             data-testid="code-help-write"
             :disabled="!prompt.trim()"
             :aria-label="hasCode ? 'Change' : 'Write'"
@@ -330,7 +327,7 @@ onBeforeUnmount(() => {
         <button
           v-if="closable"
           type="button"
-          class="code-help__btn is-icon"
+          class="btn btn-ghost btn-icon code-help__btn"
           aria-label="Close"
           title="Close"
           @click="close"
@@ -351,19 +348,16 @@ onBeforeUnmount(() => {
         testid="code-help"
       >
         <template v-if="answer">
-          <p class="code-help__line">
+          <div class="code-help__line">
             <span
               v-if="saidBy"
               class="code-help__by"
               :data-testid="answer.code ? 'code-help-suggested' : 'code-help-explained'"
               >{{ saidBy }}{{ " " }}</span
-            ><span class="code-help__said" data-testid="code-help-said"
-              ><template v-for="(part, i) in saidParts" :key="i"
-                ><code v-if="part.code">{{ part.text }}</code
-                ><template v-else>{{ part.text }}</template></template
-              ></span
             >
-          </p>
+            <!-- eslint-disable-next-line vue/no-v-html -- sanitised by renderSafeMarkdown -->
+            <div class="code-help__said" data-testid="code-help-said" v-html="saidHtml"></div>
+          </div>
           <template v-if="answer.code">
             <p
               v-if="check"
@@ -401,7 +395,7 @@ onBeforeUnmount(() => {
             <template v-if="answer.code">
               <button
                 type="button"
-                class="code-help__btn"
+                class="btn btn-ghost code-help__btn"
                 data-testid="code-help-discard"
                 @click="clear"
               >
@@ -409,8 +403,8 @@ onBeforeUnmount(() => {
               </button>
               <button
                 type="button"
-                class="code-help__btn"
-                :class="useIsMain ? 'is-main' : 'is-tint'"
+                class="btn code-help__btn"
+                :class="useIsMain ? 'btn-ai' : 'btn-ai-soft is-tint'"
                 data-testid="code-help-use"
                 @click="use"
               >
@@ -420,7 +414,7 @@ onBeforeUnmount(() => {
             <button
               v-else
               type="button"
-              class="code-help__btn"
+              class="btn btn-ghost code-help__btn"
               data-testid="code-help-clear"
               @click="clear"
             >
@@ -439,7 +433,9 @@ onBeforeUnmount(() => {
   --quiet: color-mix(in srgb, var(--color-text-secondary) 60%, var(--color-text-tertiary));
   --hair: color-mix(in srgb, var(--color-ai) 14%, transparent);
   --surface: color-mix(in srgb, var(--color-ai) 3%, var(--color-background-primary));
-  --lift: 0 1px 2px rgba(33, 57, 145, 0.05), 0 6px 14px -8px rgba(33, 57, 145, 0.26);
+  --lift:
+    0 1px 2px color-mix(in srgb, var(--color-ai) 5%, transparent),
+    0 6px 14px -8px color-mix(in srgb, var(--color-ai) 26%, transparent);
   container: code-help / inline-size;
   color: var(--color-text-primary);
   font-size: var(--font-size-md);
@@ -480,13 +476,6 @@ onBeforeUnmount(() => {
 /* See-through while busy, so the moving light shows under it. */
 .code-help__surface.is-busy:has(.code-help__row textarea:focus-visible)::after {
   border-color: color-mix(in srgb, var(--color-ai) 45%, transparent);
-}
-.code-help__hidden {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  overflow: hidden;
-  clip-path: inset(50%);
 }
 
 .code-help__row {
@@ -541,76 +530,51 @@ onBeforeUnmount(() => {
   white-space: nowrap;
 }
 
+/* The bar's own button size; the looks are the shared .btn ones. */
 .code-help__btn {
-  display: inline-flex;
   flex: none;
-  align-items: center;
-  justify-content: center;
   gap: 4px;
   height: 28px;
-  padding: 0 11px;
-  border: 0;
+  padding: 0 10px;
   border-radius: 7px;
-  background: transparent;
-  color: var(--color-text-secondary);
-  font-family: inherit;
-  font-size: var(--font-size-sm);
-  font-weight: var(--font-weight-medium);
-  line-height: 1;
-  white-space: nowrap;
-  cursor: pointer;
-  transition:
-    background-color var(--transition-base) var(--transition-timing),
-    color var(--transition-base) var(--transition-timing),
-    transform var(--transition-fast) var(--transition-timing);
+  box-shadow: none;
 }
 .code-help__btn .material-icons {
   font-size: 16px;
 }
-.code-help__btn:hover {
+.code-help__btn.btn-ghost:hover:not(:disabled) {
   background: var(--color-ai-subtle);
-  color: var(--color-text-primary);
+}
+.code-help__btn.btn-ghost:focus-visible {
+  outline: 2px solid var(--color-ai-text);
+  outline-offset: 1px;
 }
 .code-help__btn:active:not(:disabled) {
   transform: scale(0.96);
 }
-.code-help__btn:focus-visible {
-  outline: 2px solid var(--color-ai-text);
-  outline-offset: 1px;
-}
 .code-help__btn.is-small {
   height: 24px;
   margin-bottom: 2px;
-  padding: 0 9px;
+  padding: 0 8px;
   border-radius: var(--border-radius-md);
 }
-.code-help__btn.is-icon {
+.code-help__btn.btn-icon {
   width: 28px;
   padding: 0;
 }
-.code-help__btn.is-soft {
-  background: var(--color-ai-subtle);
-  color: var(--color-ai-text);
-}
-.code-help__btn.is-soft:hover,
+/* A soft button that is the next thing to press. */
 .code-help__btn.is-tint {
   background: var(--color-ai-subtle-hover);
-  color: var(--color-ai-text);
 }
-.code-help__btn.is-tint:hover {
+.code-help__btn.is-tint:hover:not(:disabled) {
   background: color-mix(in srgb, var(--color-ai) 20%, transparent);
 }
-.code-help__btn.is-main {
-  background: var(--color-ai);
-  color: #ffffff;
-}
-.code-help__btn.is-main:hover {
-  background: color-mix(in srgb, var(--color-ai) 86%, #000000);
-}
-.code-help__btn:disabled,
-.code-help__btn:disabled:hover {
+/* Nothing to send yet: quiet, not a faded filled button. */
+.code-help__btn:disabled {
+  border-color: transparent;
   background: var(--color-ai-subtle);
   color: color-mix(in srgb, var(--color-ai-text) 60%, transparent);
+  opacity: 1;
   cursor: default;
 }
 
@@ -631,7 +595,23 @@ onBeforeUnmount(() => {
   padding: 3px 14px 0 var(--rail);
   overflow-wrap: anywhere;
 }
-.code-help__said {
+.code-help__said,
+.code-help__said :deep(p:first-child) {
+  display: inline;
+}
+.code-help__said :deep(p) {
+  margin: 0;
+}
+.code-help__said :deep(p + p) {
+  margin-top: 6px;
+}
+.code-help__said :deep(ul),
+.code-help__said :deep(ol) {
+  margin: 4px 0 0;
+  padding-left: 18px;
+}
+.code-help__said :deep(pre) {
+  margin: 4px 0 0;
   white-space: pre-wrap;
 }
 .code-help__by {
@@ -640,7 +620,7 @@ onBeforeUnmount(() => {
   font-size: var(--font-size-sm);
   font-weight: var(--font-weight-semibold);
 }
-.code-help__line code {
+.code-help__line :deep(code) {
   padding: 1.5px 5px;
   border-radius: 5px;
   background: var(--color-ai-subtle);
@@ -777,7 +757,7 @@ onBeforeUnmount(() => {
   background: conic-gradient(
     from var(--code-help-turn),
     transparent 0 60%,
-    #2181d6 78%,
+    var(--color-ai-bright) 78%,
     var(--color-ai-text) 90%,
     transparent 100%
   );
@@ -819,7 +799,7 @@ onBeforeUnmount(() => {
     display: none;
   }
   .code-help__btn.is-small {
-    padding: 0 7px;
+    padding: 0 6px;
   }
   /* The question takes the first line, its three buttons the next. */
   .has-text.has-fix:not(.is-busy) .code-help__row {
@@ -839,7 +819,7 @@ onBeforeUnmount(() => {
     gap: 0;
   }
   .code-help__actions .code-help__btn {
-    padding: 0 8px;
+    padding: 0 7px;
   }
 }
 @media (prefers-reduced-motion: reduce) {

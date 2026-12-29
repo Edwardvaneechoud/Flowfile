@@ -22,6 +22,7 @@ from typing import Any, Literal
 
 import polars as pl
 
+from flowfile_core.ai.data_rule import error_without_plan
 from flowfile_core.ai.plain_polars import is_plain_polars
 from flowfile_core.configs import logger
 from flowfile_core.schemas import input_schema, transform_schema
@@ -58,13 +59,8 @@ def _columns(schema: Any) -> Columns:
     return tuple((column.column_name, column.data_type) for column in schema or [])
 
 
-_WHERE_IT_WAS = re.compile(
-    r"\s*(?:This error occurred in the following|Resolved plan until failure|You might want to).*", re.DOTALL
-)
-
-
 def _sentence(text: str) -> str:
-    text = _WHERE_IT_WAS.sub("", text).strip()
+    text = error_without_plan(text)
     return text if text.endswith((".", "!", "?")) else f"{text}."
 
 
@@ -88,6 +84,15 @@ def _another_name(code: str) -> Check | None:
                     "problem", f"Polars has no `.{name}`; it has `.{_FROM_PANDAS[name]}`.", node.func.end_lineno
                 )
     return None
+
+
+def _with_parameters(code: str, flow: Any) -> str:
+    """Polars code with the flow's ``${parameters}`` filled in, as a run fills them in before the code is read."""
+    from flowfile_core.flowfile.param_types import typed_parameter_values
+    from flowfile_core.flowfile.parameter_resolver import resolve_code_parameters
+
+    parameters = typed_parameter_values(getattr(getattr(flow, "flow_settings", None), "parameters", None))
+    return resolve_code_parameters(code, parameters) if parameters else code
 
 
 def polars_problem(code: str, num_inputs: int | None) -> Check | None:
@@ -117,7 +122,7 @@ def _predict(
 
     plain = False
     if node_type == "polars_code":
-        code = settings.polars_code_input.polars_code
+        code = _with_parameters(settings.polars_code_input.polars_code, flow)
         if (problem := polars_problem(code, len(inputs))) is not None:
             return problem
         plain = not is_server_mode() and is_plain_polars(textwrap.dedent(code))
@@ -203,16 +208,27 @@ def _refusals() -> tuple[dict[str, str], dict[str, str]]:
     return ff, methods
 
 
-def _polars_in(new: str, code: str) -> tuple[str, list[str] | None]:
+def _passed_to_polars_code(tree: ast.AST) -> set[str]:
+    return {
+        call.args[0].id
+        for call in ast.walk(tree)
+        if isinstance(call, ast.Call) and isinstance(call.func, ast.Attribute) and call.func.attr == "polars_code"
+        if call.args and isinstance(call.args[0], ast.Name)
+    }
+
+
+def _polars_in(new: str, code: str, kernel: bool = False) -> tuple[str, list[str] | None]:
     """The Polars code the new statements of a cell place, a ``def`` or the text of a ``.polars_code(...)``, and the
     statements without those ``def``s; ``None`` for the code when one of the texts cannot be read off the page. A
     ``def`` the cell already had (``code`` is the whole cell) is the person's and is not judged. A name the notebook
-    gave a ``def`` starts with an underscore, which the pre-scan refuses, so it is written without one here."""
+    gave a ``def`` starts with an underscore, which the pre-scan refuses, so it is written without one here. With
+    ``kernel`` a cell may hold other functions: only a ``def`` the cell hands to ``.polars_code`` is a step's code."""
     tree = ast.parse(new)
     lines = new.split("\n")
     placed: list[str] = []
+    steps = _passed_to_polars_code(ast.parse(code)) if kernel else None
     for statement in tree.body:
-        if isinstance(statement, ast.FunctionDef):
+        if isinstance(statement, ast.FunctionDef) and (steps is None or statement.name in steps):
             placed.append(ast.get_source_segment(new, statement) or "")
             for number in range(statement.lineno - 1, statement.end_lineno or statement.lineno):
                 lines[number] = ""
@@ -294,7 +310,7 @@ def check_cell(
     refused_ff, refused_methods = _refusals()
     new = new_statements(code, before)
     try:
-        rest, placed = _polars_in(new, code)
+        rest, placed = _polars_in(new, code, kernel)
         if kernel:
             _refuse_reach(rest, refused_ff, refused_methods)
         else:
@@ -305,6 +321,7 @@ def check_cell(
         return Check("problem", _sentence(refusal.message), refusal.line)
 
     # The interpreter may run a Polars step over no rows to learn its columns, so its code is judged first.
+    placed = None if placed is None else [_with_parameters(text, flow) for text in placed]
     for text in placed or ():
         if (problem := polars_problem(text, None)) is not None:
             return replace(problem, line=None)
@@ -365,8 +382,10 @@ def _check_steps(result: Any, flow: Any, edited: set[str], cell_id: str) -> Chec
         right = next((source for source, _ in incoming.get(reconcile.RIGHT) or []), None)
         ids = [*main, *([right] if right is not None else [])]
         settings_class = get_settings_class_for_node_type(node["type"])
+        # The columns found by step are its first output's.
+        first_outputs = all(handle == reconcile.DEFAULT_HANDLE for edges in incoming.values() for _, handle in edges)
         checked = NOT_CHECKED
-        if settings_class is not None and not unsure.intersection(ids):
+        if settings_class is not None and first_outputs and not unsure.intersection(ids):
             live = [i for i in ids if i not in predicted]
             schemas, _ = _resolve_upstream_schemas(flow, live) if live else ({}, [])
             schemas = {i: predicted.get(i) or schemas.get(i) for i in ids}

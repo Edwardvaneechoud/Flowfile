@@ -31,7 +31,7 @@ withDefaults(defineProps<{ size?: "sm" | "md" | "lg" }>(), { size: "md" });
 .ai-avatar--lg {
   width: 32px;
   height: 32px;
-  box-shadow: 0 2px 6px rgba(33, 57, 145, 0.25);
+  box-shadow: 0 2px 6px color-mix(in srgb, var(--color-ai) 25%, transparent);
 }
 
 .ai-avatar__glyph {

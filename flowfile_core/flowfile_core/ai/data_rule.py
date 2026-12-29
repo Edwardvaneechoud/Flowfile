@@ -108,13 +108,8 @@ _LITERAL = re.compile(
 )
 _SQL_COMMENT = r"""(?P<comment>--[^\n]*|/\*[\s\S]*?(?:\*/|\Z))"""
 _SQL_NUMBER = r"""(?<![\w.])(?:\d[\d_]*(?:\.[\d_]*)?|\.\d[\d_]*)(?:[eE][+-]?\d+)?(?![\w.])"""
-_SQL_LITERAL = re.compile(rf"""(?P<keep>"(?:[^"]|"")*"|`[^`]*`)|{_SQL_COMMENT}|'(?:[^']|'')*'|{_SQL_NUMBER}""")
 _DATABASE_LITERAL = re.compile(
     rf"""(?P<keep>`[^`]*`)|{_SQL_COMMENT}|\$(?P<tag>\w*)\$[\s\S]*?(?:\$(?P=tag)\$|\Z)|'(?:[^']|'')*'|"(?:[^"]|"")*"|{_SQL_NUMBER}"""
-)
-_PYTHON_LITERAL = re.compile(
-    r"""(?P<comment>#[^\n]*)|'''[\s\S]*?(?:'''|\Z)|\"\"\"[\s\S]*?(?:\"\"\"|\Z)"""
-    r"""|'(?:[^'\\\n]|\\.)*'|"(?:[^"\\\n]|\\.)*"|(?<![\w.])\d+(?:\.\d+)?(?![\w.])"""
 )
 _LINE_BREAK = re.compile(rb"\r\n|\r|\n")
 _EXCEPTION = re.compile(r"\s*(?:polars\.exceptions\.)?([A-Za-z]+)")
@@ -208,14 +203,17 @@ def mask_code(code: str, dialect: str) -> str:
     (``database``) has double-quoted text masked too, since MySQL reads it as a string. Python: the literals of its
     syntax tree, the column names inside ``col(...)`` kept; code that does not parse has every quoted text and number
     masked."""
-    if dialect in ("sql", "database"):
-        pattern = _SQL_LITERAL if dialect == "sql" else _DATABASE_LITERAL
-        return pattern.sub(lambda m: m.group("keep") or ("" if m.group("comment") else VALUE_PLACEHOLDER), code)
+    if dialect == "database":
+        return _DATABASE_LITERAL.sub(
+            lambda m: m.group("keep") or ("" if m.group("comment") else VALUE_PLACEHOLDER), code
+        )
+    if dialect == "sql":
+        return _without_parts(code, True)
     try:
         code = _without_comments(code)
         tree = ast.parse(code)
     except (SyntaxError, ValueError, tokenize.TokenError):
-        return _PYTHON_LITERAL.sub(lambda m: "" if m.group("comment") else VALUE_PLACEHOLDER, code)
+        return _without_parts(code, False)
     kept = {id(n) for call in ast.walk(tree) if _is_col_call(call) for arg in call.args for n in ast.walk(arg)}
     joined = [n for n in ast.walk(tree) if isinstance(n, ast.JoinedStr)]
     kept |= {id(part) for js in joined for part in ast.walk(js) if part is not js}
@@ -251,6 +249,7 @@ _NUMBERED = re.compile(
     r"""(['"])<value (\d+)>\1|(?:\#|--)[ \t]*<value (\d+)>|/\*[ \t]*<value (\d+)>[ \t]*\*/|<kept back (\d+)>"""
 )
 _NUMBERED_LEFT = re.compile(_A_MARK)
+_A_VALUE_MARK = re.compile(r"<value (\d+)>")
 _INSIDE_COL = re.compile(r"""\bcol\(\s*\[?\s*(?:(?:"[^"\n]*"|'[^'\n]*')\s*,\s*)*\Z""")
 _AN_OPTION = re.compile(
     r"""[(,]\s*(?:how|strategy|closed|every|period|offset|validate|interval|aggregate_function|format|label)\s*=\s*\Z"""
@@ -345,6 +344,15 @@ class HiddenLiterals:
 
         return _NUMBERED.sub(original, code) if self._originals else code
 
+    def restore_in(self, text: str) -> str:
+        """The model's sentences about the code with every mark back, also one it wrote bare or between backticks."""
+
+        def original(match: re.Match[str]) -> str:
+            index = int(match.group(1)) - 1
+            return self._originals[index] if 0 <= index < len(self._originals) else match.group()
+
+        return _A_VALUE_MARK.sub(original, self.restore(text))
+
     def hide_in(self, text: str) -> str:
         """A message about the restored code without the values it quotes. The message can cut or respace the code it
         quotes between backticks, so every text and number left in such a quote goes too, but for shown names."""
@@ -382,19 +390,46 @@ def _parts(code: str, sql: bool) -> list[tuple[int, int, str]]:
     ]
 
 
+_F_STRING = re.compile(r"[A-Za-z]*[fF][A-Za-z]*['\"]")
+
+
+def _open_fields(token: tokenize.TokenInfo) -> int:
+    """How many replacement fields of an f-string ``token`` opens more than it closes."""
+    if token.type == tokenize.OP:
+        return (token.string == "{") - (token.string == "}")
+    if token.type != tokenize.STRING:
+        return 0
+    text = token.string.replace("{{", "").replace("}}", "")
+    return text.count("{") - text.count("}")
+
+
 def _python_parts(code: str) -> list[tuple[int, int, str]]:
+    """The texts, numbers and comments the tokenizer finds. Before Python 3.12 it ends an f-string at a quote of its
+    own kind inside a field, so there an f-string that leaves a field open runs on to the text that closes it, else to
+    the line's end; a text that never closes is an error there and raises, as it does from 3.12 on."""
     starts = [0]
     for line in io.StringIO(code, newline=""):
         starts.append(starts[-1] + len(line))
     opens = {getattr(tokenize, name, None) for name in ("FSTRING_START", "TSTRING_START")} - {None}
     closes = {getattr(tokenize, name, None) for name in ("FSTRING_END", "TSTRING_END")} - {None}
     parts: list[tuple[int, int, str]] = []
-    depth = begin = 0
+    depth = begin = fields = 0
+    joined: int | None = None
     lines = io.StringIO(code, newline="")
     for token in tokenize.generate_tokens(lines.readline):
         at = starts[token.start[0] - 1] + token.start[1]
         to = starts[token.end[0] - 1] + token.end[1]
-        if token.type in opens:
+        if token.type == tokenize.ERRORTOKEN and token.string[:1] in ("'", '"'):
+            raise ValueError("a text that never closes")
+        if joined is not None:
+            fields += _open_fields(token)
+            closed = token.type == tokenize.STRING and fields <= 0
+            if closed or token.type in (tokenize.NEWLINE, tokenize.NL, tokenize.ENDMARKER):
+                parts.append((joined, to if closed else at, "value"))
+                joined = None
+        elif not opens and token.type == tokenize.STRING and _F_STRING.match(token.string) and _open_fields(token) > 0:
+            joined, fields = at, _open_fields(token)
+        elif token.type in opens:
             begin = at if depth == 0 else begin
             depth += 1
         elif token.type in closes:
@@ -411,6 +446,17 @@ def _python_parts(code: str) -> list[tuple[int, int, str]]:
 def left_hidden(code: str) -> bool:
     """Whether ``code`` still holds a mark in a value's or a kept-back name's place."""
     return _NUMBERED_LEFT.search(code) is not None or holds_mark(code)
+
+
+def _without_parts(code: str, sql: bool) -> str:
+    """``code`` with each text and number :func:`_parts` finds replaced by the placeholder and its comments dropped."""
+    out: list[str] = []
+    end = 0
+    for start, stop, kind in _parts(code, sql):
+        out.append(code[end:start])
+        end = stop
+        out.append(code[start:stop] if kind == "keep" else "" if kind == "comment" else VALUE_PLACEHOLDER)
+    return "".join([*out, code[end:]])
 
 
 def _without_comments(code: str) -> str:
@@ -443,6 +489,16 @@ def exception_kind(error: str) -> str | None:
     if not match or _WORD_CHAR.match(error, match.end()):
         return None
     return match.group(1) if isinstance(getattr(polars.exceptions, match.group(1), None), type) else None
+
+
+_UNDER_AN_ERROR = re.compile(
+    r"\s*(?:This error occurred in the following|Resolved plan until failure|You might want to).*", re.DOTALL
+)
+
+
+def error_without_plan(error: str) -> str:
+    """A Polars error's own words, without the plan, the context and the advice Polars prints under them."""
+    return _UNDER_AN_ERROR.sub("", error).strip()
 
 
 def error_for_model(error: str, values: bool, kept: Iterable[str] = ()) -> str:
@@ -742,9 +798,7 @@ def virtual_tables_withheld(
         if withheld.whole_table(row.id) or withheld.columns.get(row.id):
             blocked.add(row.id)
             continue
-        if any(
-            withheld.whole_table(sid) or withheld.columns.get(sid) for sid in sources_by_view.get(row.id, ())
-        ):
+        if any(withheld.whole_table(sid) or withheld.columns.get(sid) for sid in sources_by_view.get(row.id, ())):
             blocked.add(row.id)
             continue
         if not complete:
@@ -983,6 +1037,7 @@ __all__ = [
     "VALUE_PLACEHOLDER",
     "all_local_kept_names",
     "error_for_model",
+    "error_without_plan",
     "exception_kind",
     "flow_kept_columns",
     "holds_mark",

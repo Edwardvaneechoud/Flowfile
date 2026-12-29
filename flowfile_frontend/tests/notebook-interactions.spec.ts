@@ -639,7 +639,7 @@ test.describe("Catalog notebook — reorder and undo", () => {
     await cells.nth(0).locator(".nb-drag-handle").focus();
     await page.keyboard.press("Alt+ArrowDown");
 
-    await expect(page.locator(".nb-sr-only[role='status']")).toHaveText(
+    await expect(page.locator(".sr-only[role='status']")).toHaveText(
       "Cell 1 moved to position 2 of 4",
     );
     await expectCellIds(page, ["e2e-cell-1", "e2e-cell-0", "e2e-cell-2", "e2e-cell-3"]);

@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
 import re
 from collections.abc import Callable, Iterator
+from types import SimpleNamespace
 from pathlib import Path
 from typing import Any
 
@@ -13,7 +15,6 @@ from fastapi.testclient import TestClient
 
 from flowfile_core import flow_file_handler, main
 from flowfile_core.ai import code_check, code_help, code_help_routes, data_rule
-from flowfile_core.ai.providers.base import ChatResponse, Usage
 from flowfile_core.auth.jwt import get_current_active_user
 from flowfile_core.auth.models import User as PydanticUser
 from flowfile_core.flowfile.flow_data_engine.polars_code_parser import polars_code_parser
@@ -21,32 +22,11 @@ from flowfile_core.flowfile.flow_graph import FlowGraph, add_connection
 from flowfile_core.notebook.render import render
 from flowfile_core.notebook.runner import install_notebook_runner
 from flowfile_core.schemas import input_schema, schemas, transform_schema
+from tests.ai.fake_providers import ScriptedProvider
 
 _FLOW_ID = 9877
 _USER = PydanticUser(id=1, username="local_user")
 _PROMPTS = Path(code_help.__file__).parent / "prompts"
-
-
-class _Model:
-    """Answers with ``replies`` in turn and keeps every message it was sent."""
-
-    name = "openai"
-    model = "gpt-test"
-    supports_tools = True
-    supports_streaming = False
-
-    def __init__(self, *replies: str) -> None:
-        self.replies = list(replies)
-        self.calls: list[list[Any]] = []
-
-    async def chat(self, messages, **_kwargs) -> ChatResponse:  # type: ignore[no-untyped-def]
-        self.calls.append(list(messages))
-        reply = self.replies[min(len(self.calls), len(self.replies)) - 1]
-        return ChatResponse(model=self.model, content=reply, finish_reason="stop", usage=Usage())
-
-    @property
-    def seen(self) -> str:
-        return "\n".join(message.content for call in self.calls for message in call if message.role != "system")
 
 
 def _table(graph: FlowGraph, node_id: int, columns: dict[str, tuple[str, list[Any]]], name: str) -> None:
@@ -106,13 +86,13 @@ def flow() -> Iterator[FlowGraph]:
 
 
 @pytest.fixture
-def ask(monkeypatch: pytest.MonkeyPatch, flow: FlowGraph) -> Iterator[Callable[..., tuple[dict[str, Any], _Model]]]:
+def ask(monkeypatch: pytest.MonkeyPatch, flow: FlowGraph) -> Iterator[Callable[..., tuple[dict[str, Any], ScriptedProvider]]]:
     """``ask(body, *replies)``: the route's answer and the model it asked."""
     main.app.dependency_overrides[get_current_active_user] = lambda: _USER
     client = TestClient(main.app)
 
-    def send(body: dict[str, Any], *replies: str, status: int = 200) -> tuple[dict[str, Any], _Model]:
-        model = _Model(*replies)
+    def send(body: dict[str, Any], *replies: str, status: int = 200) -> tuple[dict[str, Any], ScriptedProvider]:
+        model = ScriptedProvider(replies[:-1], then=replies[-1])
         monkeypatch.setattr(code_help_routes, "resolve", lambda *_a, **_k: model)
         response = client.post("/ai/code_help", json={"send_values": True, **body})
         assert response.status_code == status, response.text
@@ -232,6 +212,19 @@ def test_every_editor_has_a_prompt() -> None:
         "try:\n    output_df = input_df\nexcept Exception:\n    pass",
         "output_df = pl.select(1).lazy()",
         "output_df = pl.selectors.sys",
+        'output_df = input_df.select(pl.LazyFrame({"a": [1]}).columns * 1000000 * 1000000)',
+        'w = pl.LazyFrame({"a": [1]}).width + 9\nx = w ** 1000000\noutput_df = input_df.with_columns(pl.lit(x))',
+        'a = "xxxxxxxxxxxxxxxxxxxx"\nb = a.replace("x", a)\noutput_df = input_df.with_columns(pl.lit(b))',
+        'a = input_df.clear(1000000)\noutput_df = a.join(a, on="x", nulls_equal=True)',
+        'output_df = input_df.select(pl.col("a").meta.output_name() * 1000000)',
+        'input_df = "xxxxxxxxxx"\noutput_df = input_df.replace("x", input_df)',
+        'def f(df, n="xxxx"):\n    return df.select(pl.lit(n * 1000000 * 1000))',
+        "def f(*dfs):\n    return dfs[0].select(pl.lit(len(dfs * 1000000)))",
+        "output_df = input_df.describe().lazy()",
+        'output_df = input_df.select(pl.lit("x").sample(n=1000000, with_replacement=True))',
+        'output_df = input_df.select(pl.lit("x").new_from_index(0, 1000000))',
+        'output_df = input_df.select(pl.lit(pl.escape_regex("xxxx") * 1000000))',
+        "output_df = input_df.select(pl.lit(input_df.width * 1000000 * 1000000))",
     ],
 )
 def test_code_that_reaches_outside_is_never_run(code: str) -> None:
@@ -250,6 +243,8 @@ def test_code_that_reaches_outside_is_never_run(code: str) -> None:
         "price = pl.col('p')\nqty = pl.col('q')\noutput_df = input_df.select((price * qty * 2).alias('t'))",
         "output_df = input_df.select(pl.col('d').dt.offset_by('1mo'), pl.lit(datetime.date(2026, 1, 1)))",
         'output_df = input_df.with_columns(pl.col("a").cast(pl.Float64).rolling_mean(3).over("b", order_by="c"))',
+        "df = input_df.filter(pl.col('a') > 1)\ndf = df.with_columns((pl.col('a') > 2).alias('big'))\noutput_df = df",
+        "def f(df):\n    df = df.filter(pl.col('a') > 1)\n    return df.select((pl.col('a') + 1).alias('b'))",
     ],
 )
 def test_ordinary_polars_is_plain(code: str) -> None:
@@ -438,7 +433,7 @@ def test_a_cell_sees_only_the_frames_above_it(ask, flow: FlowGraph) -> None:
     cells = [{"id": known, "code": code} for known, code in [rendered[0], ("new", ""), *rendered[1:]]]
     body = {"place": "flow_notebook", "flow_id": _FLOW_ID, "cells": cells, "cell_id": "new", "prompt": "x"}
     _, model = ask(body, _reply("a = 1"))
-    assert "## The cells below" in model.seen and "- `orders`" not in model.seen
+    assert "## The cells below" in model.sent and "- `orders`" not in model.sent
 
 
 def test_a_cell_on_a_kernel_may_hold_other_python(flow: FlowGraph) -> None:
@@ -548,7 +543,7 @@ def test_a_repair_message_quotes_no_value(ask, flow: FlowGraph, name: str) -> No
     shown = data_rule.HiddenLiterals({"city", "ordered", "amount", "region"}).hide(line)
     _, model = ask({**body, "prompt": "sort it", "send_values": False}, _reply(shown + ".sort('amount')"))
     assert len(model.calls) == 2
-    assert "Jane" not in model.seen and "1500" not in model.seen, model.calls[1][-1].content
+    assert "Jane" not in model.sent and "1500" not in model.sent, model.calls[1][-1].content
 
 
 def test_a_kept_back_name_is_never_shown_and_comes_back() -> None:
@@ -576,6 +571,22 @@ def test_a_reply_is_read_with_its_sentences_around_the_code() -> None:
     assert code_help.read_reply("One.\n\n```python\nx = 1\n```\n\nTwo.") == ("One.\n\n\nTwo.".replace("\n\n\n", "\n\n"), "x = 1")
     assert code_help.read_reply("No column holds that.") == ("No column holds that.", None)
     assert code_help.read_reply("Cut.\n```python\nx = (1")[1] == "x = (1"
+    assert code_help.read_reply("Does it.\n```python\nx = 1\n``")[1] == "x = 1"
+
+
+def test_a_column_name_that_is_not_plain_goes_in_quotes() -> None:
+    frame = code_help.Frame("input_df", [("amount ", "Float64"), ("city", "String")])
+    asked = code_help.Asked(place="polars_code", action="write", prompt="x", code="", frames=[frame])
+    said = code_help.user_message(asked, None)
+    assert '  - "amount " (Float64)' in said and "  - city (String)" in said
+    assert 'Column names in "double quotes" are exact' in said
+
+
+def test_code_that_does_not_parse_is_masked_like_code_that_is_hidden() -> None:
+    masked = data_rule.mask_code('x = df.filter((pl.col("a") > 100_000) & (pl.col("b") < 1e6)\ny = "Jane', "python")
+    assert "100" not in masked and "1e6" not in masked and "Jane" not in masked
+    masked = data_rule.mask_code("SELECT a FROM t WHERE b = $$Jane$$ AND c = 'cut Jane", "sql")
+    assert "Jane" not in masked
 
 
 # --- the route -----------------------------------------------------------------------------------------------------
@@ -586,7 +597,7 @@ def test_written_code_comes_with_what_it_gives(ask) -> None:
     assert answer["code"] == _GOOD and answer["explanation"] == "Adds the region."
     assert answer["checked"] == "ok" and answer["columns"][-1] == {"name": "region", "data_type": "String"}
     assert answer["record_id"] and answer["sent"]["level"] == "values"
-    assert "`input_df_1`" in model.seen and "amount (Float64)" in model.seen and len(model.calls) == 1
+    assert "`input_df_1`" in model.sent and "amount (Float64)" in model.sent and len(model.calls) == 1
 
 
 def test_code_that_does_not_work_goes_back_once(ask) -> None:
@@ -615,7 +626,7 @@ def test_a_model_that_sends_no_code_or_the_same_code_says_why(ask) -> None:
 
 def test_fix_sends_the_error_and_explain_gives_no_code(ask) -> None:
     answer, model = ask(_polars("", action="fix", code="output_df = x", error="NameError: x"), _reply(_GOOD))
-    assert answer["code"] == _GOOD and "NameError: x" in model.seen
+    assert answer["code"] == _GOOD and "NameError: x" in model.sent
     answer, _ = ask(_polars("", action="explain", code=_GOOD), "It joins `orders` with `regions`.")
     assert answer["code"] is None and answer["reason"] is None and "joins" in answer["explanation"]
 
@@ -625,7 +636,7 @@ def test_with_values_off_no_value_of_the_code_or_the_error_goes(ask) -> None:
     body = _polars("take the first 7 rows", code=code, error='ColumnNotFoundError: "Zwolle"', send_values=False)
     back = 'def f(a, b):\n    # <value 1>\n    return a.filter(pl.col("city") == "<value 2>").head(7)'
     answer, model = ask({**body, "action": "fix"}, _reply(back))
-    assert "Zwolle" not in model.seen and "Jansen" not in model.seen and "Utrecht" not in model.seen
+    assert "Zwolle" not in model.sent and "Jansen" not in model.sent and "Utrecht" not in model.sent
     assert answer["code"] == f"{code}.head(7)" and answer["checked"] == "ok"
     assert answer["sent"]["level"] == "structure"
 
@@ -637,7 +648,7 @@ def test_a_flow_notebook_cell_sees_the_frames_above(ask, flow: FlowGraph) -> Non
     answer, model = ask(body, _reply(code))
     assert answer["code"] == code and answer["checked"] == "ok"
     assert [column["name"] for column in answer["columns"]] == ["city", "total"]
-    assert "- `orders`" in model.seen and "amount (Float64)" in model.seen
+    assert "- `orders`" in model.sent and "amount (Float64)" in model.sent
 
 
 def test_a_catalog_notebook_cell_sees_the_frames_of_the_kernel(ask) -> None:
@@ -650,8 +661,8 @@ def test_a_catalog_notebook_cell_sees_the_frames_of_the_kernel(ask) -> None:
     }
     answer, model = ask(body, _reply("flowfile_ctx.display(sales)"))
     assert answer["code"] == "flowfile_ctx.display(sales)" and answer["checked"] == "not_checked"
-    assert "sales = load()" in model.seen and "day (Date)" in model.seen
-    assert "`raw`: its columns are not known" in model.seen
+    assert "sales = load()" in model.sent and "day (Date)" in model.sent
+    assert "`raw`: its columns are not known" in model.sent
 
 
 @pytest.mark.parametrize(
@@ -667,3 +678,109 @@ def test_a_catalog_notebook_cell_sees_the_frames_of_the_kernel(ask) -> None:
 )
 def test_a_request_with_nothing_to_do_is_refused(ask, body: dict[str, Any]) -> None:
     ask(body, "x", status=422)
+
+
+# --- what the first review found -----------------------------------------------------------------------------------
+
+
+def test_a_kernel_with_many_or_wide_frames_is_still_answered(ask) -> None:
+    wide = [[f"c{i}", "Int64"] for i in range(code_help_routes.MAX_FRAME_COLUMNS + 1)]
+    frames = [{"name": f"f{i}", "columns": wide} for i in range(code_help_routes.MAX_FRAMES + 1)]
+    body = {"place": "notebook", "cells": [{"id": "a", "code": ""}], "cell_id": "a", "frames": frames, "prompt": "x"}
+    answer, _ = ask(body, _reply("flowfile_ctx.display(f0)"))
+    assert answer["code"] == "flowfile_ctx.display(f0)"
+
+
+def test_a_frame_of_the_kernel_shows_no_column_kept_from_ai(ask, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(data_rule, "all_local_kept_names", lambda _db: (frozenset({"salary"}), True))
+    body = {
+        "place": "notebook",
+        "cells": [{"id": "a", "code": ""}],
+        "cell_id": "a",
+        "frames": [{"name": "people", "columns": [["salary", "Float64"], ["day", "Date"]]}],
+        "prompt": "count per day",
+    }
+    answer, model = ask(body, _reply("flowfile_ctx.display(people)"))
+    assert "salary" not in model.sent and "day (Date)" in model.sent
+    assert answer["sent"]["level"] == "structure"
+
+
+def test_an_input_from_another_output_is_not_read_as_the_first(flow: FlowGraph) -> None:
+    from flowfile_core.ai.tools.predictor import _resolve_upstream_schemas
+
+    regions = _resolve_upstream_schemas(flow, [2])[0][2]
+    node, source = flow.get_node(3), flow.get_node(1)
+    node._input_output_handles[1] = "output-1"
+
+    def context() -> code_help.Asked:
+        asked = code_help.Asked(place="polars_code", action="write", prompt="", code="")
+        return code_help.step_context(asked, flow=flow, node=node, user_id=1)
+
+    unknown = context()
+    assert unknown.frames[0].known is False and unknown.check(_GOOD).state == "not_checked"
+    source._named_schemas = {"output-1": regions}
+    assert context().frames[0].columns == [("city", "String"), ("region", "String")]
+
+
+def test_a_cell_on_a_kernel_may_hold_a_function_of_its_own(flow: FlowGraph) -> None:
+    helper = "def show(df):\n    print(df)\n\n\nshow(orders)"
+    assert _check_cell(flow, helper, kernel=True).state == "not_checked"
+    writes = "def save(df):\n    df.write_csv('/tmp/x.csv')\n\n\nsave(orders)"
+    assert _check_cell(flow, writes, kernel=True).state == "problem"
+    step = "def top(df):\n    return df.select(pl.col('town'))\n\n\nx = orders.polars_code(top)"
+    assert _check_cell(flow, step, kernel=True).state == "problem"
+
+
+def test_a_flow_parameter_in_polars_code_is_filled_in_before_the_check(flow: FlowGraph) -> None:
+    from flowfile_core.flowfile.param_types import FlowParameter
+
+    code = "def f(a, b):\n    return a.head(${limit})"
+    assert _check_step(flow, code).state == "problem"
+    flow.flow_settings.parameters = [FlowParameter(name="limit", default_value="5", type="integer")]
+    assert _check_step(flow, code).state == "ok"
+    assert _check_step(flow, "def f(a, b):\n    return a.head(${limit}).select(pl.col('nope'))").state == "problem"
+
+
+def test_an_answer_cut_off_in_its_code_is_not_offered() -> None:
+    class Ended(ScriptedProvider):
+        how: str | None = "length"
+
+        async def chat(self, messages, **kwargs):  # type: ignore[no-untyped-def]
+            reply = await super().chat(messages, **kwargs)
+            return reply.model_copy(update={"finish_reason": self.how})
+
+    def answered(text: str, how: str | None) -> code_help.Answer:
+        asked = code_help.Asked(place="notebook", action="write", prompt="x", code="a = 1")
+        model = Ended([text])
+        model.how = how
+        return asyncio.run(code_help.help_with_code(asked, provider=model, user_id=1))
+
+    open_block = "Adds b.\n```python\na = 1\nb = 2\n"
+    for how in ("length", None):
+        cut = answered(open_block, how)
+        assert cut.code is None and cut.reason == "cut_off"
+    assert answered(open_block, "stop").code == "a = 1\nb = 2"
+    assert answered(_reply("a = 1\nb = 2"), "length").code == "a = 1\nb = 2"
+
+
+def test_a_mark_in_the_sentences_comes_back_however_it_is_written() -> None:
+    hidden = data_rule.HiddenLiterals({"status"})
+    hidden.hide('x = df.filter(pl.col("status") == "paid").head(10)')
+    said = hidden.restore_in("Keeps rows where `status` is `<value 1>` and takes <value 2> rows.")
+    assert said == 'Keeps rows where `status` is `"paid"` and takes 10 rows.'
+    assert hidden.restore_in("About <value 9>.") == "About <value 9>."
+
+
+def test_the_record_names_the_catalog_tables_the_model_was_offered(ask, monkeypatch: pytest.MonkeyPatch) -> None:
+    from flowfile_core.ai.context import catalog
+
+    table = {
+        "id": 7, "name": "customers", "qualified_name": "main.crm.customers", "schema": "main.crm",
+        "columns": [["id", "Int64"]], "more": 0, "description": None, "rows_sampled": 3, "samples": {"id": ["1"]},
+    }  # fmt: skip
+    monkeypatch.setattr(catalog, "agent_menu", lambda *_a, **_k: SimpleNamespace(tables=[table]))
+    body = {"place": "notebook", "cells": [{"id": "a", "code": ""}], "cell_id": "a", "prompt": "customers per day"}
+    answer, model = ask(body, _reply("flowfile_ctx.display(1)"))
+    assert 'flowfile_ctx.read_catalog_table("customers", schema="main.crm")' in model.sent
+    [listed] = [entry for entry in answer["sent"]["sources"] if entry.get("offered")]
+    assert listed["name"] == "main.crm.customers" and listed["rows_sampled"] == 3 and listed["id"] == 7

@@ -304,6 +304,18 @@ def extract_code(text: str) -> str | None:
     return None
 
 
+def fenced_blocks(text: str) -> tuple[str, list[re.Match[str]]]:
+    """A reply without its thinking and the fenced blocks in it, each a match of the language (group 1) and the body
+    (group 2): the closed ones, else the one the reply never closed, which a closing fence written with too few
+    backticks closes all the same."""
+    text = _THINK_RE.sub("", text or "").strip()
+    blocks = list(_FENCE_RE.finditer(text))
+    if not blocks and text.count("```") % 2 == 1:
+        cut = _DAMAGED_FENCE_RE.search(text) or _OPEN_FENCE_RE.search(text)
+        blocks = [cut] if cut is not None else []
+    return text, blocks
+
+
 def is_cut_off(text: str) -> bool:
     """Whether a reply ended inside its block: a fence it never closed, not even with too few backticks."""
     return text.count("```") % 2 == 1 and _DAMAGED_FENCE_RE.search(text.strip()) is None
@@ -800,7 +812,6 @@ CANVAS_KEPT_BACK = "The canvas names a column kept back from AI, so it was not s
 
 
 _VALID_COLUMNS = re.compile(r";?[ \t]*valid columns: [^\n]*")
-_RESOLVED_PLAN = re.compile(r"\s*Resolved plan until failure:.*", re.DOTALL)
 
 
 def repair_message(refusal: CodeBuildRefusal, *, values: bool = True, kept: Collection[str] = ()) -> str:
@@ -810,7 +821,7 @@ def repair_message(refusal: CodeBuildRefusal, *, values: bool = True, kept: Coll
     script names come from its first line, which can be data. The text of an exception the script raised
     (``refusal.raised``) goes as :func:`data_rule.error_for_model` allows: whole only when ``values`` may go and
     nothing is ``kept`` back, else its class alone; the gates' own refusals go as written."""
-    message = _RESOLVED_PLAN.sub("", _VALID_COLUMNS.sub("", refusal.message)).strip()
+    message = data_rule.error_without_plan(_VALID_COLUMNS.sub("", refusal.message))
     if refusal.raised:
         message = data_rule.error_for_model(message, values, kept)
     where = f"at line {refusal.line}" if refusal.line else "and could not be placed"

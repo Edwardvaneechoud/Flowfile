@@ -112,7 +112,8 @@
   --color-ai-subtle: rgba(33, 57, 145, 0.06);
   --color-ai-subtle-hover: rgba(33, 57, 145, 0.12);
   --color-ai-border: rgba(33, 57, 145, 0.3);
-  --color-ai-gradient: linear-gradient(135deg, #2181d6 0%, #213991 100%);
+  --color-ai-bright: #2181d6;
+  --color-ai-gradient: linear-gradient(135deg, var(--color-ai-bright) 0%, #213991 100%);
 
   /* Code editor colors */
   --color-code-bg: #282c34;

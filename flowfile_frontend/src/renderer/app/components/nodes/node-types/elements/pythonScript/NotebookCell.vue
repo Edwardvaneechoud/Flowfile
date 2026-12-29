@@ -90,34 +90,20 @@
         <i class="fa-solid fa-chevron-right"></i> {{ collapsedCodeLabel }}
       </button>
 
-      <CodeHelpBar
-        v-if="aiOffered && pres.aiOpen"
-        :key="`${ownerId}:${cell.id}`"
+      <CellAiBar
+        v-if="aiOffered"
         class="cell-ai"
-        :context="codeHelp!"
-        :code="cell.code"
+        :owner-id="ownerId"
+        :cell="cell"
+        :code-help="codeHelp!"
         :untouched="cell.code === DEFAULT_PYTHON_SCRIPT_CODE"
-        :error="cell.output?.error"
-        :start="pres.aiStart"
-        :take-start="() => takeCellAiStart(ownerId, cell.id)"
-        closable
-        autofocus
         @use="(code: string) => emit('update:code', code)"
-        @close="onAiClosed"
       />
 
       <!-- Output area: the hover-only toolbar cannot carry a badge, so it sits with the result. -->
       <CellStatusBadge class="cell-status-badge" :runtime="runtime" :has-output="!!cell.output" />
       <CellOutput v-if="cell.output" v-show="!pres.outputCollapsed" :output="cell.output" />
-      <button
-        v-if="aiOffered && !pres.aiOpen && cell.output?.error"
-        type="button"
-        class="cell-fix"
-        data-testid="nb-cell-fix"
-        @click="openCellAi(ownerId, cell.id, 'fix')"
-      >
-        <span class="material-icons" aria-hidden="true">auto_awesome</span> Fix with AI
-      </button>
+      <CellAiFix v-if="aiOffered" class="cell-fix" :owner-id="ownerId" :cell="cell" />
       <button
         v-if="cell.output && pres.outputCollapsed"
         type="button"
@@ -136,31 +122,25 @@
 </template>
 
 <script lang="ts" setup>
-import { computed, onBeforeUnmount, watch, nextTick } from "vue";
+import { computed, onBeforeUnmount, watch } from "vue";
 import { Codemirror } from "vue-codemirror";
 import { EditorView } from "@codemirror/view";
 
 import CellActionMenu from "../../../../notebook/CellActionMenu.vue";
+import CellAiBar from "../../../../notebook/CellAiBar.vue";
+import CellAiFix from "../../../../notebook/CellAiFix.vue";
 import CellStatusBadge from "../../../../notebook/CellStatusBadge.vue";
 import {
   cellPresentation,
-  closeCellAi,
-  openCellAi,
-  takeCellAiStart,
   toggleCodeCollapsed,
   toggleOutputCollapsed,
 } from "../../../../notebook/cellPresentation";
-import {
-  getCellView,
-  registerCellView,
-  unregisterCellView,
-} from "../../../../notebook/editorViews";
+import { registerCellView, unregisterCellView } from "../../../../notebook/editorViews";
+import { useCellAi } from "../../../../notebook/useCellAi";
 import type { CellRuntime } from "../../../../notebook/notebookRuntimeState";
 import type { NotebookCell } from "../../../../../types/node.types";
 import { NO_LSP_CONTEXT } from "../../../../notebook/notebookExecutor";
-import CodeHelpBar from "../../../../../features/ai/code/CodeHelpBar.vue";
 import type { CodeHelpContext } from "../../../../../features/ai/code/codeHelp";
-import { useAiSettingsStore } from "../../../../../stores/ai-settings-store";
 import CellOutput from "./CellOutput.vue";
 import { DEFAULT_PYTHON_SCRIPT_CODE } from "./utils";
 import type { LspContext } from "./lspCompletionSource";
@@ -257,22 +237,11 @@ const cellExtensions = [
   }),
 ];
 
-const aiSettings = useAiSettingsStore();
-const aiOffered = computed(() => !!props.codeHelp && aiSettings.aiUsable);
-/** The bar that held the focus is gone: go on in the cell's editor. */
-const onAiClosed = () => {
-  closeCellAi(props.ownerId, props.cell.id);
-  void nextTick(() => {
-    if (document.activeElement === document.body) {
-      getCellView(props.ownerId, props.cell.id)?.focus();
-    }
-  });
-};
-
-const toggleAi = () =>
-  pres.value.aiOpen
-    ? closeCellAi(props.ownerId, props.cell.id)
-    : openCellAi(props.ownerId, props.cell.id);
+const { aiOffered, toggleAi } = useCellAi(() => ({
+  ownerId: props.ownerId,
+  cellId: props.cell.id,
+  offered: !!props.codeHelp,
+}));
 
 let view: EditorView | null = null;
 let viewOwnerId: string | null = null;
@@ -459,28 +428,7 @@ onBeforeUnmount(() => {
 }
 
 .cell-fix {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  height: 24px;
   margin: 4px 0;
-  padding: 0 9px 0 7px;
-  border: none;
-  border-radius: var(--border-radius-md);
-  background: var(--color-ai-subtle);
-  color: var(--color-ai-text);
-  font-family: inherit;
-  font-size: var(--font-size-xs);
-  font-weight: var(--font-weight-medium);
-  cursor: pointer;
-}
-
-.cell-fix:hover {
-  background: var(--color-ai-subtle-hover);
-}
-
-.cell-fix .material-icons {
-  font-size: 13px;
 }
 
 .cell-executing {
