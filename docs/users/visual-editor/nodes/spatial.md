@@ -32,6 +32,8 @@ After a run, the data preview of a node whose result has a geometry column gets 
 - A column in another coordinate system is moved to longitude and latitude for the map only; the data itself does not change.
 - A column that names no coordinate system is read as longitude and latitude. Shapes that fall outside that range are left out, and the map says how many.
 - A shape with more than 20,000 points is drawn as its bounding box, and a column that stores its shapes as WKB, or as WKT in another coordinate system, is not drawn. The map says so in both cases.
+- A column whose coordinates cannot be moved to longitude and latitude is not drawn, and the map says which one. The other columns are still drawn.
+- The map stops before 1,000 rows once the shapes it holds have more than 250,000 points together, and says how many rows it shows.
 
 The map needs a result to read, so it is not offered before a run or in Performance mode. The background comes from OpenStreetMap and needs an internet connection; without one the shapes are drawn on a blank background.
 
@@ -212,6 +214,8 @@ Finds, for every row of the first input (**Target**), the nearest rows of the se
 | **Maximum distance** | Optional. Leaves out universe rows further away than this. A target row with nothing in reach is left out of the result. |
 | **Distance column** | Name of the distance column. Default `distance`. |
 | **Rank column** | Name of the rank column, where `1` is the nearest. Default `nearest_rank`. |
+
+The node fails when an input already has a column with the name of the distance or the rank column. Give that column another name.
 
 !!! warning "Slow for two large inputs"
     Every target row is compared with every universe row, so 10,000 targets and 10,000 universe rows take 100 million comparisons. **Maximum distance** makes the result smaller, not the number of comparisons. [Filter](transform.md#filter-data) both inputs first.

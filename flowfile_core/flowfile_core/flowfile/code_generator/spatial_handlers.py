@@ -9,7 +9,13 @@ when the script runs, by a small function the script defines. Each is the twin o
 import json
 
 from flowfile_core.flowfile.code_generator.base import ConverterMixinBase
-from flowfile_core.flowfile.flow_data_engine.geospatial import DISJOINT, RELATION_PATTERNS, RIGHT_SUFFIX, TARGET_ROW
+from flowfile_core.flowfile.flow_data_engine.geospatial import (
+    DISJOINT,
+    RELATION_PATTERNS,
+    RIGHT_SUFFIX,
+    TAKEN_NAME,
+    TARGET_ROW,
+)
 from flowfile_core.schemas import input_schema, transform_schema
 
 
@@ -109,6 +115,11 @@ _FIND_NEAREST_HELPER = f'''\
 def _flowfile_find_nearest(target, universe, target_column, universe_column, matches, max_distance, distance, rank):
     """Every target row with its nearest universe rows, as Flowfile's Find nearest node ranks them."""
     renames = _flowfile_universe_renames(target, universe)
+    taken = set(target.collect_schema().names())
+    taken.update(renames.get(name, name) for name in universe.collect_schema().names())
+    for name in (distance, rank):
+        if name in taken:
+            raise ValueError({_literal(TAKEN_NAME)}.format(name))
     target_dtype = target.collect_schema()[target_column]
     universe_dtype = universe.collect_schema()[universe_column]
     apart = _flowfile_geo_distance(

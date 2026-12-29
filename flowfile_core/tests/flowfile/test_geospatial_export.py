@@ -72,6 +72,27 @@ def test_the_polars_export_computes_what_the_flow_does(graph):
     assert "import geopolars as geo" in code and "from flowfile" not in code
 
 
+def test_the_exported_find_nearest_refuses_a_name_an_input_has_as_the_node_does():
+    from flowfile_core.flowfile.code_generator import spatial_handlers as handlers
+    from flowfile_core.flowfile.flow_data_engine import geospatial
+
+    namespace: dict = {"pl": pl, "geo": geo}
+    for helper in (handlers._DISTANCE_EXPR_HELPER, handlers._UNIVERSE_RENAMES_HELPER, handlers._FIND_NEAREST_HELPER):
+        exec(helper, namespace)
+    cities = pl.LazyFrame(CITIES).with_columns(point=geo.point("lon", "lat", crs="EPSG:4326"))
+    depots = pl.LazyFrame(DEPOTS).with_columns(point=geo.point("lon", "lat", crs="EPSG:4326"))
+    settings = transform_schema.GeoFindNearestInput(
+        target_column="point", universe_column="point", distance_column_name="city"
+    )
+
+    with pytest.raises(ValueError) as from_node:
+        geospatial.geo_find_nearest_frame(cities, depots, settings)
+    with pytest.raises(ValueError) as from_export:
+        namespace["_flowfile_find_nearest"](cities, depots, "point", "point", 1, None, "city", "nearest_rank")
+
+    assert str(from_export.value) == str(from_node.value)
+
+
 def test_the_polars_export_binds_both_outputs_of_a_spatial_match(graph):
     code = export_flow_to_polars(graph)
 

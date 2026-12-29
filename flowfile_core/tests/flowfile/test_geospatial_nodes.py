@@ -7,10 +7,11 @@ import pytest
 
 from flowfile_core.configs.node_store.nodes import get_all_standard_nodes
 from flowfile_core.flowfile.flow_data_engine import geospatial
-from flowfile_core.flowfile.flow_graph import FlowGraph
+from flowfile_core.flowfile.flow_graph import FlowGraph, add_connection
 from flowfile_core.flowfile.flow_node.requirements import NodeRequirements, requirements_for
+from flowfile_core.flowfile.settings_validation import validate_flow_settings
 from flowfile_core.routes.routes import get_node_model
-from flowfile_core.schemas import schemas, transform_schema
+from flowfile_core.schemas import input_schema, schemas, transform_schema
 from shared.node_designer.custom_node import node_key_for
 from tests.flowfile.execution.graph_helpers import add_manual_input, add_promise, connect, make_graph
 
@@ -263,6 +264,17 @@ def test_find_nearest_leaves_out_a_target_with_nothing_in_reach():
     assert result.select("city", "depot").rows() == [("Rotterdam", "Delft"), ("Utrecht", "Hilversum")]
 
 
+@pytest.mark.parametrize(
+    ("setting", "name"),
+    [("distance_column_name", "city"), ("rank_column_name", "depot"), ("distance_column_name", "lon_right")],
+)
+def test_find_nearest_does_not_replace_a_column_an_input_has(setting, name):
+    settings = transform_schema.GeoFindNearestInput(target_column="point", universe_column="point", **{setting: name})
+
+    with pytest.raises(ValueError, match=f'cannot add the column "{name}", an input already has one'):
+        geospatial.geo_find_nearest_frame(points(CITIES), points(DEPOTS), settings)
+
+
 def test_find_nearest_needs_two_different_names_for_its_new_columns():
     settings = transform_schema.GeoFindNearestInput(
         target_column="point", universe_column="point", distance_column_name="near", rank_column_name="near"
@@ -470,6 +482,40 @@ def test_spatial_match_sends_the_rows_without_a_match_out_of_its_second_output(r
     }
     assert cities == {"output-0": ["Utrecht"], "output-1": ["Amsterdam", "Rotterdam"]}
     assert [c.column_name for c in match.get_output("output-1").schema] == ["city", "lon", "lat", "point"]
+    graph.close_flow()
+
+
+def test_a_node_on_the_unmatched_output_is_predicted_from_the_target_alone():
+    """Before a run, the second output has the target's columns, not the pairs' columns of the first."""
+    graph = make_graph(9395)
+    create = transform_schema.GeoCreatePointsInput(x_column="lon", y_column="lat")
+    add_manual_input(graph, 1, CITIES)
+    _add(graph, 2, "geo_create_points", [1], create)
+    add_manual_input(graph, 3, DEPOTS)
+    _add(graph, 4, "geo_create_points", [3], create)
+    match = transform_schema.GeoSpatialMatchInput(target_column="point", universe_column="point")
+    _add(graph, 5, "geo_spatial_match", [2, 4], match)
+    for node_id, handle in ((6, "output-0"), (7, "output-1")):
+        add_promise(graph, node_id, "sort")
+        edge = input_schema.NodeConnection.create_from_simple_input(5, node_id, output_handle=handle)
+        add_connection(graph, edge)
+        graph.add_sort(
+            input_schema.NodeSort(
+                flow_id=graph.flow_id,
+                node_id=node_id,
+                depending_on_id=5,
+                sort_input=[transform_schema.SortByInput(column="depot", how="asc")],
+            )
+        )
+
+    matched, unmatched = (
+        [c.name for c in graph.get_node_data(node_id, False).main_input.table_schema] for node_id in (6, 7)
+    )
+
+    assert matched == ["city", "lon", "lat", "point", "depot", "lon_right", "lat_right", "point_right"]
+    assert unmatched == ["city", "lon", "lat", "point"]
+    issues = {node.node_id: node.issues for node in validate_flow_settings(graph).nodes}
+    assert list(issues) == [7] and issues[7][0].missing_columns == ["depot"]
     graph.close_flow()
 
 

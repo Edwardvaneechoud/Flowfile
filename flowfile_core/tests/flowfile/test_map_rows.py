@@ -78,7 +78,7 @@ def test_text_geometry_is_drawn_only_when_it_is_already_longitude_and_latitude()
     plan, layout = map_plan(points, points.collect_schema(), 10)
 
     assert [c.name for c in layout.geometry] == ["plain"]
-    assert plan.collect_schema() == {"plain": pl.String}
+    assert plan.collect_schema() == {"plain": pl.String, "__ff_map_over": pl.Boolean}
     assert layout.skipped == {
         "dutch": '"dutch" holds its geometry as wkt text in EPSG:28992: read it with geo.from_wkt in Polars code to '
         "draw it.",
@@ -115,3 +115,77 @@ def test_the_read_stops_at_its_limit_and_says_there_was_more(context_backend):
 
     assert (len(answer.rows), answer.limit, answer.has_more) == (3, 3, True)
     assert read(frame, context_backend, limit=5).has_more is False
+
+
+WGS84_PROJJSON = '{"crs":{"id":{"authority":"EPSG","code":4326},"name":"WGS 84"}}'
+RD_PROJJSON = '{"crs":{"id":{"authority":"EPSG","code":28992},"name":"Amersfoort / RD New"}}'
+
+
+def test_text_geometry_whose_coordinate_system_is_written_out_is_read_by_its_code():
+    text = pl.LazyFrame({"here": ["POINT(5 52)"], "there": ["POINT(136800 455900)"]}).select(
+        pl.col("here").ext.to(pl.Extension("geoarrow.wkt", pl.String, WGS84_PROJJSON)),
+        pl.col("there").ext.to(pl.Extension("geoarrow.wkt", pl.String, RD_PROJJSON)),
+    )
+
+    _, layout = map_plan(text, text.collect_schema(), 10)
+
+    assert [(c.name, c.crs) for c in layout.geometry] == [("here", "EPSG:4326")]
+    assert layout.skipped["there"].startswith('"there" holds its geometry as wkt text in EPSG:28992:')
+
+
+def test_a_column_that_cannot_be_moved_to_longitude_and_latitude_is_left_out_and_the_rest_is_drawn(context_backend):
+    """A coordinate outside the system's reach fails the whole column; an unknown system fails it too."""
+    frame = pl.LazyFrame({"name": ["far", "near"], "x": [1e30, 500_000.0], "y": [1e30, 5_800_000.0]}).select(
+        "name",
+        place=geo.point(pl.lit(5.0), pl.lit(52.0), crs="EPSG:4326"),
+        beyond=geo.point("x", "y", crs="EPSG:25832"),
+        unknown=geo.point(pl.lit(5.0), pl.lit(52.0), crs="EPSG:999999"),
+    )
+
+    answer = read(frame, context_backend)
+
+    assert [c.name for c in answer.geometry_columns] == ["place"]
+    assert answer.rows == [{"name": "far", "place": "POINT(5 52)"}, {"name": "near", "place": "POINT(5 52)"}]
+    assert answer.skipped == {
+        "beyond": '"beyond" could not be moved from EPSG:25832 to longitude and latitude, so it is not drawn.',
+        "unknown": '"unknown" could not be moved from EPSG:999999 to longitude and latitude, so it is not drawn.',
+    }
+
+
+def test_a_result_whose_only_geometry_cannot_be_moved_says_so(context_backend):
+    frame = pl.LazyFrame({"x": [1e30], "y": [1e30]}).select(beyond=geo.point("x", "y", crs="EPSG:25832"))
+
+    with pytest.raises(MapRowsUnavailable, match='"beyond" could not be moved from EPSG:25832'):
+        read(frame, context_backend)
+
+
+def test_the_rows_end_where_their_shapes_hold_too_many_points_together(context_backend, monkeypatch):
+    monkeypatch.setattr(map_rows, "MAX_MAP_POINTS", 100)
+    frame = pl.LazyFrame({"x": [float(i) for i in range(6)], "y": [50.0] * 6}).select(
+        "x", circle=geo.buffer(geo.point("x", "y", crs="EPSG:4326"), 0.1)
+    )
+    per_circle = frame.select(geo.count_coordinates("circle")).collect().to_series()[0]
+
+    answer = read(frame, context_backend)
+
+    held = 100 // per_circle
+    assert 0 < held < 5, "the limit has to fall inside the six rows"
+    assert (len(answer.rows), answer.limit, answer.has_more) == (held, held, True)
+    assert [row["x"] for row in answer.rows] == [float(i) for i in range(held)]
+    assert all(row["circle"].startswith("POLYGON((") and set(row) == {"x", "circle"} for row in answer.rows)
+    assert answer.geometry_columns[0].boxed == 0
+
+
+def test_text_geometry_counts_toward_the_points_by_its_length(context_backend, monkeypatch):
+    monkeypatch.setattr(map_rows, "MAX_MAP_POINTS", 2)
+    frame = pl.LazyFrame({"shape": ["POINT(5 52)"] * 4}).select(geo.to_wkt(geo.from_wkt("shape", geo.PointXY)))
+    assert len("POINT(5 52)") // map_rows.WKT_BYTES_PER_POINT == 0
+
+    assert len(read(frame, context_backend).rows) == 4
+
+    long = pl.LazyFrame({"shape": ["LINESTRING(0 0,1 1,2 2,3 3,4 4,5 5,6 6,7 7)"] * 4}).select(
+        geo.to_wkt(geo.from_wkt("shape", geo.LineStringXY))
+    )
+    answer = read(long, context_backend)
+
+    assert (len(answer.rows), answer.has_more) == (1, True)

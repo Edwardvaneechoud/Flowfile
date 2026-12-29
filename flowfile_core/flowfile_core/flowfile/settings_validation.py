@@ -38,6 +38,7 @@ from pydantic import BaseModel
 
 from flowfile_core.auth import sharing
 from flowfile_core.configs.flow_logger import main_logger
+from flowfile_core.flowfile.flow_node.multi_output import DEFAULT_OUTPUT_HANDLE
 from flowfile_core.flowfile.parameter_resolver import resolve_expression_parameters
 from flowfile_core.schemas import input_schema
 from shared.cloud_storage.utils import validate_cloud_resource_path
@@ -375,14 +376,19 @@ def _input_node(node: "FlowNode", handle: InputHandle) -> "FlowNode | None":
     return inputs.right_input
 
 
-def _resolved_schema(input_node: "FlowNode", allow_prediction: bool):
-    """Return the input node's schema only when it is confidently known, else None."""
+def _resolved_schema(node: "FlowNode", input_node: "FlowNode", allow_prediction: bool):
+    """Return the schema of the output of ``input_node`` that ``node`` reads, only when it is confidently known."""
+    handle = node._input_output_handles.get(input_node.node_id, DEFAULT_OUTPUT_HANDLE)
     try:
-        if input_node.node_schema.result_schema:
+        if handle != DEFAULT_OUTPUT_HANDLE:
+            known = input_node._named_schemas.get(handle)
+            schema = input_node.schema_for_handle(handle) if allow_prediction else known
+        elif input_node.node_schema.result_schema:
             return input_node.node_schema.result_schema
-        if not allow_prediction:
+        elif not allow_prediction:
             return input_node.node_schema.predicted_schema or None
-        schema = input_node.schema
+        else:
+            schema = input_node.schema
     except Exception:
         return None
     if not schema:  # None and [] both mean "unknown": the schema-callback error path returns [].
@@ -458,7 +464,7 @@ def _main_input_polars_schema(node: "FlowNode", allow_prediction: bool) -> dict 
     input_node = _input_node(node, "main")
     if input_node is None:
         return None
-    schema = _resolved_schema(input_node, allow_prediction)
+    schema = _resolved_schema(node, input_node, allow_prediction)
     return None if schema is None else _polars_schema(schema)
 
 
@@ -575,7 +581,7 @@ def _column_issues(node: "FlowNode", allow_prediction: bool) -> list[SettingsVal
         input_node = _input_node(node, handle)
         if input_node is None:
             continue
-        schema = _resolved_schema(input_node, allow_prediction)
+        schema = _resolved_schema(node, input_node, allow_prediction)
         if schema is None:
             continue
         available = {c.name for c in schema}

@@ -438,7 +438,9 @@ class FlowNode:
             return self._named_schemas[handle]
         if handle in self._named_outputs:
             return self._named_outputs[handle].schema
-        return self.schema
+        schema = self.schema
+        # Reading the schema may have predicted it, which records every output's own.
+        return self._named_schemas.get(handle, schema)
 
     def create_schema_callback_from_function(self, f: Callable) -> Callable[[], list[FlowfileColumn]]:
         """Wraps a node's function to create a schema callback that extracts the schema.
@@ -1523,6 +1525,9 @@ class FlowNode:
             ]
             with self._in_execution_context():
                 fl = self._function(*predicted_inputs)
+            if isinstance(fl, NamedOutputs):
+                # Outputs may differ in columns; a node on another handle is predicted from that handle's own.
+                self._named_schemas = {output_handle(i): engine.schema for i, engine in enumerate(fl.engines)}
             fl = self._as_default_output(fl)
 
             # As get_resulting_data does, so the prediction reflects output_field_config.
@@ -1592,7 +1597,9 @@ class FlowNode:
             if isinstance(self.function, FlowDataEngine):
                 fl = self.function
             else:
-                fl = FlowDataEngine.create_from_schema(self.get_predicted_schema())
+                schema = self.get_predicted_schema()
+                # The prediction above records every output's schema.
+                fl = FlowDataEngine.create_from_schema(self._named_schemas.get(handle, schema))
             return fl
 
     def add_lead_to_in_depend_source(self):
@@ -2720,7 +2727,8 @@ class FlowNode:
         else:
             logger.warning("getting the table example but the node has not run")
             try:
-                schema = [FileColumn.model_validate(c.get_column_repr()) for c in self.schema]
+                columns = self.schema_for_handle(output_handle)
+                schema = [FileColumn.model_validate(c.get_column_repr()) for c in columns]
             except Exception as e:
                 logger.warning(e)
                 schema = []
@@ -2802,11 +2810,11 @@ class FlowNode:
                 if param_node is not None:
                     node.main_input = param_node.get_table_example()
             elif self.main_input:
-                node.main_input = self.main_input[0].get_table_example()
+                node.main_input = self._input_example(self.main_input[0])
             if self.left_input:
-                node.left_input = self.left_input.get_table_example()
+                node.left_input = self._input_example(self.left_input)
             if self.right_input:
-                node.right_input = self.right_input.get_table_example()
+                node.right_input = self._input_example(self.right_input)
             # Those calls set the inputs' kernel-gate flags; walk the whole upstream chain for the warning.
             warning = first_upstream_prediction_warning(self)
             if warning and not (self.node_schema.result_schema or self.node_schema.predicted_schema):
@@ -2826,6 +2834,11 @@ class FlowNode:
         node = setting_generator.get_setting_generator(self.node_type)(node)
         node = setting_updator.get_setting_updator(self.node_type)(node)
         return node
+
+    def _input_example(self, source: "FlowNode") -> TableExample | None:
+        """The table example, without rows, of the output of ``source`` this node is connected to."""
+        handle = self._input_output_handles.get(source.node_id, DEFAULT_OUTPUT_HANDLE)
+        return source.get_table_example(output_handle=handle)
 
     def get_output_data(self) -> TableExample:
         """Gets the full output data sample for this node.

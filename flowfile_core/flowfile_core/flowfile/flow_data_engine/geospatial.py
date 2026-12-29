@@ -27,6 +27,7 @@ from shared.dtype_utils import dtype_text
 from shared.geometry import is_geometry, register_geopolars
 
 RIGHT_SUFFIX = "_right"
+TAKEN_NAME = 'Find nearest cannot add the column "{}", an input already has one: give it another name'
 DISJOINT = "^FF.FF"
 RELATION_PATTERNS: dict[SpatialRelation, str] = {
     "within": "^[^F].F..F",
@@ -271,6 +272,9 @@ def geo_find_nearest_frame(
     """Every row of *target* with its nearest rows of *universe*, their distance and their rank.
 
     Every target row is measured against every universe row, so the work grows with the product of the two inputs.
+
+    Raises:
+        ValueError: An input already has a column with the name of the distance or the rank column.
     """
     settings.check()
     geo = _geopolars()
@@ -282,6 +286,10 @@ def geo_find_nearest_frame(
     _same_crs(target_name, target_dtype, universe_name, universe_dtype)
     renames = universe_renames(target_schema, universe_schema)
     distance_name, rank_name = settings.distance_column_name, settings.rank_column_name
+    taken = set(target_schema.names()) | {renames.get(name, name) for name in universe_schema.names()}
+    for name in (distance_name, rank_name):
+        if name in taken:
+            raise ValueError(TAKEN_NAME.format(name))
 
     distance = _distance(
         geo, pl.col(target_name), target_dtype, pl.col(renames.get(universe_name, universe_name)), universe_dtype

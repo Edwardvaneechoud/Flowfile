@@ -57,7 +57,7 @@ const props = defineProps<{
   flowId: number;
   nodeId: number;
   outputHandle?: string;
-  // Bumped by the host whenever the node's rows were loaded again.
+  // Bumped by the host whenever rows were loaded for the node and output above; the map reads only then.
   refreshKey?: number;
 }>();
 
@@ -194,9 +194,8 @@ onMounted(() => {
     if (!movedByHand) frame();
   });
   resizeObserver.observe(mapElement.value);
-  watch(() => [props.flowId, props.nodeId, props.outputHandle, props.refreshKey], load, {
-    immediate: true,
-  });
+  // The key alone: the host changes the node or output first and bumps it once those rows are in.
+  watch(() => props.refreshKey, load, { immediate: true });
 });
 
 onBeforeUnmount(() => {
