@@ -223,7 +223,7 @@ class AgentSession(BaseModel):
     # The app's chat line for the rejection the last run answered; None when that run was for a typed message.
     last_rejection: str | None = None
     chat_values: bool = False
-    # Each request of the person's by its place in ``messages``: what the calls after the one that plans get for it.
+    # Each request of the person's by its place in ``messages``: what a step-by-step run's later calls get for it.
     later_requests: dict[int, LaterRequest] = Field(default_factory=dict)
     pinned_node_ids: list[int] = Field(default_factory=list)
     stage: PlannerStage = "plan"

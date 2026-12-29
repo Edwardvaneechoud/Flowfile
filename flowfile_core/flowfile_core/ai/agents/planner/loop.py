@@ -1101,7 +1101,7 @@ async def _run_planner_loop(
         try:
             response = await ask_model(
                 provider,
-                _history_for_call(_with_chat_once(session)) if staged else _with_chat_once(session),
+                _history_for_call(_with_chat_once(session)) if staged else session.messages,
                 surface=current_surface,
                 user_id=session.user_id,
                 usage=usage,

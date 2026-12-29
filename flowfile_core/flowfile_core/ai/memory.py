@@ -20,7 +20,7 @@ A place whose chat is one section of a single message (a data question, the tabl
 for the older replies short from the start (``short_replies``): nothing of that message is reused by a later one, so a
 reply cut there costs no cache, and in a long chat most of the section was the assistant's own old replies.
 
-A run of several calls reads the whole chat once, in its first call. Its later calls get the shorter request of
+A step-by-step run reads the whole chat once, in its first call. Its later calls get the shorter request of
 :func:`later_request`: the person's latest message after the chat in a smaller size, where the replies give way before
 the person's words but for the latest ones, which "do it" answers (``words_last``), or, where a plan already says what
 to do and the call writes nothing, after what the person themselves said, once the chat is too long for that size.
@@ -53,7 +53,8 @@ LIST_CHARS: Final[int] = 4_000
 room of the whole chat."""
 
 LATER_CHARS: Final[int] = 8_000
-"""How much of the chat before a request goes with each call of a run after the first (:func:`later_request`)."""
+"""How much of the chat before a request goes with each call of a step-by-step run after the first
+(:func:`later_request`)."""
 
 TURN_MAX_CHARS: Final[int] = 8_000
 """The most of one turn that is taken from a request and looked through for a list: twice what any place sends of it."""
@@ -542,9 +543,9 @@ def follow_up_prompt(message: str, turns: Sequence[Any], unseen: bool = False) -
 
 
 class LaterRequest(BaseModel):
-    """What the calls of a run after the first get for the request that call read with the whole chat: ``planned``
-    where the run's plan in their history is enough, ``unplanned`` where there is no plan or the call needs what the
-    plan leaves out (the formula a reply gave, the input it named)."""
+    """What the calls of a step-by-step run after the first get for the request that call read with the whole chat:
+    ``planned`` where the run's plan in their history is enough, ``unplanned`` where there is no plan or the call
+    needs what the plan leaves out (the formula a reply gave, the input it named)."""
 
     planned: str
     unplanned: str
@@ -559,9 +560,9 @@ def later_request(message: str, turns: Sequence[Any], unseen: bool = False, *, s
     with ``since`` :func:`follow_up_prompt`), each in :data:`LATER_CHARS` of chat.
 
     ``unplanned`` is the chat cut by the rules of :func:`remember` with the person's words last, and the first call's
-    own text when it fits. Every call of a run without a plan gets it, since its first call answers which kind of step
-    it is and nothing of what "the second idea" was. In a run with a plan the calls that write get it: a plan says
-    which steps, and is told to leave expressions and other settings out.
+    own text when it fits. Every call of a step-by-step run without a plan gets it, since its first call answers which
+    kind of step it is and nothing of what "the second idea" was. In a run with a plan the calls that write get it: a
+    plan says which steps, and is told to leave expressions and other settings out.
 
     ``planned`` is the same text while the chat fits. Of a longer chat only the person's words go again, without the
     app's lines on an accepted change. Either way a call whose chat is cut is told to ask and not guess."""

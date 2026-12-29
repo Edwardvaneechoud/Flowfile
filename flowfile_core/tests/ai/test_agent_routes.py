@@ -29,6 +29,7 @@ Cases:
 from __future__ import annotations
 
 import asyncio
+import itertools
 import json
 from collections.abc import AsyncIterator, Iterator
 from pathlib import Path
@@ -669,32 +670,46 @@ _WRITING_CALLS = {"staged_pick_upstream", "staged_fill_settings", "staged_modify
 """The calls that settle what a plan leaves out: the input and the settings."""
 
 
-@pytest.mark.parametrize(
-    ("surface", "run", "extra"),
-    [
-        ("agent_staged", _staged_run, {"verify_plan_completion": True}),
-        ("agent_complex", _single_shot_run, {}),
-    ],
-)
 def test_only_the_call_that_plans_reads_the_whole_chat_and_the_later_ones_what_they_need(
-    authed_client: TestClient,
-    registered_flow: FlowGraph,
-    monkeypatch: pytest.MonkeyPatch,
-    surface: str,
-    run: Any,
-    extra: dict[str, Any],
+    authed_client: TestClient, registered_flow: FlowGraph, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    chat = _long_chat()
-    plain = _calls(authed_client, monkeypatch, run(), surface=surface, **extra)
-    after = _calls(authed_client, monkeypatch, run(), surface=surface, history=chat, **extra)
+    extra = {"surface": "agent_staged", "verify_plan_completion": True}
+    plain = _calls(authed_client, monkeypatch, _staged_run(), **extra)
+    after = _calls(authed_client, monkeypatch, _staged_run(), history=_long_chat(), **extra)
 
     assert [call[0] for call in plain] == [call[0] for call in after] and len(plain) >= 4
     assert "REPLY 2: " in after[0][1] and len(after[0][1]) > len(plain[0][1]) + 20_000
     for (_, alone), (call, with_chat) in zip(plain[1:], after[1:], strict=True):
-        reads_replies = surface == "agent_complex" or call in _WRITING_CALLS
+        reads_replies = call in _WRITING_CALLS
         assert DEFINITION in with_chat and "keep the EU rows" in with_chat
         assert len(with_chat) < len(alone) + (LATER_CHARS + 1_500 if reads_replies else 3_000)
         assert ("REPLY 29: " in with_chat) is reads_replies
+
+
+def test_single_shot_sends_the_whole_chat_with_every_call_so_each_starts_as_the_one_before_it(
+    authed_client: TestClient, registered_flow: FlowGraph, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A provider that caches bills a repeated start at its lower price; a chat cut for the later calls was new text
+    to it, and cost 28% more a run after 30 exchanges. A follow-up goes on from the run before it."""
+    provider = ScriptedProvider(_single_shot_run())
+    monkeypatch.setattr(agent_routes_module, "resolve", lambda *_a, **_kw: provider)
+    monkeypatch.setattr(agent_routes_module, "_takes_one_call", lambda *_a, **_kw: False)
+    chat = _long_chat()
+    start = {"flow_id": 1, "prompt": "keep the EU rows", "surface": "agent_complex", "provider": "openai"}
+    ids = {"session_id": "whole-chat", "send_values": True, "history": chat}
+    assert authed_client.post("/ai/agent/start", json={**start, **ids}).status_code == 200
+    ran = len(provider.calls)
+
+    since = [{"role": "user", "content": "keep the EU rows"}, {"role": "assistant", "content": "I staged a change."}]
+    provider.replies = [_tool("flowfile.schema.read_node_preview", {"node_id": 1}, "p"), "Nothing to add."]
+    body = {"action": "user_message", "message": "keep the big ones", "send_values": True, "history": [*chat, *since]}
+    assert authed_client.post("/ai/agent/whole-chat/followup", json=body).status_code == 200
+
+    calls = provider.calls
+    assert ran >= 4 and len(calls) == ran + 2 and "REPLY 2: " in calls[0][1].content
+    assert calls[ran][-1].content.endswith("keep the big ones")
+    for before, after in itertools.pairwise(calls):
+        assert after[: len(before)] == before
 
 
 FORMULA = 'if [region] = "EU" then 137.5 * 0.83 else 4.25 endif'
@@ -817,8 +832,8 @@ def test_every_call_of_a_run_without_a_plan_reads_what_the_chat_settled_for_the_
     texts = _requests(authed_client, monkeypatch, replies, surface=surface, prompt=prompt, history=history, **extra)
 
     assert len(texts) >= 4 and all(settled in text for text in texts)
-    assert max(map(len, texts[1:])) < LATER_CHARS + 2_500
     if run == "staged":
+        assert max(map(len, texts[1:])) < LATER_CHARS + 2_500
         [settings] = [text for text in texts if text.startswith("## Your task")]
         assert settled in settings and "## Upstream node 1 columns" in settings
         if chat[-1] is _LONG_REPLIES[-1]:
@@ -826,15 +841,15 @@ def test_every_call_of_a_run_without_a_plan_reads_what_the_chat_settled_for_the_
             assert [ASK_WHEN_MISSING in text for text in texts] == [False] + [True] * (len(texts) - 1)
 
 
-def test_a_follow_up_plans_with_the_whole_chat_and_its_later_calls_do_not_repeat_it(
+def test_a_follow_up_reads_the_whole_chat_in_its_first_call_and_its_later_calls_do_not_repeat_it(
     authed_client: TestClient, registered_flow: FlowGraph, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    provider = ScriptedProvider(_single_shot_run())
+    provider = ScriptedProvider(_staged_run())
     monkeypatch.setattr(agent_routes_module, "resolve", lambda *_a, **_kw: provider)
     monkeypatch.setattr(agent_routes_module, "_takes_one_call", lambda *_a, **_kw: False)
     chat = _long_chat()
-    start = {"flow_id": 1, "prompt": "keep the EU rows", "surface": "agent_complex", "provider": "openai"}
-    ids = {"session_id": "chat-once", "send_values": True, "history": chat}
+    start = {"flow_id": 1, "prompt": "keep the EU rows", "surface": "agent_staged", "provider": "openai"}
+    ids = {"session_id": "chat-once", "send_values": True, "history": chat, "verify_plan_completion": True}
     assert authed_client.post("/ai/agent/start", json={**start, **ids}).status_code == 200
     ran = len(provider.calls)
 
@@ -846,15 +861,22 @@ def test_a_follow_up_plans_with_the_whole_chat_and_its_later_calls_do_not_repeat
         {"role": "user", "content": "What else is in here?"},
         {"role": "assistant", "content": "LAST: " + "s" * 1_500},
     ]
-    provider.replies = [_tool("flowfile.schema.read_node_preview", {"node_id": 1}, "p"), "Nothing to add."]
+    provider.replies = [
+        _tool("flowfile.meta.classify_intent", {"op_kind": "add", "rationale": "x"}, "p"),
+        _tool("flowfile.meta.pick_node_type", {"node_type": "filter", "rationale": "x"}, "q"),
+        *_staged_run()[1:4],
+    ]
     body = {"action": "user_message", "message": "keep the big ones", "send_values": True, "history": [*chat, *since]}
     response = authed_client.post("/ai/agent/chat-once/followup", json=body)
     assert response.status_code == 200, response.text
 
-    planned, later = ("\n".join(m.content or "" for m in call if m.role == "user") for call in provider.calls[ran:])
+    planned, *later = ("\n".join(m.content or "" for m in call if m.role == "user") for call in provider.calls[ran:])
     assert "REPLY 2: " in planned and "SINCE: " in planned and "Big is 100 or more." in planned
-    assert "LAST: " in later and len(later) < len(planned) - 20_000
-    assert all(text in later for text in (DEFINITION, "keep the EU rows", "Big is 100 or more.", "keep the big ones"))
+    assert len(later) >= 4
+    said = (DEFINITION, "keep the EU rows", "Big is 100 or more.", "keep the big ones")
+    for call in later:
+        assert "LAST: " in call and len(call) < len(planned) - 20_000
+        assert all(text in call for text in said)
 
 
 def test_a_run_reads_a_wiring_order_and_a_column_name_in_the_persons_own_words_only(

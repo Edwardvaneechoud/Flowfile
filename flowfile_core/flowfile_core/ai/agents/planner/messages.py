@@ -447,7 +447,7 @@ _STAGES_THAT_WRITE = ("pick_upstream", "fill_settings", "single_stage_op")
 
 
 def _with_chat_once(session: sessions.AgentSession) -> list[Message]:
-    """The session's messages for this call, the whole chat before a request in the first call and in no other.
+    """The messages for one call of a step-by-step run, the whole chat before a request in its first call only.
 
     That is the plan stage, or in a run without one whichever stage comes first. Every later call gets each request as
     :func:`flowfile_core.ai.memory.later_request` made it: a long chat went again with every call of a run, and at the
@@ -456,8 +456,13 @@ def _with_chat_once(session: sessions.AgentSession) -> list[Message]:
     expression and the formula to build may stand in a reply; the other stages follow the plan and get the person's
     words.
     ``session.messages`` stays whole, so a follow-up plans with all of it.
+
+    A Single-shot run does not come here. Each of its calls starts with the text of the call before it (but for the
+    call after an empty canvas gets its first source, where the tools change), which a provider that caches bills at
+    its lower price; a shorter chat in a later call is new text, and cost 28% more a run after 30 exchanges (measured
+    2026-12).
     """
-    if session.surface in _STAGED_STATE_MACHINE_SURFACES and session.stage == "plan":
+    if session.stage == "plan":
         return session.messages
     asked_at = max(session.later_requests, default=1)
     if not any(message.role == "assistant" for message in session.messages[asked_at + 1 :]):
