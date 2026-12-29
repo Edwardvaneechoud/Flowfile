@@ -339,8 +339,7 @@ def test_how_a_formula_reads_dates_is_said_only_for_a_failure_about_a_date_on_a_
 
     assert said.startswith("In a Flowfile formula: ") and said.endswith(fix_run.UNREAD_DATES)
     # the formula check's own line on dates, which it also lists with the formula functions
-    assert formula_check.formula_advice("to_date") in said
-    assert formula_check.formula_advice("to_date") in formula_check.FORMULA_PITFALLS
+    assert formula_check.DATE_ADVICE in said and formula_check.DATE_ADVICE in formula_check.FORMULA_PITFALLS
     assert fix_run.date_advice(step("select"), 'unable to find column "regin"') == ""
     assert fix_run.date_advice(step("read"), "No such file or directory: orders.csv") == ""
     # a step that holds formula text gets the advice with the formula functions, in its system prompt

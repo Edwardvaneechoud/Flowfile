@@ -52,7 +52,7 @@ from flowfile_core.ai.context.builder import CONTEXT_SAMPLE_ROWS, writes_formula
 from flowfile_core.ai.memory import ChatTurn, remember
 from flowfile_core.ai.providers import LOCAL_PROVIDER_ID, Message
 from flowfile_core.ai.run_failure_routes import _compose_failure_user_message, _resolve_error_message
-from flowfile_core.ai.tools.formula_check import FORMULA_PITFALLS, formula_advice
+from flowfile_core.ai.tools.formula_check import DATE_ADVICE
 from flowfile_core.assistant import ask, model, tasks
 from flowfile_core.fileExplorer import workspace
 from shared.path_utils import is_cloud_path, is_url
@@ -75,7 +75,7 @@ UNREAD_DATES = "Say so when some values fit none of the formats."
 _ABOUT_A_DATE = re.compile(
     r"(?<![A-Za-z])(?i:date)|(?<=[a-z])Date|(?i:strptime|\b(?:year|month|day|week|quarter)\b|\.dt\.|%[dmyhs])"
 )
-"""The formula check's own date pattern, with ``date`` only where a word starts or a capital starts it inside a name:
+"""What names a date, with ``date`` only where a word starts or a capital starts it inside a name:
 ``order_date``, ``to_date``, ``Datetime`` and ``OrderDate`` are about a date, ``update`` and ``validate`` are not."""
 NEXT_STEP = "Accept or reject the fix the assistant stages."
 
@@ -172,18 +172,16 @@ def _texts(value: Any) -> Iterator[str]:
 
 def date_advice(node: Any, error: str) -> str:
     """How a Flowfile formula reads dates, for the model that explains a failure, in the formula check's own words:
-    only when that check picks its date advice for the run's ``error`` or the text in the failing step's settings, and
-    one of the two names a date as a word (:data:`_ABOUT_A_DATE`), so the letters of ``update`` or ``validate`` send
-    nothing. Empty for any other failure, and for a step that holds formula text, whose prompt already lists the
-    advice with the formula functions. ``error`` is read here and not sent."""
+    only when the run's ``error`` or the text in the failing step's settings names a date as a word
+    (:data:`_ABOUT_A_DATE`). Empty for any other failure, and for a step that holds formula text, whose prompt already
+    lists the advice with the formula functions. ``error`` is read here and not sent."""
     if writes_formula(node):
         return ""
     settings = getattr(node, "setting_input", None)
     held = " ".join(_texts(settings.model_dump())) if hasattr(settings, "model_dump") else ""
-    picked, on_dates = formula_advice(error, held), formula_advice("to_date")
-    if picked == FORMULA_PITFALLS or on_dates not in picked or not _ABOUT_A_DATE.search(f"{error} {held}"):
+    if not _ABOUT_A_DATE.search(f"{error} {held}"):
         return ""
-    return f"In a Flowfile formula: {on_dates} {UNREAD_DATES}"
+    return f"In a Flowfile formula: {DATE_ADVICE} {UNREAD_DATES}"
 
 
 def failed_node(flow: Any, node_id: int | None) -> int | None:

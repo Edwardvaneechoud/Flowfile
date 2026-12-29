@@ -39,7 +39,6 @@ from __future__ import annotations
 import asyncio
 import importlib
 import json
-import re
 import sys
 import time
 from typing import Any
@@ -1024,6 +1023,7 @@ async def test_what_changes_per_message_is_a_note_before_it_and_leaves_the_syste
     assert intent_router.FILE_PATH_RULE in second[-2].content
     assert "FILE PATH RULE" not in first[-2].content and "FILE PATH RULE" not in third[-2].content
     assert "This overrides the STEPS RULE" in third[-2].content
+    assert not any("not shown" in m.content for m in (first[-2], second[-2], third[-2]))
 
 
 def test_an_undo_is_acted_on_only_when_sure_and_with_a_flow_open() -> None:
@@ -1036,50 +1036,17 @@ def test_an_undo_is_acted_on_only_when_sure_and_with_a_flow_open() -> None:
     assert not said(0.4, True) and not said(0.9, False) and not said(0.9, None)
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("message", "names"),
-    [
-        ("read /data/my files/products.csv and count the products", True),
-        ("lees C:\\files\\sales.xlsx in", True),
-        ("read '~/orders.parquet' and count", True),
-        ("read data/products.csv and count the products", True),
-        ("load s3://lake/sales/2024.parquet and total it", True),
-        ("read products.csv", False),
-        ("compare 2023 / 2024 totals in orders.csv", False),
-        ("what is revenue / orders in orders.csv?", False),
-        ("what is 3/4 of the orders?", False),
-    ],
-)
-async def test_a_message_that_names_a_file_by_its_path_gets_the_file_path_rule_and_no_other_message_does(
-    message: str, names: bool
-) -> None:
-    provider = _FakeProvider(content=_payload("build", 0.9, "..."))
-
-    await classify_intent(message, provider=provider, has_flow=True, sources_in_context=2, files_in_context=2)
-
-    sent = provider.last_call_kwargs["messages"]
-    assert (intent_router.FILE_PATH_RULE in sent[-2].content) is names
-    maybe = not names and (".csv" in message or "3/4" in message)
-    assert (intent_router.MAYBE_FILE_PATH_RULE in sent[-2].content) is maybe
-    assert sent[-2].content.count("it is 'build': the steps that read that file have to be made") == int(names or maybe)
-    assert "FILE PATH RULE" not in sent[0].content and sent[-1].content == message
-
-
 @pytest.mark.parametrize(
     ("message", "may"),
     [
-        ("load my data/orders 2024.csv", True),
-        ('read "data/my orders.csv"', True),
+        ("read /data/my files/products.csv and count the products", True),
+        ("lees C:\\files\\sales.xlsx in", True),
         ("read 'my data / orders'", True),
-        ("load data/orders.jsonl", True),
+        ("read `sales\\june`", True),
         ("s3://lake/orders/ and total it", True),
         ("load the folder data/orders", True),
-        ("load C:\\data and total it", True),
-        ("read `sales\\june`", True),
-        ("load my orders.csv", True),
-        ("load orders 2024.xlsm", True),
         ("load june.yxdb", True),
+        ("compare 2023 / 2024 totals in orders.csv", True),
         ("compare revenue/orders", True),
         ("compare revenue / orders", False),
         ("don't divide revenue / orders", False),
@@ -1089,46 +1056,11 @@ async def test_a_message_that_names_a_file_by_its_path_gets_the_file_path_rule_a
     ],
 )
 def test_anything_that_can_be_a_path_sends_the_file_path_rule(message: str, may: bool) -> None:
-    assert (intent_router._names_path(message) or intent_router._may_name_path(message)) is may
-
-
-@pytest.mark.asyncio
-async def test_a_message_that_may_name_a_path_is_not_told_that_it_does() -> None:
-    async def note(message: str) -> str:
-        provider = _FakeProvider(content=_payload("build", 0.9, "..."))
-        await classify_intent(message, provider=provider, has_flow=True, sources_in_context=1, files_in_context=1)
-        return provider.last_call_kwargs["messages"][-2].content
-
-    may, sure, no = [await note(m) for m in ("load data/orders", "load data/orders.jsonl", "total per region")]
-    assert "The message names a file by its path." not in may and "When the message names a file by its path and" in may
-    assert "The message names a file by its path." in sure and "When the message names a file by its path and" not in sure
-    assert may.count("FILE PATH RULE") == sure.count("FILE PATH RULE") == 1 and "FILE PATH RULE" not in no
-
-
-@pytest.mark.asyncio
-async def test_the_router_is_told_about_the_earlier_chat_only_when_part_of_it_is_not_shown() -> None:
-    async def note(history: list[Message]) -> str:
-        provider = _FakeProvider(content=_payload("build", 0.9, "..."))
-        await classify_intent("build it", history=history, provider=provider, has_flow=True, steps_addable=True)
-        sent = provider.last_call_kwargs["messages"]
-        assert "still 'build'.)" not in sent[0].content
-        return sent[-2].content
-
-    said = [Message(role="user", content="what could I make?"), Message(role="assistant", content="A total per city.")]
-    long_reply = [said[0], Message(role="assistant", content="w" * (HISTORY_TURN_CHARS + 1))]
-    many = [Message(role="user", content="w" * 900)] * 40
-
-    assert "not shown" not in await note(said) and "left out" not in await note(said)
-    assert "(Some earlier messages are cut short. A message that points at something not shown here was about what " in (
-        await note(long_reply)
-    )
-    left_out = await note(many)
-    assert "earlier messages are left out. A message that points at something not shown here was about one of " in left_out
-    assert left_out.endswith("an order to build it is still 'build'.)")
+    assert intent_router._may_name_path(message) is may
 
 
 def test_the_examples_of_the_scoped_rules_are_not_the_requests_the_route_tests_send() -> None:
-    whole = intent_router.system_prompt() + intent_router.FILE_PATH_RULE + intent_router.MAYBE_FILE_PATH_RULE
+    whole = intent_router.system_prompt() + intent_router.FILE_PATH_RULE
     whole += intent_router.STEPS_RULE
     whole += intent_router.SELECTED_NODES_RULE + intent_router.SELECTED_STEP_RULE
     for copied in (
@@ -1154,76 +1086,7 @@ def test_a_rejected_change_is_shown_in_the_example_as_the_router_reads_it() -> N
     assert 'user: "[Rejected]"' not in intent_router.system_prompt() + intent_router.SELECTED_STEP_RULE
 
 
-# the patterns as they were when each could take the square of the text's length
-_OLD_NAMES_PATH = re.compile(
-    r"(?:^|[\s\"'`(])(?:/(?=[^\s\"'`])|~[/\\]|[A-Za-z]:[/\\]|\\\\)[^\n]*?"
-    r"\.(?:csv|tsv|txt|xlsx?|parquet|json|ndjson|ipc|arrow|avro)\b",
-    re.IGNORECASE,
-)
-_OLD_DRAG = re.compile(r"\bdrag\s+\*?\*?\w[\w ]*\*?\*?\s+from\b", re.IGNORECASE)
 _DRAG = next(p for p in intent_router._BUILD_SHAPE_PATTERNS if p.pattern.startswith(r"\bdrag"))
-
-
-@pytest.mark.parametrize(
-    ("message", "names"),
-    [
-        ("/data/orders.csv", True),
-        ("read /data/my files/products.csv and count the products", True),
-        ("read (/data/orders.csv)", True),
-        ('read "/data/my files/orders.JSON"', True),
-        ("read `/data/orders.ndjson`", True),
-        ("lees C:\\files\\sales.xlsx in", True),
-        ("open d:/files/my sales.xls", True),
-        ("open \\\\server\\share\\sales.parquet", True),
-        ("read '~/orders.parquet' and count", True),
-        ("read ~\\orders.tsv", True),
-        ("read this:\n/data/orders.avro\nand count", True),
-        ("read this:\r\n\t/data/orders.arrow\r\nand count", True),
-        ("look in /data and read orders.csv", True),
-        ("not / this, but /data/orders.csv", True),
-        ("orders.csv is in /data, next to items.csv", True),
-        ("read products.csv", False),
-        ("orders.csv is in /data", False),
-        ("look in /data\nand read orders.csv", False),
-        ("read /data/orders.csvx", False),
-        ("read /data/orders.docx", False),
-        ("read /data/orders", False),
-        ("/\norders.csv", False),
-        ("compare 2023 / 2024 totals in orders.csv", False),
-        ("what is revenue / orders in orders.csv?", False),
-        ("what is 3/4 of the orders?", False),
-        ("", False),
-    ],
-)
-def test_a_path_is_recognised_as_the_old_pattern_did(message: str, names: bool) -> None:
-    assert intent_router._names_path(message) is names
-    assert (_OLD_NAMES_PATH.search(message) is not None) is names
-
-
-@pytest.mark.parametrize(
-    ("message", "names"),
-    [
-        ("read ./data/orders.csv", True),
-        ("read ../orders.csv", True),
-        ("read data/orders.csv", True),
-        ("read data\\orders.csv", True),
-        ("data/products.csv", True),
-        ("read https://example.com/data/orders.csv", True),
-        ("load s3://lake/sales/2024.parquet", True),
-        ("load gs://lake/sales.csv and abfss://c@acc.dfs.core.windows.net/x/y.parquet", True),
-        ("read (data/orders.json)", True),
-        ("read products.csv", False),
-        ("read s3://lake/sales/", False),
-        ("see https://example.com/docs and read orders.csv", False),
-        ("what is revenue/orders in orders.csv?", False),
-        ("the km/h values in speeds.csv", False),
-        ("read data/orders.docx", False),
-    ],
-)
-def test_a_path_from_the_working_folder_or_an_address_is_a_path_and_a_bare_file_name_is_not(
-    message: str, names: bool
-) -> None:
-    assert intent_router._names_path(message) is names
 
 
 @pytest.mark.parametrize(
@@ -1245,9 +1108,8 @@ def test_a_path_from_the_working_folder_or_an_address_is_a_path_and_a_bare_file_
         ("dragging a node from the list", False),
     ],
 )
-def test_a_reply_that_says_to_drag_a_node_is_recognised_as_the_old_pattern_did(reply: str, offers: bool) -> None:
+def test_a_reply_that_says_to_drag_a_node_is_recognised(reply: str, offers: bool) -> None:
     assert (_DRAG.search(reply) is not None) is offers
-    assert (_OLD_DRAG.search(reply) is not None) is offers
 
 
 @pytest.mark.parametrize(
@@ -1256,7 +1118,6 @@ def test_a_reply_that_says_to_drag_a_node_is_recognised_as_the_old_pattern_did(r
 def test_a_long_hostile_message_is_read_for_a_path_quickly(part: str) -> None:
     message = "\t/ " + part * 100_000
     started = time.perf_counter()
-    intent_router._names_path(message)
     intent_router._may_name_path(message)
     assert time.perf_counter() - started < 2
 

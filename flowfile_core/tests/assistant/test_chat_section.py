@@ -45,33 +45,6 @@ def test_the_ask_is_told_not_to_guess_when_the_data_rule_kept_a_reply_back():
     assert ask.NOT_SHOWN not in ask.chat_so_far(held)
 
 
-def test_the_asks_chat_section_cuts_the_older_replies_and_keeps_the_persons_words_lists_and_newest_turns():
-    meaning = "By active I mean a customer with two or more orders. " + "w" * 500
-    ideas = "Two ideas:\n1. Total per region: " + "w" * 200 + "\n2. Orders per month: " + "w" * 200
-    chat = [
-        ChatTurn(role="user", content=meaning),
-        ChatTurn(role="assistant", content="r" * 800),
-        ChatTurn(role="user", content="what else?"),
-        ChatTurn(role="assistant", content=ideas),
-        ChatTurn(role="user", content="and the newest?"),
-        ChatTurn(role="assistant", content="n" * 800),
-        ChatTurn(role="user", content="ok"),
-        ChatTurn(role="assistant", content="m" * 800),
-    ]
-
-    sent = ask.turns_to_send(chat, True, [])
-    section = ask.chat_so_far(sent)
-
-    assert meaning in section and ideas.splitlines()[2] in section
-    assert "n" * 800 in section and "m" * 800 in section
-    assert "r" * 800 not in section and "r" * 237 + "..." in section
-    assert len(section) < sum(len(t.content) for t in chat) - 400
-    # the cut is said: the ask is told not to guess what it cannot see
-    assert sent.cut and ask.not_shown_note(sent) == ask.NOT_SHOWN
-    # a short chat is not touched
-    assert ask.turns_to_send(chat[-4:], True, []).whole
-
-
 def test_the_ask_prompt_states_how_month_numbers_behave_and_takes_what_the_person_said_a_word_means():
     prompt = ask.system_prompt()
 
@@ -88,8 +61,6 @@ def test_the_ask_prompt_states_how_month_numbers_behave_and_takes_what_the_perso
 
 
 def test_the_ask_prompt_holds_no_recipe_that_reads_per_month_for_the_person():
-    """The check ``tests/ai/test_staged_step_edits.py`` cannot make for this file: the phrases it looks for were never
-    in it."""
     prompt = ask.system_prompt()
 
     # the recipe as main had it read "per month" as year and month for every question

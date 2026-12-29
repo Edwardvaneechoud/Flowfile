@@ -276,11 +276,7 @@ def _marks(said: _Said) -> set[str]:
 
 
 def joined(turns: Iterable[Any]) -> list[Turn]:
-    """The turns as the model reads them (:func:`_joined`), none cut, for a place that sends the chat whole."""
-    return _joined(turns)
-
-
-def _joined(turns: Iterable[Any]) -> list[Turn]:
+    """The turns as the model reads them, none cut, for a place that sends the chat whole."""
     return [Turn(s.role, _worded(s), s.values) for s in _said(turns)]
 
 
@@ -595,31 +591,3 @@ def earlier_turns(prompt: str | None) -> int:
         return 0
     before = prompt.rpartition(LATEST_MESSAGE)[0]
     return max(len(_TRANSCRIPT_TURN.findall(before)), 1)
-
-
-__all__ = [
-    "ACCEPTED",
-    "AGENT_CHARS",
-    "AGENT_TURN_CHARS",
-    "ChatTurn",
-    "ELSEWHERE",
-    "HISTORY_MAX_TURNS",
-    "History",
-    "LaterRequest",
-    "Memory",
-    "Turn",
-    "agent_prompt",
-    "change_id",
-    "earlier_turns",
-    "joined",
-    "follow_up_prompt",
-    "later_request",
-    "latest_message",
-    "left_out_line",
-    "newest_that_fit",
-    "newest_turns",
-    "offers_list",
-    "remember",
-    "said_since",
-    "without_middle",
-]

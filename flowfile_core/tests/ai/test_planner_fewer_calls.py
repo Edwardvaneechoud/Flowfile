@@ -229,16 +229,6 @@ def test_a_planned_add_of_a_known_type_skips_classify_and_pick_type() -> None:
     assert plan_ledger.next_add_step(sess) is None
 
 
-def test_the_pick_type_prompt_documents_only_the_types_it_can_pick() -> None:
-    text = builder.assemble_system_prompt("agent_staged", stage="pick_type")
-
-    pickable = {f"flowfile.graph.add_{nt}" for nt in PICKABLE_NODE_TYPES}
-    assert "### flowfile.graph.add_filter  (node_type: `filter`)" in text
-    for tool in registry.build_tool_catalog(surface="agent_complex"):
-        if tool.name not in pickable:
-            assert f"### {tool.name}\n" not in text and f"### {tool.name} " not in text, tool.name
-
-
 def _classify_add(call_id: str) -> list[ToolCall]:
     return _call(CLASSIFY_INTENT_TOOL_NAME, {"op_kind": "add", "rationale": "x"}, call_id)
 
@@ -279,19 +269,7 @@ def test_the_pick_type_call_starts_the_same_for_every_flow_that_holds_a_step() -
     assert one.partition(builder._TYPES_IN_FULL_HEADING)[0] == two.partition(builder._TYPES_IN_FULL_HEADING)[0]
 
 
-def test_with_the_switch_off_the_pick_type_call_gets_every_type_in_full(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(step_menu, "PICK_BY_LINE", False)
-
-    pick = _systems(_plan("Total the amount with a group by."))[2]
-
-    assert _in_full(pick) == set(PICKABLE_NODE_TYPES)
-    assert pick == builder.assemble_system_prompt("agent_staged", stage="pick_type")
-    assert "every registered Flowfile" in " ".join(pick.split()) and "one line per node type" not in pick
-
-
-@pytest.mark.parametrize("by_line", [True, False])
-def test_a_type_that_turns_out_wrong_can_be_picked_again(monkeypatch: pytest.MonkeyPatch, by_line: bool) -> None:
-    monkeypatch.setattr(step_menu, "PICK_BY_LINE", by_line)
+def test_a_type_that_turns_out_wrong_can_be_picked_again() -> None:
     flow = _make_flow()
     sess = _session(flow)
     steps = [_plan("Keep the EU orders."), _classify_add("c1"), _pick("sort", "p1"), _pick("filter", "p2")]

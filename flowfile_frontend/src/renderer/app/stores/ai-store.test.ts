@@ -4312,12 +4312,13 @@ describe("useAiStore - what became of a run goes with its turn", () => {
 
     const { history } = store.agentRequest("customers per country");
     const content = expect.any(String);
-    expect(history).toEqual([
+    const marks = [
       { role: "assistant", content, elsewhere: "Sales report", change: "d-1" },
       { role: "assistant", content, undone: true, change: "d-2" },
       { role: "user", content, undone: true, change: "d-2" },
       { role: "user", content, elsewhere: "Sales report", change: "d-1" },
-    ]);
+    ];
+    expect(history).toEqual(marks);
     expect(store.fixContext(1).history[0]).not.toHaveProperty("elsewhere");
     expect(store.fixContext(1).history[1]).toMatchObject({ elsewhere: "Customers", undone: true });
 
@@ -4326,12 +4327,6 @@ describe("useAiStore - what became of a run goes with its turn", () => {
       elsewhere: "Sales report",
     });
     // the chat stream and the node task get the same marks, which core words
-    const marks = [
-      { role: "assistant", content, elsewhere: "Sales report", change: "d-1" },
-      { role: "assistant", content, undone: true, change: "d-2" },
-      { role: "user", content, undone: true, change: "d-2" },
-      { role: "user", content, elsewhere: "Sales report", change: "d-1" },
-    ];
     expect(mockSymbols.streamChat.mock.calls[0][0].messages.slice(0, 4)).toEqual(marks);
     expect(store.nodeTurns().slice(0, 4)).toEqual(marks);
   });

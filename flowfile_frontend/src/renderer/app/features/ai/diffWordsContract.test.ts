@@ -19,11 +19,10 @@ const cases = JSON.parse(readFileSync(CASES_FILE, "utf-8")) as {
   history_label: string;
 }[];
 
-const diffOf = (words: Partial<Words>): GraphDiffPayload => ({
+const diffOf = (words: Words): GraphDiffPayload => ({
   diff_id: "d",
   session_id: "s",
   flow_id: 1,
-  rationale: null,
   additions: [],
   modifications: [],
   connections_added: [],
@@ -40,9 +39,5 @@ describe("the words core puts on a change", () => {
     expect(isGraphDiff(fromCore)).toBe(true);
     expect(besideTheSteps(fromCore)).toBe(beside);
     expect(historyLabelOf(fromCore)).toBe(history_label);
-
-    const older = diffOf({ rationale: words.rationale });
-    expect(besideTheSteps(older)).toBe(beside);
-    expect(historyLabelOf(older)).toBe(history_label);
   });
 });

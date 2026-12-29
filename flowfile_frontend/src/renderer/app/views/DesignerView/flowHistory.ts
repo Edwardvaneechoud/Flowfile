@@ -15,13 +15,6 @@ import type { UndoRedoResult } from "../../types";
 import { prepareHistoryAction, type HistoryAction } from "./historyAction";
 import { recordHistoryStep } from "./historyStep";
 
-export interface PressOptions {
-  /** Act only while this flow is the open one. */
-  flowId?: number;
-  /** Read the history from core first: nothing on screen may have shown the flow's last change yet. */
-  fresh?: boolean;
-}
-
 /** `done`: the flow changed; `nothing`: there was no step to undo or redo; `failed`: it did not run. */
 export type PressOutcome = "done" | "nothing" | "failed";
 
@@ -47,11 +40,12 @@ const isNothingToDo = (result: UndoRedoResult) =>
 
 const runHistoryAction = async (
   action: HistoryAction,
-  { flowId: expected, fresh }: PressOptions,
+  expected?: number,
 ): Promise<PressOutcome> => {
   const flowStore = useFlowStore();
-  if (expected !== undefined && flowStore.flowId !== expected) return "failed";
-  if (fresh) {
+  if (expected !== undefined) {
+    if (flowStore.flowId !== expected) return "failed";
+    // Nothing on screen may have shown the flow's last change yet.
     flowStore.updateHistoryState(await FlowApi.getHistoryStatus(flowStore.flowId));
   }
   const canRun = (candidate: HistoryAction): boolean =>
@@ -96,13 +90,10 @@ const runHistoryAction = async (
   return "done";
 };
 
-/** One press of Undo or Redo on the open flow, and what came of it. */
-export const pressHistory = (
-  action: HistoryAction,
-  options: PressOptions = {},
-): Promise<PressOutcome> => {
+/** One press of Undo or Redo on the open flow (only when it is `flowId`, if given), and its outcome. */
+export const pressHistory = (action: HistoryAction, flowId?: number): Promise<PressOutcome> => {
   const press = pressChain
-    .then(() => runHistoryAction(action, options))
+    .then(() => runHistoryAction(action, flowId))
     .catch((error): PressOutcome => {
       console.error(`Failed to ${action}:`, error);
       return "failed";

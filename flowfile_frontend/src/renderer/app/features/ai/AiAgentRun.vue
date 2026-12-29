@@ -12,7 +12,7 @@
 
 import { computed } from "vue";
 
-import { useAiAgentStore, type AgentEvent } from "../../stores/ai-agent-store";
+import type { AgentEvent } from "../../stores/ai-agent-store";
 import { endingAskedBack, type ChatMessage } from "../../stores/ai-store";
 import { useAiDiffStore } from "../../stores/ai-diff-store";
 import AiAgentEvent from "./AiAgentEvent.vue";
@@ -183,22 +183,6 @@ const keptOutcomeLine = computed<string>(() => {
   if (props.events.length > 0 || withdrawn.value) return "";
   if (outcome.value === "undone") return "The change was undone.";
   return outcome.value === "replaced" ? "Replaced by a newer change" : "";
-});
-
-const agentStore = useAiAgentStore();
-const isEnd = ({ kind }: AgentEvent): boolean =>
-  RUN_ENDS.has(kind) || kind === "abort" || kind === "paused";
-/** The run was stopped: no ending came for it, here or in a later card of the same run, before the
- * next run began; the newest run only when it was stopped, not when it failed or is cut off by a reload. */
-const wasStopped = computed<boolean>(() => {
-  if (props.isRunning || props.ending || withdrawn.value || props.events.length === 0) return false;
-  if (props.events.slice(props.events.findLastIndex(isBoundary) + 1).some(isEnd)) return false;
-  const last = props.events[props.events.length - 1]!;
-  const all = agentStore.events;
-  const at = all.findLastIndex((event) => event.at === last.at && event.kind === last.kind);
-  if (at < 0) return false;
-  const next = all.slice(at + 1).find((event) => isEnd(event) || isBoundary(event));
-  return next ? isBoundary(next) : agentStore.status === "aborted";
 });
 
 // Where the answer to a question about the data shows: before the change is in the flow, and when
@@ -402,7 +386,6 @@ const startedAtTooltip = computed<string>(() => {
       <p v-else-if="shownFallback" class="ai-agent-run__fallback" data-testid="agent-run-fallback">
         {{ shownFallback }}
       </p>
-      <p v-if="wasStopped" class="ai-agent-run__stopped" data-testid="agent-run-stopped">Stopped</p>
       <p v-if="keptOutcomeLine" class="ai-agent-run__hint" data-testid="agent-run-outcome">
         {{ keptOutcomeLine }}
       </p>
@@ -573,12 +556,6 @@ const startedAtTooltip = computed<string>(() => {
 
 .ai-agent-run__fallback {
   margin: 0;
-}
-
-.ai-agent-run__stopped {
-  margin: 0;
-  font-size: var(--font-size-sm);
-  color: var(--color-text-primary, #1a202c);
 }
 
 .ai-agent-run__hint {

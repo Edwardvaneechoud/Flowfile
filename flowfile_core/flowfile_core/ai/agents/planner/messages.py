@@ -13,10 +13,16 @@ from typing import TYPE_CHECKING, Any
 
 from flowfile_core.ai import sessions
 from flowfile_core.ai.context import catalog_targets
-from flowfile_core.ai.context.builder import CONTEXT_SAMPLE_ROWS, render_prompt_context
+from flowfile_core.ai.context.builder import (
+    CONTEXT_SAMPLE_ROWS,
+    _build_formula_function_reference_block,
+    formula_step,
+    holds_formula,
+    render_prompt_context,
+    writes_formula,
+)
 from flowfile_core.ai.providers.base import Message
 from flowfile_core.ai.tools import step_menu
-from flowfile_core.ai.tools.classification import classify_node_type
 from flowfile_core.ai.tools.meta_ops import EMIT_PLAN_TOOL_NAME, PICKABLE_NODE_TYPES
 
 from . import plan_ledger
@@ -69,7 +75,7 @@ def _build_initial_messages(flow: FlowGraph, session: sessions.AgentSession) -> 
     name, then the deterministic subgraph snapshot, or for a flow with no
     step that it is empty and starts with a source), then what the
     one-call path read from the sources before it handed the run over
-    (:func:`_source_facts`), the catalog tables the run may add with how
+    (left out once a column is kept from AI), the catalog tables the run may add with how
     one is added (:func:`_catalog_menu`), the steps the run was handed
     over with (:func:`_named_steps`), then a ``## Goal`` block.
     Where a new catalog table may go is not in it: that is told with
@@ -110,7 +116,7 @@ def _build_initial_messages(flow: FlowGraph, session: sessions.AgentSession) -> 
         flow=flow,
     ).sources
     parts = (
-        _source_facts(session),
+        "" if session.kept_columns else session.source_facts_text,
         _catalog_menu(session),
         _named_steps(session, flow, ctx.system),
         _selected_note(flow, session),
@@ -125,18 +131,6 @@ def _build_initial_messages(flow: FlowGraph, session: sessions.AgentSession) -> 
     ]
 
 
-def _source_facts(session: sessions.AgentSession) -> str:
-    """What the one-call path read from the sources before it handed the run over, under the heading its own
-    message has, so this run need not read them again; ``""`` when it read nothing, and when a column of the flow
-    is kept from AI by now."""
-    from flowfile_core.ai.agents.one_call import FACTS_HEADING  # one_call imports this package
-
-    text = (session.source_facts_text or "").strip()
-    if not text or session.kept_columns:
-        return ""
-    return text if text.startswith(FACTS_HEADING) else f"{FACTS_HEADING}\n{text}"
-
-
 def _catalog_menu(session: sessions.AgentSession) -> str:
     """The catalog tables the run may add (``session.catalog_menu``) and, for Single-shot, the planner's bullets on
     adding a listed one. They travel with the list, so a request that lists no table does not carry them and the
@@ -149,10 +143,6 @@ def _catalog_menu(session: sessions.AgentSession) -> str:
     return f"{session.catalog_menu.rstrip()}\n\n{TABLE_RULES_HEADING}\n\n{rules}" if rules else session.catalog_menu
 
 
-def _is_source(node_type: str) -> bool:
-    return classify_node_type(node_type) == "source" or step_menu.custom_inputs(node_type) == 0
-
-
 def _named_steps(session: sessions.AgentSession, flow: FlowGraph, system: str) -> str:
     """For a run handed over with the steps it needs: each named step it has no tool for as ``describe_step``
     answers it, and what such a run's system prompt leaves out because it is the same for every hand-over. That is
@@ -162,11 +152,9 @@ def _named_steps(session: sessions.AgentSession, flow: FlowGraph, system: str) -
     sent again. ``""`` for any other run, whose tools and system prompt hold all of it."""
     from flowfile_core.ai.context.builder import (
         SOURCE_SECTION,
-        _build_formula_function_reference_block,
         _build_polars_code_block,
         _holds_polars_code_facts,
         planner_section,
-        writes_formula,
     )
 
     steps = named_steps(session)
@@ -175,7 +163,7 @@ def _named_steps(session: sessions.AgentSession, flow: FlowGraph, system: str) -
     without_tool = named_steps(session, described=True)
     described = [text for step in without_tool if (text := step_menu.describe(step))]
     blocks = [block for step in steps for block in told_with_step(session, step)]
-    if any(_is_source(step) for step in without_tool):
+    if any(step_menu.is_source(step) for step in without_tool):
         blocks.append(planner_section(SOURCE_SECTION))
     nodes = list(getattr(flow, "nodes", None) or [])
     if any(writes_formula(node) for node in nodes):
@@ -189,44 +177,15 @@ def _named_steps(session: sessions.AgentSession, flow: FlowGraph, system: str) -
 def catalog_write_note(session: sessions.AgentSession) -> str:
     """Where this run may save a new catalog table and how the step is written, or, under the heading the
     one-call path uses, why it may save none. It goes with the Write to Catalog step alone: the stage that
-    fills one in, the answer that describes one and the reply that refuses one (:func:`catalog_write_help`)."""
+    fills one in, the answer that describes one and the reply that refuses one (:func:`told_with_step`)."""
     listed = catalog_targets.listed(session.catalog_schemas, catalog_targets.FOR_THE_STAGES)
     return listed or catalog_targets.none_listed(session.no_catalog_schema)
 
 
-def _said(session: sessions.AgentSession, text: str) -> bool:
-    """Whether a message of this run holds ``text`` already, its system prompt and opening message included."""
-    return any(text in (message.content or "") for message in session.messages)
-
-
-def catalog_write_help(session: sessions.AgentSession, node_type: str | None) -> str:
-    """:func:`catalog_write_note` for a tool reply about the step ``node_type``, once per run: ``""`` for any
-    other step and when a message of this run holds it already."""
-    note = catalog_write_note(session) if node_type == "catalog_writer" else ""
-    return "" if not note or _said(session, note) else note
-
-
-def formula_help(session: sessions.AgentSession, node_type: str | None) -> str:
-    """The formula functions for a tool reply about a step that writes a formula (its description or its
-    refusal), once per run: ``""`` for any other step and when a message of this run holds them already, as
-    the system prompt of a run that named no step does."""
-    from flowfile_core.ai.context.builder import (
-        _FORMULA_REFERENCE_HEADER,
-        _build_formula_function_reference_block,
-        formula_step,
-    )
-
-    if not formula_step(node_type) or _said(session, _FORMULA_REFERENCE_HEADER):
-        return ""
-    return _build_formula_function_reference_block()
-
-
-def told_with_step(session: sessions.AgentSession, node_type: str) -> list[str]:
+def told_with_step(session: sessions.AgentSession, node_type: str | None) -> list[str]:
     """What is told with the step ``node_type`` alone and not with every request: where a new catalog table may go
     with a Write to Catalog step, the formula functions with a step that writes a formula. Empty for any other
     step."""
-    from flowfile_core.ai.context.builder import _build_formula_function_reference_block, formula_step
-
     blocks = [catalog_write_note(session)] if node_type == "catalog_writer" else []
     if formula_step(node_type):
         blocks.append(_build_formula_function_reference_block())
@@ -543,36 +502,21 @@ def _history_for_call(messages: list[Message]) -> list[Message]:
 
 def _staged_settings(session: sessions.AgentSession) -> list[tuple[str, dict[str, Any]]]:
     """The steps this run staged and that are not on the canvas yet, each as its node type and its settings."""
-    found: list[tuple[str, dict[str, Any]]] = []
-    for entry in session.staged_results:
-        if not entry.tool_name.startswith(_ADD_PREFIX):
-            continue
-        payload = entry.staged_node_payload if isinstance(entry.staged_node_payload, dict) else {}
-        settings = payload.get("settings") if isinstance(payload.get("settings"), dict) else {}
-        found.append((entry.tool_name.removeprefix(_ADD_PREFIX), settings))
-    return found
-
-
-def _staged_formula(node_type: str, settings: dict[str, Any]) -> bool:
-    """Whether a step this run staged holds formula text; as :func:`flowfile_core.ai.context.builder.writes_formula`
-    reads a step on the canvas."""
-    if node_type == "filter":
-        return (settings.get("filter_input") or {}).get("mode") == "advanced"
-    if node_type == "gate":
-        return (settings.get("gate_input") or {}).get("condition_source") == "formula"
-    return node_type in ("formula", "multi_field_formula")
+    return [
+        (entry.tool_name.removeprefix(_ADD_PREFIX), entry.staged_node_payload.get("settings") or {})
+        for entry in session.staged_results
+        if entry.tool_name.startswith(_ADD_PREFIX)
+    ]
 
 
 def _modifies_formula(session: sessions.AgentSession, flow: FlowGraph | None) -> bool:
     """Whether the stage about to change a step's settings may write formula text: the modify step of a flow that
     holds a step with any, on the canvas or staged by this run. That stage has no node reference of its own, so
     without the function list a formula is changed from memory."""
-    from flowfile_core.ai.context.builder import writes_formula
-
     if flow is None or session.stage != "single_stage_op" or session.picked_op_kind != "modify":
         return False
     on_canvas = any(writes_formula(node) for node in getattr(flow, "nodes", None) or [])
-    return on_canvas or any(_staged_formula(node_type, settings) for node_type, settings in _staged_settings(session))
+    return on_canvas or any(holds_formula(*step) for step in _staged_settings(session))
 
 
 def _holds_code(session: sessions.AgentSession, flow: FlowGraph | None) -> bool:
@@ -593,8 +537,8 @@ def _modifies_code(session: sessions.AgentSession, flow: FlowGraph | None) -> bo
 def _types_in_full(session: sessions.AgentSession, flow: FlowGraph | None) -> list[str] | None:
     """The step types the pick-type call describes in full, every other as one line: the ones on the canvas, the ones
     this run staged and the ones its plan names, in words or by type (``group by``, ``group_by``). ``None`` for any
-    other stage, and with :data:`~flowfile_core.ai.tools.step_menu.PICK_BY_LINE` off: every type goes in full."""
-    if session.stage != "pick_type" or not step_menu.PICK_BY_LINE:
+    other stage."""
+    if session.stage != "pick_type":
         return None
     held = {node.node_type for node in getattr(flow, "nodes", None) or []}
     held.update(node_type for node_type, _ in _staged_settings(session))

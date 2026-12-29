@@ -66,7 +66,8 @@ def execute_tool_call(
     schema read of a staged step answers from them. ``staged_changes`` are its staged settings changes to steps of
     the canvas, the latest per node id: a staged step one of them points at is not withdrawn.
     ``staged_inputs`` is what each step reads, by input handle, whose inputs its staged connections change; a staged
-    settings change of such a step is checked against those.
+    settings change of such a step is checked against those, and such a step no longer counts as a reader of a staged
+    step it was connected away from.
 
     ``send_values`` and ``kept_columns`` are the caller's data rule for this run
     (:mod:`flowfile_core.ai.data_rule`); only ``read_node_preview`` reads them, and without them it answers no rows.
@@ -363,6 +364,7 @@ def _handle_graph(
             mode,
             staged_steps=staged_steps,
             staged_changes=staged_changes,
+            staged_inputs=staged_inputs,
         )
     if op == "delete_connection":
         return _handle_delete_connection(tool_name, tool_args, redacted_args, flow, session_id, user_id, mode)

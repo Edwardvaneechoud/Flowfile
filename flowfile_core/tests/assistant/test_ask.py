@@ -1408,7 +1408,7 @@ def test_the_app_writes_what_the_codes_filters_keep_and_leave_out(tmp_path):
         'f = orders.filter((ff.col("status").is_in(["P", "R"])) & (ff.col("amount") >= 10), ff.col("city") != "Lindmere")'
     )
     assert said(several + total, "orders") == [
-        "Leaves out rows where city is Lindmere.",
+        "Leaves out rows where city is Lindmere or has no value.",
         "Only rows where status is P or R and amount is at least 10.",
     ]
     looked_up = (
@@ -1523,6 +1523,7 @@ def test_an_ask_reads_the_chat_so_far_and_with_values_off_only_the_persons_turns
     reply = "Group the rows by city and add up the amount."
     turns = [
         {"role": "user", "content": "Hello there"},
+        {"role": "assistant", "content": "z" * 800},
         {"role": "user", "content": "y" * 3000},
         {"role": "user", "content": "How do I total the sales per city?"},
         {"role": "assistant", "content": reply},
@@ -1542,6 +1543,8 @@ def test_an_ask_reads_the_chat_so_far_and_with_values_off_only_the_persons_turns
     chat = prompt.split("## The chat so far\n", 1)[1].split("\nToday: ", 1)[0].splitlines()
     assert chat == [
         "- The person: Hello there",
+        # an older reply goes short also in a chat that fits
+        f"- The assistant: {'z' * 237}...",
         f"- The person: {'y' * 997}...",
         "- The person: How do I total the sales per city?",
         f"- The assistant: {reply}",
@@ -1552,7 +1555,7 @@ def test_an_ask_reads_the_chat_so_far_and_with_values_off_only_the_persons_turns
         ask.NOT_SHOWN,
     ]
     assert prompt.index("## The chat so far") < prompt.index("## Question")
-    assert task["sent"]["turns"] == 7
+    assert task["sent"]["turns"] == 8
     with get_db_context() as db:
         row = db.query(AssistantTask).filter(AssistantTask.task_uuid == task["id"]).one()
         assert "turns" not in row.request_json and "How do I total" not in f"{row.request_json}{row.state_json}"
@@ -1562,7 +1565,7 @@ def test_an_ask_reads_the_chat_so_far_and_with_values_off_only_the_persons_turns
     assert "- The person: How do I total the sales per city?" in prompt
     assert "- The assistant: I answered that from the data." in prompt
     assert reply not in prompt and "You are welcome." not in prompt
-    # the data rule kept two replies back: the ask is told so
+    # the data rule kept three replies back: the ask is told so
     assert ask.NOT_SHOWN in prompt
     assert task["sent"]["turns"] == 5
 

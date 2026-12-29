@@ -474,14 +474,12 @@ describe("the assistant across the main window and the AI window", () => {
   });
 
   const LABEL = "AI diff: Adds a filter";
-  const acceptedRun = (w: Win): void =>
+  const acceptedRun = (w: Win, diffId = "a", at = 100): void =>
     as(w, () => {
       const { chat } = stores(w);
-      chat.keepAgentEnding(3, 100, { diff_id: "a", op_count: 1 }, "Sales");
-      chat.noteRunChange("a", "accepted", 4, LABEL);
+      chat.keepAgentEnding(3, at, { diff_id: diffId, op_count: 1 }, "Sales");
+      chat.noteRunChange(diffId, "accepted", 4, LABEL);
     });
-  const runChange = (w: Win) =>
-    stores(w).chat.messages.find((m) => m.agentDiffId === "a")?.agentChange;
   const stepInMain = (action: "undo" | "redo", seq: number): void =>
     as(main, () => {
       (mainHost.host.context as { historyStep: unknown }).historyStep = {
@@ -502,7 +500,7 @@ describe("the assistant across the main window and the AI window", () => {
     await settle(main);
     undoInMain();
     await openAi();
-    expect(runChange(ai!)).toBe("undone");
+    expect(changeOf(ai!, "a")).toBe("undone");
   });
 
   it("marks a change undone in the app window when the undo came during Dock back", async () => {
@@ -516,7 +514,7 @@ describe("the assistant across the main window and the AI window", () => {
     );
     await settle(main);
     expect(await docked).toBe(true);
-    expect(runChange(main)).toBe("undone");
+    expect(changeOf(main, "a")).toBe("undone");
   });
 
   const changeOf = (w: Win, diffId: string) =>
@@ -524,11 +522,7 @@ describe("the assistant across the main window and the AI window", () => {
   /** Two accepted changes under one label, known only from the chat, as after a page reload. */
   const acceptedTwins = (): void => {
     acceptedRun(main);
-    as(main, () => {
-      const { chat } = stores(main);
-      chat.keepAgentEnding(3, 200, { diff_id: "b", op_count: 1 }, "Sales");
-      chat.noteRunChange("b", "accepted", 4, LABEL);
-    });
+    acceptedRun(main, "b", 200);
   };
 
   it.each([
@@ -551,12 +545,8 @@ describe("the assistant across the main window and the AI window", () => {
   it("marks the change the AI window undid, not an older one the last state knew", async () => {
     acceptedRun(main);
     await popOut();
-    as(ai!, () => {
-      const { chat } = stores(ai!);
-      chat.streamingState = "streaming";
-      chat.keepAgentEnding(3, 200, { diff_id: "b", op_count: 1 }, "Sales");
-      chat.noteRunChange("b", "accepted", 4, LABEL);
-    });
+    as(ai!, () => (stores(ai!).chat.streamingState = "streaming"));
+    acceptedRun(ai!, "b", 200);
     await settle(ai!);
     undoInMain();
     await settle(ai!, 2000);
@@ -612,12 +602,8 @@ describe("the assistant across the main window and the AI window", () => {
       stores(main).diff.acceptedChanges = [{ diffId: "a", flowId: 3, label: LABEL, answerStep: 4 }];
     });
     await popOut();
-    as(ai!, () => {
-      const { chat } = stores(ai!);
-      chat.streamingState = "streaming";
-      chat.keepAgentEnding(3, 200, { diff_id: "b", op_count: 1 }, "Sales");
-      chat.noteRunChange("b", "accepted", 4, LABEL);
-    });
+    as(ai!, () => (stores(ai!).chat.streamingState = "streaming"));
+    acceptedRun(ai!, "b", 200);
     await settle(ai!, 2000);
     aiRemote!.receive = () => undefined;
     undoInMain();

@@ -41,15 +41,14 @@ builds nowhere here.
 
 A reply may say that the request needs a step the script has no call for, and name that step (:func:`_steps_named`,
 from the list :func:`other_steps` ends the prompt with); :attr:`FallBack.steps` hands the names to the stages, and
-:attr:`FallBack.facts` what was read of the sources, each named by its step, so the stages need not read it again.
+:attr:`Prepared.facts_by_step` what was read of the sources, each named by its step, so they need not read it again.
 
 A step the script dialect has no call for (Polars code, SQL, a union, a fuzzy match, a file writer) is shown as one
 fixed line, ``name = ff.fixed_step("name", <inputs>)``: the reply keeps it as it is, the canvas's own code takes its
 place before the notebook sees the script, and a reply that changes or removes it is refused.
 
 What the change does is said by the app, from the change (:func:`flowfile_core.ai.diff_checks.summary`), with the
-model's first comment under it as the model's note. A script that only reads, or whose comment names a kind of step it
-neither adds nor changes, gets one more round before it is staged (:func:`_unkept_claim`).
+model's first comment under it as the model's note.
 
 :func:`~flowfile_core.notebook.push.plan_push` gives the editor operations a push would apply, and nothing is
 applied: they become one :class:`~flowfile_core.ai.diff.GraphDiff` for the review panel, which the person accepts
@@ -100,7 +99,7 @@ import functools
 import json
 import logging
 import re
-from collections import Counter, defaultdict
+from collections import defaultdict
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -283,14 +282,12 @@ def kept_steps(count: int) -> str:
 
 class FallBack(Exception):
     """The one-call path does not serve this run; ``reason`` is one plain sentence for the person and ``steps`` the
-    node types the reply said the request needs, empty when it named none. ``facts`` is what the path read of the
-    sources before it handed the run over (:attr:`Prepared.facts_by_step`), ``""`` when it read nothing."""
+    node types the reply said the request needs, empty when it named none."""
 
     def __init__(self, reason: str, steps: tuple[str, ...] = ()) -> None:
         super().__init__(reason)
         self.reason = reason
         self.steps = steps
-        self.facts = ""
 
 
 @dataclass
@@ -1597,81 +1594,11 @@ def _leading_comment(script: str) -> str | None:
     return first.lstrip("#").strip()[:RATIONALE_MAX_LEN] or None
 
 
-class _Unkept(Exception):
-    """The script does less than its own comment says; ``message`` is the next round's user turn."""
-
-    def __init__(self, message: str) -> None:
-        super().__init__(message)
-        self.message = message
-
-
-_CLAIMS: tuple[tuple[re.Pattern[str], str, frozenset[str]], ...] = tuple(
-    (re.compile(pattern, re.IGNORECASE), what, frozenset(calls))
-    for pattern, what, calls in (
-        (r"\bsorts\b", "sorts", ("sort",)),
-        (r"\brenames\b", "renames a column", ("rename", "select", "drop")),
-        (r"\bjoins\b", "joins", ("join",)),
-        (r"\brounds\b", "rounds", ("round", "with_columns")),
-        (r"\b(?:removes|drops) (?:the )?duplicates?\b", "removes duplicates", ("unique", "group_by")),
-        (r"\b(?:saves|stores|publishes|writes)\b[^.]*\bcatalog", "saves the result in the catalog", (WRITE_CALL,)),
-        (r"\b(?:maps|marks|labels|flags)\b", "changes values", ("with_columns", "cast")),
-    )
-)
-_FILE_NAMED = r"[\w./\\-]+\.\w{2,7}\b"
-_FILES_NAMED = re.compile(rf"{_FILE_NAMED}(?:(?:,| and|, and) {_FILE_NAMED})*")
 _READERS = frozenset({"read_csv", "scan_csv", "read_excel", "scan_parquet", "read_parquet", "read_catalog_table"})
-
-
-def _calls_of(code: str) -> Counter[tuple[str, str]]:
-    """Every method call of ``code`` by its name and what it is given."""
-    return Counter(
-        (node.func.attr, ast.dump(ast.Tuple(elts=[*node.args, *(k.value for k in node.keywords)], ctx=ast.Load())))
-        for node in ast.walk(ast.parse(code))
-        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
-    )
-
-
-def _unkept_claim(script: str, prepared: Prepared) -> str | None:
-    """What the script's first comment says it does and the script does not, as the next round's words: a step of a
-    kind it neither adds nor changes, or anything beside reading in a script whose only new statements read. A comment
-    of one short claim about reading is taken as it stands."""
-    comment = _leading_comment(script)
-    if comment is None:
-        return None
-    before = Counter()
-    for cell in prepared.cells:
-        before += _calls_of(cell.code)
-    after = _calls_of(script)
-    moved = {name for name, _ in (after - before) + (before - after)}
-    # a column a step makes is renamed in that step; a new column beside the old one renames nothing
-    if {"alias", "with_columns"} & {name for name, _ in before - after}:
-        moved.add("rename")
-    keys = {c.key for c in prepared.cells}
-    new = [
-        st for st in ast.parse(script).body if isinstance(st, ast.Assign) and code_build._statement_key(st) not in keys
-    ]
-    if not new:
-        return None
-    if all(isinstance(st.value, ast.Call) and _reads(st.value) for st in new):
-        if len(re.split(r"[,;]|\band\b", _FILES_NAMED.sub("it", comment))) > len(new):
-            return "it only reads the data and adds no step after that"
-        return None
-    for pattern, what, calls in _CLAIMS:
-        if pattern.search(comment) and not calls & moved:
-            return f"its first comment says it {what}, but no such step is added or changed"
-    return None
 
 
 def _reads(call: ast.Call) -> bool:
     return isinstance(call.func, ast.Attribute) and call.func.attr in _READERS
-
-
-def _unkept_message(claim: str) -> str:
-    return (
-        f"Check that script against the request: {claim}. Send the whole script again with every part of the request "
-        "in it. When the script already does everything that was asked, send it again with a first comment that says "
-        "only what it does. When the listed calls cannot do a part, send the `needs_other_steps` block instead."
-    )
 
 
 def _with_whole_paths(script: str, flow: Any, prepared: Prepared) -> str:
@@ -1771,10 +1698,8 @@ def _read_reply(
     flow: Any,
     session: sessions.AgentSession,
     prepared: Prepared,
-    check_claim: bool = False,
 ) -> _Outcome:
-    """The reply as a staged change, an answer, or a :class:`CodeBuildRefusal` for the repair round; with
-    ``check_claim`` a script that does less than it says is an :class:`_Unkept`."""
+    """The reply as a staged change, an answer, or a :class:`CodeBuildRefusal` for the repair round."""
     script = code_build.extract_code(content)
     if script is None:
         if _said(content, "needs_other_steps"):
@@ -1805,8 +1730,6 @@ def _read_reply(
     if removes is not None:
         plan, lost = _keep_unnamed(flow, session, prepared, script, removes, plan)
         stayed |= lost
-    if check_claim and not matched.kept_aside and not stayed and (claim := _unkept_claim(script, prepared)):
-        raise _Unkept(_unkept_message(claim))
     # the script's comment may describe a step it left out or renamed, which stays
     model_note = app_note = None
     if matched.kept_aside:
@@ -1835,27 +1758,7 @@ async def run(
     """The one-call run's events: ``started``, then ``complete`` (a staged change, or none with the model's reply),
     ``error`` when the model gives no answer or ``abort``; raises :class:`FallBack` when the reply says the request
     needs a step the script has no call for, when the script still fails after its one repair round or when the canvas
-    moved meanwhile. The :class:`FallBack` carries what was read of the sources, for the run that goes on."""
-    try:
-        async for event in _events(
-            session=session, flow=flow, provider=provider, prepared=prepared, max_tokens=max_tokens, usage=usage
-        ):
-            yield event
-    except FallBack as fallback:
-        fallback.facts = prepared.facts_by_step
-        raise
-
-
-async def _events(
-    *,
-    session: sessions.AgentSession,
-    flow: Any,
-    provider: Provider,
-    prepared: Prepared,
-    max_tokens: int,
-    usage: dict[str, int] | None,
-) -> AsyncIterator[PlannerEvent]:
-    """:func:`run`'s events, the model's rounds one after another."""
+    moved meanwhile."""
     yield _event("started", {"path": "one_call", "session_id": session.session_id})
     asked = code_build.user_message(session.user_prompt, code_build.CanvasContext(block=prepared.block))
     if prepared.facts:
@@ -1872,11 +1775,8 @@ async def _events(
         asked = f"{more}\n\n{REQUEST_HEADING}\n{asked}"
     messages = [Message(role="system", content=system_prompt(prepared)), Message(role="user", content=asked)]
     unchanged: _Outcome | None = None
-    does_less: tuple[str, str | None] | None = None
     unsent = _unsent_rules(prepared)
-    attempt = -1
-    while attempt < code_build.REPAIR_ROUNDS:
-        attempt += 1
+    for attempt in range(code_build.REPAIR_ROUNDS + 1):
         try:
             response = await ask_model(
                 provider,
@@ -1902,15 +1802,9 @@ async def _events(
             if unchanged is not None and _said(content, "already_gives"):
                 outcome = unchanged
             else:
-                read = functools.partial(_read_reply, flow=flow, session=session, prepared=prepared)
-                try:
-                    outcome = await asyncio.to_thread(
-                        read, content, response.finish_reason, check_claim=does_less is None
-                    )
-                except code_build.CodeBuildRefusal:
-                    if does_less is None or attempt < code_build.REPAIR_ROUNDS:
-                        raise
-                    outcome = await asyncio.to_thread(read, *does_less)
+                outcome = await asyncio.to_thread(
+                    _read_reply, content, response.finish_reason, flow=flow, session=session, prepared=prepared
+                )
             if outcome.note == UNCHANGED and outcome is not unchanged:
                 if attempt:
                     raise FallBack(OTHER_STEPS)
@@ -1921,17 +1815,6 @@ async def _events(
                     Message(role="user", content=NOTHING_CHANGED),
                 ]
                 continue
-        except _Unkept as less:
-            # a question of its own, so it takes none of the repair rounds
-            logger.info("one call: session %s asked again: %s", session.session_id[:8], less.message)
-            does_less = (content, response.finish_reason)
-            attempt -= 1
-            messages = [
-                *messages,
-                Message(role="assistant", content=content),
-                Message(role="user", content=less.message),
-            ]
-            continue
         except code_build.CodeBuildRefusal as refusal:
             logger.info("one call attempt %d refused at line %s: %s", attempt + 1, refusal.line, refusal.message)
             failed = _repair_message(refusal, session) + _save_rules(content)

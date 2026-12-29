@@ -34,6 +34,8 @@ export interface StagedSchemaColumn {
 export interface StagedAddition {
   node_type: string;
   settings: Record<string, unknown>;
+  /** The description the canvas generates for the settings, written by core. */
+  label?: string;
   insertion_context: StagedInsertionContext;
   predicted_output_schema: StagedSchemaColumn[] | null;
   audit_id: number | null;
@@ -76,6 +78,8 @@ export interface ModificationItem {
   node_type: string;
   old_settings: Record<string, unknown>;
   new_settings: Record<string, unknown>;
+  old_label?: string;
+  label?: string;
   predicted_output_schema: StagedSchemaColumn[] | null;
   audit_id: number | null;
 }

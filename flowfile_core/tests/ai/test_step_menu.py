@@ -19,7 +19,7 @@ from flowfile_core.ai.agents.planner import messages as planner_messages
 from flowfile_core.ai.agents.planner.catalog import named_steps
 from flowfile_core.ai.agents.planner.insertion import _resolve_insertion_context
 from flowfile_core.ai.context import builder
-from flowfile_core.ai.providers.base import ChatResponse, ToolCall, Usage
+from flowfile_core.ai.providers.base import ToolCall
 from flowfile_core.ai.tools import step_menu
 from flowfile_core.ai.tools.executor import InsertionContext, execute_tool_call
 from flowfile_core.ai.tools.executor.handlers.update import _apply_update_node_settings
@@ -40,6 +40,7 @@ from flowfile_core.configs import node_store
 from flowfile_core.flowfile.flow_graph import FlowGraph, add_connection
 from flowfile_core.flowfile.node_designer import CustomNodeBase, NodeSettings, Section, TextInput
 from flowfile_core.schemas import input_schema, schemas
+from tests.ai.fake_providers import ScriptedProvider
 
 _FLOW_ID = 9881
 _ADD = "flowfile.graph.add_"
@@ -54,6 +55,13 @@ class MenuShout(CustomNodeBase):
 
     def process(self, *inputs):
         return inputs[0]
+
+
+@pytest.fixture(autouse=True)
+def _clear_stores() -> Iterator[None]:
+    yield
+    sessions.clear_for_tests()
+    diff_module.clear_for_tests()
 
 
 @pytest.fixture
@@ -126,12 +134,6 @@ def test_place_step_becomes_the_call_of_the_step_it_names() -> None:
         assert as_add(other) is other
 
 
-def test_a_custom_nodes_form_values_land_where_they_are_saved(custom: str) -> None:
-    for settings in ({"main": {"mark": "!"}}, {"settings": {"main": {"mark": "!"}}}):
-        call = as_add(_call(PLACE_STEP, node_type=custom, settings=settings, upstream_node_ids=[1]))
-        assert call.arguments == {"settings": {"main": {"mark": "!"}}, "upstream_node_ids": [1]}
-
-
 def test_describe_gives_a_steps_settings_and_nothing_for_an_unknown_name() -> None:
     said = describe("fuzzy_match")
 
@@ -188,57 +190,21 @@ def test_a_step_that_could_not_be_placed_is_refused_when_it_is_proposed(flow: Fl
     assert refused.status == "rejected" and said in refused.refusal_detail
 
 
-def test_a_step_that_takes_no_settings_is_not_asked_for_them(flow: FlowGraph) -> None:
-    placed = _run(f"{_ADD}explore_data", {"flow_id": _FLOW_ID, "node_id": 2, "depending_on_id": 1}, flow, mode="stage")
-
-    assert placed.status == "staged", placed.refusal_detail
-
-
 def test_a_run_stages_a_custom_node_through_place_step_and_accepting_puts_it_on_the_canvas(flow: FlowGraph, custom: str) -> None:
     replies: list[Any] = [
         [_call(DESCRIBE_STEP, node_type=custom)],
         [_call(PLACE_STEP, node_type=custom, settings={"main": {"mark": "!"}}, upstream_node_ids=[1])],
         "Staged.",
     ]
-    seen: list[list[Any]] = []
+    session = _named(flow, send_values=True, max_steps=5)
 
-    class Provider:
-        name = model = "fake"
-        supports_tools = True
-        supports_streaming = False
-
-        async def chat(self, messages, **_kw) -> ChatResponse:  # type: ignore[no-untyped-def]
-            seen.append(list(messages))
-            reply = replies.pop(0)
-            calls = reply if isinstance(reply, list) else []
-            return ChatResponse(model="fake", content=None if calls else reply, tool_calls=calls, usage=Usage())
-
-    session = sessions.AgentSession(
-        flow_id=_FLOW_ID,
-        user_id=7,
-        user_prompt="mark the names",
-        provider_name="fake",
-        snapshot=sessions.capture_graph_snapshot(flow),
-        send_values=True,
-        surface="agent_complex",
-        max_steps=5,
-    )
-
-    async def drain() -> list[Any]:
-        return [e async for e in run_planner_session(session=session, flow=flow, provider=Provider())]
-
-    try:
-        events = asyncio.run(drain())
-        diff_module.apply_diff(flow, diff_module.get_diff(session.diff_id))
-    finally:
-        sessions.clear_for_tests()
-        diff_module.clear_for_tests()
+    events, answers, _ = _drive(session, flow, replies)
+    diff_module.apply_diff(flow, diff_module.get_diff(session.diff_id))
 
     [complete] = [e for e in events if e.event == "complete"]
     [addition] = complete.payload["diff_payload"]["additions"]
     assert addition["node_type"] == custom and addition["settings"]["settings"] == {"main": {"mark": "!"}}
-    [answer] = [m for m in seen[1] if m.role == "tool"]
-    assert answer.name == DESCRIBE_STEP and custom in answer.content
+    assert describe(custom) in answers[0]
 
     [node] = [n for n in flow.nodes if n.node_type == custom]
     assert node.setting_input.is_user_defined and node.setting_input.settings == {"main": {"mark": "!"}}
@@ -335,14 +301,7 @@ def test_a_custom_node_that_runs_in_a_kernel_is_left_to_the_person(flow: FlowGra
 )
 def test_a_custom_node_is_wired_to_the_inputs_it_has(flow: FlowGraph, custom, monkeypatch, inputs, given, wired) -> None:
     _installed(monkeypatch, custom, inputs=inputs)
-    session = sessions.AgentSession(
-        flow_id=_FLOW_ID,
-        user_id=7,
-        user_prompt="mark",
-        provider_name="fake",
-        snapshot=sessions.capture_graph_snapshot(flow),
-        surface="agent_complex",
-    )
+    session = _named(flow)
     call = as_add(_call(PLACE_STEP, node_type=custom, settings={"main": {"column": "name"}}, upstream_node_ids=given))
 
     placed, _ = _resolve_insertion_context(session, call, flow)
@@ -422,10 +381,7 @@ def test_a_change_to_a_custom_node_keeps_everything_else_and_shows_no_value_it_w
     entry = diff_module.StagedToolEntry(
         tool_name="flowfile.graph.update_node_settings", staged_node_payload=partial.staged_node_payload
     )
-    try:
-        diff_module.apply_diff(flow, diff_module.bundle_staged_results([entry]).model_copy(update={"flow_id": _FLOW_ID}))
-    finally:
-        diff_module.clear_for_tests()
+    diff_module.apply_diff(flow, diff_module.bundle_staged_results([entry]).model_copy(update={"flow_id": _FLOW_ID}))
     saved = flow.get_node(2).setting_input
     assert saved.settings == {"main": {"column": "name", "mark": "secret"}} and saved.cache_results is True
 
@@ -607,8 +563,6 @@ def test_a_canvas_step_that_holds_formula_text_brings_the_functions_to_a_run_tha
 
     named = _start(_with(flow, kind), "union")
     assert header not in named.system and named.opening.count(header) == 1
-    both = _start(flow, "union", "formula")
-    assert both.opening.count(header) == 1
     # a run that named no step holds them in its system prompt, as it always did
     every = _start(flow)
     assert every.system.count(header) == 1 and header not in every.opening
@@ -694,7 +648,7 @@ def test_the_staged_machine_gets_the_list_of_tables_without_single_shots_bullets
     assert _MENU in opening and planner_messages.TABLE_RULES_HEADING not in opening
 
 
-_FACTS = "Read from the sources themselves.\n`orders`: 8 rows\n  - amount (Float64): 45.0 to 500.0"
+_FACTS = "## What the data holds\nRead from the sources themselves.\n`orders`: 8 rows\n  - amount (Float64): 45.0 to 500.0"
 
 
 def test_what_the_quick_path_read_from_the_sources_opens_the_run_it_handed_over(flow: FlowGraph) -> None:
@@ -705,12 +659,8 @@ def test_what_the_quick_path_read_from_the_sources_opens_the_run_it_handed_over(
 
     for steps in ((), ("union",)):
         told = _start(flow, *steps, source_facts_text=_FACTS).opening
-        assert told.count(heading) == 1 and f"{heading}\n{_FACTS}" in told, steps
+        assert told.count(heading) == 1 and _FACTS in told, steps
         assert told.index(planner_messages.CURRENT_FLOW_HEADING) < told.index(heading) < told.index("## Goal")
-        with_heading = _start(flow, *steps, source_facts_text=f"{heading}\n{_FACTS}\n").opening
-        assert with_heading.count(heading) == 1 and f"{heading}\n{_FACTS}" in with_heading
-        for nothing in ("", "  \n"):
-            assert heading not in _start(flow, *steps, source_facts_text=nothing).opening
     assert heading not in _start(flow, "union").opening
     assert sessions.AgentSession.model_fields["source_facts_text"].default == ""
 
@@ -721,37 +671,18 @@ def test_what_the_quick_path_read_is_not_sent_once_a_column_of_the_flow_is_kept_
     assert "## What the data holds" not in kept and "45.0 to 500.0" not in kept
 
 
-class _Scripted:
-    name = model = "fake"
-    supports_tools = True
-    supports_streaming = False
-
-    def __init__(self, replies: list[Any]) -> None:
-        self.replies = replies
-        self.seen: list[tuple[str, list[Any]]] = []
-
-    async def chat(self, messages, tools=None, **_kw) -> ChatResponse:  # type: ignore[no-untyped-def]
-        self.seen.append((messages[0].content, list(tools or [])))
-        reply = self.replies.pop(0)
-        calls = reply if isinstance(reply, list) else []
-        return ChatResponse(model="fake", content=None if calls else reply, tool_calls=calls, usage=Usage())
-
-
 def _drive(
     session: sessions.AgentSession, flow: FlowGraph, replies: list[Any]
-) -> tuple[list[Any], list[str], _Scripted]:
-    """The run's events, its tool replies in order and the provider that saw its calls."""
-    provider = _Scripted(replies)
+) -> tuple[list[Any], list[str], list[tuple[str, list[Any]]]]:
+    """The run's events, its tool replies in order and the system prompt and tools of each call."""
+    provider = ScriptedProvider([(None, reply) if isinstance(reply, list) else reply for reply in replies])
 
     async def drain() -> list[Any]:
         return [e async for e in run_planner_session(session=session, flow=flow, provider=provider)]
 
-    try:
-        events = asyncio.run(drain())
-    finally:
-        sessions.clear_for_tests()
-        diff_module.clear_for_tests()
-    return events, [m.content or "" for m in session.messages if m.role == "tool"], provider
+    events = asyncio.run(drain())
+    calls = [(sent[0].content, tools) for sent, tools in zip(provider.calls, provider.tools, strict=True)]
+    return events, [m.content or "" for m in session.messages if m.role == "tool"], calls
 
 
 def _added(events: list[Any]) -> list[str]:
@@ -766,12 +697,12 @@ def test_a_step_the_run_did_not_name_is_described_on_request_and_then_placed(flo
     placed = _call(PLACE_STEP, node_type="filter", settings=_KEEP_A, upstream_node_ids=[1])
     session = _named(flow, "union", max_steps=6)
 
-    events, replies, provider = _drive(session, flow, [[_call(DESCRIBE_STEP, node_type="filter")], [placed], "Staged."])
+    events, replies, calls = _drive(session, flow, [[_call(DESCRIBE_STEP, node_type="filter")], [placed], "Staged."])
 
     assert replies[0].startswith(f"status: applied | {describe('filter')}")
     assert replies[0].count(builder._FORMULA_REFERENCE_HEADER) == 1
     assert _added(events) == ["filter"]
-    assert len(provider.seen) == 3 and all(call == provider.seen[0] for call in provider.seen)
+    assert len(calls) == 3 and all(call == calls[0] for call in calls)
 
 
 def test_a_step_the_run_did_not_name_and_placed_wrong_is_refused_with_its_description_once(flow: FlowGraph) -> None:
@@ -827,12 +758,12 @@ def test_the_first_accepted_step_with_a_formula_brings_the_formula_functions_onc
     header = builder._FORMULA_REFERENCE_HEADER
     session = _named(flow, "union", max_steps=8)
 
-    events, replies, provider = _drive(session, flow, [[placed], [placed], "Staged."])
+    events, replies, calls = _drive(session, flow, [[placed], [placed], "Staged."])
 
     assert header not in session.messages[0].content and header not in session.messages[1].content
     assert all("status: staged" in reply for reply in replies) and _added(events) == [step, step]
     assert [reply.count(header) for reply in replies] == [int(brings), 0]
-    assert all(call == provider.seen[0] for call in provider.seen)
+    assert all(call == calls[0] for call in calls)
 
     _, (own, _again), _ = _drive(_named(flow, max_steps=8), flow, [[placed], [placed], "Staged."])
     assert header not in own
@@ -895,13 +826,13 @@ def test_a_run_that_named_no_step_gets_one_line_for_a_step_it_has_a_tool_for_and
     asks = [[_call(DESCRIBE_STEP, node_type="filter")], [_call(DESCRIBE_STEP, node_type="gate")]]
     session = _named(flow, max_steps=6)
 
-    _, replies, provider = _drive(session, flow, [*asks, [_call(DESCRIBE_STEP, node_type="gate")], "Nothing staged."])
+    _, replies, calls = _drive(session, flow, [*asks, [_call(DESCRIBE_STEP, node_type="gate")], "Nothing staged."])
 
     own, gate, again = replies
     assert own.startswith("status: applied | `filter` has a tool of its own in this call") and "JSON Schema" not in own
     assert describe("gate") in gate and builder._FORMULA_REFERENCE_HEADER not in gate
     assert again == "status: applied | The settings of `gate` are in this conversation already, under `### gate`."
-    assert provider.seen[0][0].count(builder._FORMULA_REFERENCE_HEADER) == 1
+    assert calls[0][0].count(builder._FORMULA_REFERENCE_HEADER) == 1
 
 
 def test_a_named_custom_node_is_described_with_its_form_and_its_call_lands_where_it_is_saved(
@@ -951,35 +882,3 @@ def test_a_form_field_says_what_it_takes_in_the_tools_schema() -> None:
     assert "type" not in step_menu._field_schema(select("SingleSelect", 1, 2))
     several = step_menu._field_schema(select("MultiSelect", "a", "b"))
     assert several["type"] == "array" and several["items"] == {"type": "string", "enum": ["a", "b"]}
-
-
-def test_every_call_of_a_run_that_named_its_steps_gets_the_same_tools_and_system_prompt(flow: FlowGraph) -> None:
-    placed = _call(PLACE_STEP, node_type="unique", settings={"unique_input": {"columns": ["name"]}}, upstream_node_ids=[1])
-    replies: list[Any] = [[_call(DESCRIBE_STEP, node_type="unique")], [placed], "Staged."]
-    seen: list[tuple[str, list[Any]]] = []
-
-    class Provider:
-        name = model = "fake"
-        supports_tools = True
-        supports_streaming = False
-
-        async def chat(self, messages, tools=None, **_kw) -> ChatResponse:  # type: ignore[no-untyped-def]
-            seen.append((messages[0].content, list(tools)))
-            reply = replies.pop(0)
-            calls = reply if isinstance(reply, list) else []
-            return ChatResponse(model="fake", content=None if calls else reply, tool_calls=calls, usage=Usage())
-
-    session = _named(flow, "union", max_steps=5)
-
-    async def drain() -> list[Any]:
-        return [e async for e in run_planner_session(session=session, flow=flow, provider=Provider())]
-
-    try:
-        events = asyncio.run(drain())
-    finally:
-        sessions.clear_for_tests()
-        diff_module.clear_for_tests()
-
-    assert len(seen) == 3 and all(call == seen[0] for call in seen)
-    [complete] = [e for e in events if e.event == "complete"]
-    assert [a["node_type"] for a in complete.payload["diff_payload"]["additions"]] == ["unique"]

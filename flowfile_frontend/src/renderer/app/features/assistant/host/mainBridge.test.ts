@@ -232,16 +232,10 @@ describe("the main window's bridge", () => {
   });
 
   it("tells a window that opens nothing of an undo from before, and each one after", async () => {
-    const step = (seq: number) => ({
-      flowId: 3,
-      action: "undo" as const,
-      description: "AI diff: Adds 1 step.",
-      seq,
-    });
-    state.historyStep = step(5);
+    state.historyStep = undo(5);
     await popOutReady();
     expect((last().patch as AssistantContext).historyStep).toBeNull();
-    state.historyStep = step(6);
+    state.historyStep = undo(6);
     await settle();
     vi.advanceTimersByTime(PATCH_DEBOUNCE_MS);
     await settle();
@@ -249,23 +243,17 @@ describe("the main window's bridge", () => {
   });
 
   it("tells the window of each of two undos made close together", async () => {
-    const step = (seq: number, description: string) => ({
-      flowId: 3,
-      action: "undo" as const,
-      description,
-      seq,
-    });
     await popOutReady();
     state.flowRunning = true;
-    state.historyStep = step(1, "AI diff: Adds 1 step.");
+    state.historyStep = undo(1);
     vi.advanceTimersByTime(PATCH_DEBOUNCE_MS / 2);
-    state.historyStep = step(2, "Move node");
+    state.historyStep = undo(2);
     vi.advanceTimersByTime(PATCH_DEBOUNCE_MS);
     await settle();
 
     expect(sent.slice(1).map((body) => body.patch)).toEqual([
-      { historyStep: step(1, "AI diff: Adds 1 step.") },
-      { historyStep: step(2, "Move node") },
+      { historyStep: undo(1) },
+      { historyStep: undo(2) },
       { flowRunning: true },
     ]);
   });

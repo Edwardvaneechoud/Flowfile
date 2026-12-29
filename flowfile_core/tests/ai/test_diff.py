@@ -1035,6 +1035,15 @@ def test_staged_settings_update_roundtrip() -> None:
     assert diff.collect_audit_ids(graph_diff) == [42]
 
 
+def test_a_staged_step_is_sent_with_the_label_the_canvas_gives_it() -> None:
+    old, new = (_filter_settings_dump(node_id=2, depending_on_id=1, expr=f"[a] > {n}") for n in (1, 2))
+    mod = diff.StagedSettingsUpdate(node_id=2, node_type="filter", old_settings=old, new_settings=new)
+    added = diff.StagedAddition(node_type="filter", settings=new, insertion_context=diff.StagedInsertionContext())
+    assert (mod.model_dump()["old_label"], mod.model_dump()["label"]) == ("[a] > 1", "[a] > 2")
+    assert added.model_dump()["label"] == "[a] > 2"
+    assert diff.StagedAddition.model_validate(added.model_dump()) == added
+
+
 def test_bundle_staged_results_bins_modification() -> None:
     """bundler routes ``flowfile.graph.update_node_settings`` payloads
     into the modifications bucket; mixed batch with an addition stays clean.

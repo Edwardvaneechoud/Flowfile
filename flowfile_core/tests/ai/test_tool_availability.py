@@ -246,8 +246,8 @@ def test_the_pick_type_prompt_describes_the_node_types_in_the_offered_enum() -> 
     whole = assemble_system_prompt("agent_staged", stage="pick_type")
     narrowed = assemble_system_prompt("agent_staged", stage="pick_type", offered=pick)
 
-    assert "(node_type: `read`)" in narrowed and "(node_type: `filter`)" not in narrowed
-    assert "(node_type: `filter`)" in whole
+    assert "\n- `read`: " in narrowed and "\n- `filter`: " not in narrowed
+    assert "\n- `filter`: " in whole
     assert (
         assemble_system_prompt(
             "agent_staged", stage="pick_type", offered=build_tool_catalog(surface="staged_pick_type")

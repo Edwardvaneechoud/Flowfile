@@ -743,27 +743,6 @@ def test_the_calls_that_write_after_a_plan_read_the_formula_the_assistant_gave(
         assert len(text) < LATER_CHARS + 2_500
 
 
-def test_a_run_without_a_plan_stage_reads_the_chat_in_its_first_call(
-    authed_client: TestClient, registered_flow: FlowGraph, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    replies = [
-        _tool("flowfile.meta.classify_intent", {"op_kind": "add", "rationale": "x"}, "a"),
-        _tool("flowfile.meta.pick_node_type", {"node_type": "filter", "rationale": "x"}, "b"),
-        *_staged_run()[1:],
-    ]
-    history = _long_chat()
-
-    first, *later = _requests(
-        authed_client, monkeypatch, replies, surface="agent_staged", skip_plan=True, history=history,
-        verify_plan_completion=True,
-    )  # fmt: skip
-
-    assert "REPLY 2: " in first and len(first) > 30_000 and len(later) >= len(replies) - 1
-    # with no plan to say what "yes, do that" meant, the reply it answers goes with every later call, verify included
-    assert all("REPLY 29: " in text and DEFINITION in text and len(text) < LATER_CHARS + 2_500 for text in later)
-    assert all(ASK_WHEN_MISSING in text for text in later) and ASK_WHEN_MISSING not in first
-
-
 _IDEAS = "Three ideas:\n" + "\n".join(f"{i}. IDEA {i}: " + "a total per region " * 9 for i in (1, 2, 3))
 _ORDERS = [
     {"role": role, "content": content}
@@ -842,18 +821,9 @@ def test_every_call_of_a_run_without_a_plan_reads_what_the_chat_settled_for_the_
     if run == "staged":
         [settings] = [text for text in texts if text.startswith("## Your task")]
         assert settled in settings and "## Upstream node 1 columns" in settings
-
-
-def test_an_early_definition_reaches_the_calls_after_the_plan(
-    authed_client: TestClient, registered_flow: FlowGraph, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    definition = "Big means 731 or more."
-    history = [{"role": "user", "content": definition}, {"role": "assistant", "content": "Noted."}, *_ORDERS]
-
-    calls = _calls(authed_client, monkeypatch, _staged_run(), surface="agent_staged", history=history)
-
-    assert len(calls) >= 4 and all(definition in text for _, text in calls)
-    assert all("I staged a change" not in text for call, text in calls[1:] if call not in _WRITING_CALLS)
+        if chat[-1] is _LONG_REPLIES[-1]:
+            assert "TALK 0. " in texts[0] and all("TALK 11. " in text for text in texts)
+            assert [ASK_WHEN_MISSING in text for text in texts] == [False] + [True] * (len(texts) - 1)
 
 
 def test_a_follow_up_plans_with_the_whole_chat_and_its_later_calls_do_not_repeat_it(

@@ -143,10 +143,6 @@ const nextMessageId = (): number => {
 // deltas into ~4 saves/sec instead of one per token. One conversation
 // lives in `localStorage` across every page, flow and Electron restart.
 const PERSIST_THROTTLE_MS = 250;
-// The longest flow name a turn may carry (core's `ChatTurn.elsewhere`).
-const FLOW_NAME_MAX = 200;
-// The longest change id a turn may carry (core's `ChatTurn.change`).
-const CHANGE_ID_MAX = 64;
 // How many cards of a restored trail are read at once.
 const TRAIL_READS_AT_ONCE = 4;
 
@@ -1160,12 +1156,11 @@ export const useAiStore = defineStore("ai", () => {
     const ranOn = run?.agentFlowId ?? run?.buildFlowId;
     const marks: TurnMarks = {};
     if (ranOn !== undefined && ranOn !== flowId) {
-      const name = flowNameOf(ranOn, run?.agentFlowName) ?? `Flow ${ranOn}`;
-      marks.elsewhere = name.slice(0, FLOW_NAME_MAX);
+      marks.elsewhere = flowNameOf(ranOn, run?.agentFlowName) ?? `Flow ${ranOn}`;
     }
     if (run?.agentChange === "undone") marks.undone = true;
     const change = m.decisionOf ?? run?.agentDiffId;
-    if (change) marks.change = change.slice(0, CHANGE_ID_MAX);
+    if (change) marks.change = change;
     return marks;
   };
 
@@ -1306,15 +1301,7 @@ export const useAiStore = defineStore("ai", () => {
     // Empty-content user messages can't happen (the composer trims + early
     // returns) but the same filter catches them defensively.
     const trail = _trailTurns(send_values, provider);
-    const wireMessages: ChatMessageBody[] = trail.map(
-      ({ role, content, elsewhere, undone, change }) => ({
-        role,
-        content,
-        ...(elsewhere ? { elsewhere } : {}),
-        ...(undone ? { undone } : {}),
-        ...(change ? { change } : {}),
-      }),
-    );
+    const wireMessages: ChatMessageBody[] = trail.map((t) => ({ ...t, values: undefined }));
     if (trail.some((t) => t.values)) reactivePlaceholder.fromValues = true;
 
     // Pass the page's flow so the backend can build a rich

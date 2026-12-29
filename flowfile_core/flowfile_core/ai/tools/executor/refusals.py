@@ -348,6 +348,9 @@ _WHAT_TO_FILL_IN: Final[dict[str, str]] = {
         '`selection_mode` "list"'
     ),
     "select": "`select_input`: one entry per column to rename, retype or drop, each with its `old_name`",
+    "group_by": '`groupby_input.agg_cols`: each column with its `old_name` and its `agg`, "groupby" for a key',
+    "pivot": "`pivot_input`: the `index_columns`, the `pivot_column`, the `value_col` and the `aggregations`",
+    "unpivot": "`unpivot_input`: the `index_columns` to keep and the `value_columns` to turn into rows",
     "sort": '`sort_input`: the columns to sort by, each with `column` and `how` ("asc" or "desc")',
     "window_functions": "`window_input.window_functions`: the columns to add, each with its `function`",
     "dynamic_rename": '`dynamic_rename_input`: a `prefix`, a `suffix`, or `rename_mode` "formula" with a `formula`',
@@ -365,7 +368,7 @@ _NOT_SETTINGS: Final[frozenset[str]] = frozenset(
     {
         "flow_id", "node_id", "pos_x", "pos_y", "cache_results", "is_setup", "description", "user_id",
         "is_flow_output", "is_user_defined", "depending_on_id", "depending_on_ids", "node_reference", "group_id",
-        "execution_location", "output_field_config",
+        "execution_location", "output_field_config", "output_fields",
     }
 )  # fmt: skip
 

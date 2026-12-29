@@ -73,12 +73,8 @@ describe("what a change says beside its steps", () => {
     expect(besideTheSteps({ ...words, app_note: "2 steps stay." })).toContain("\n2 steps stay.\n");
   });
 
-  it("falls back to the rationale of a change without them", () => {
-    const old = { rationale: "Adds 1 step: Filter.\nThe model's note: Done." };
-    expect(besideTheSteps(old)).toBe("The model's note: Done.");
-    expect(besideTheSteps({ ...old, summary: null, model_note: null })).toBe(
-      "The model's note: Done.",
-    );
+  it("reads the rationale of a change no agent staged", () => {
+    expect(besideTheSteps({ rationale: "Generated flow" })).toBe("Generated flow");
     expect(besideTheSteps({ rationale: null })).toBe("");
   });
 });

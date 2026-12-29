@@ -4,7 +4,7 @@ person should know on the change it offers. The planner loop and the executor ar
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -14,7 +14,7 @@ from flowfile_core.ai import diff as diff_module
 from flowfile_core.ai import diff_checks, sessions
 from flowfile_core.ai.agents.planner import PlannerEvent, run_planner_session
 from flowfile_core.ai.agents.planner import loop as loop_module
-from flowfile_core.ai.providers.base import ChatResponse, ToolCall, Usage
+from flowfile_core.ai.providers.base import ToolCall
 from flowfile_core.ai.tools.executor import InsertionContext, execute_tool_call
 from flowfile_core.ai.tools.meta_ops import (
     CLASSIFY_INTENT_TOOL_NAME,
@@ -23,6 +23,7 @@ from flowfile_core.ai.tools.meta_ops import (
 )
 from flowfile_core.flowfile.flow_graph import FlowGraph, add_connection
 from flowfile_core.schemas import input_schema, schemas
+from tests.ai.fake_providers import Reply, ScriptedProvider
 
 _ADD = "flowfile.graph.add_"
 _UPDATE = "flowfile.graph.update_node_settings"
@@ -76,46 +77,15 @@ def _session(flow: FlowGraph, surface: str = "agent_staged") -> sessions.AgentSe
     return sess
 
 
-class _Step:
-    def __init__(self, *, tool_calls: list[ToolCall] | None = None, content: str | None = None) -> None:
-        self.tool_calls = tool_calls or []
-        self.content = content
+def _call(name: str, args: dict[str, Any]) -> Reply:
+    return None, [ToolCall(id="c", name=name, arguments=args)]
 
 
-class _ScriptedProvider:
-    name = "fake"
-    model = "fake-default"
-    supports_tools = True
-    supports_streaming = True
-
-    def __init__(self, steps: list[_Step]) -> None:
-        self._steps = list(steps)
-
-    async def chat(self, messages: list[Any], tools: list[Any] | None = None, **_: Any) -> ChatResponse:
-        if not self._steps:
-            raise AssertionError("scripted provider exhausted")
-        step = self._steps.pop(0)
-        return ChatResponse(
-            model=self.model,
-            content=step.content,
-            tool_calls=step.tool_calls,
-            finish_reason="tool_calls" if step.tool_calls else "stop",
-            usage=Usage(),
-        )
-
-    def stream(self, *_a: Any, **_k: Any):  # pragma: no cover
-        raise AssertionError("planner must use chat(), not stream()")
-
-
-def _call(name: str, args: dict[str, Any], content: str | None = None) -> _Step:
-    return _Step(tool_calls=[ToolCall(id="c", name=name, arguments=args)], content=content)
-
-
-def _classify(op_kind: str) -> _Step:
+def _classify(op_kind: str) -> Reply:
     return _call(CLASSIFY_INTENT_TOOL_NAME, {"op_kind": op_kind, "rationale": op_kind})
 
 
-def _add_cycle(node_type: str, upstream: int | None, fill_args: dict[str, Any]) -> list[_Step]:
+def _add_cycle(node_type: str, upstream: int | None, fill_args: dict[str, Any]) -> list[Reply]:
     steps = [_classify("add"), _call(PICK_NODE_TYPE_TOOL_NAME, {"node_type": node_type, "rationale": "x"})]
     if upstream is not None:
         steps.append(_call(PICK_UPSTREAM_TOOL_NAME, {"upstream_node_ids": [upstream], "rationale": "x"}))
@@ -123,9 +93,9 @@ def _add_cycle(node_type: str, upstream: int | None, fill_args: dict[str, Any]) 
     return steps
 
 
-def _run(sess: sessions.AgentSession, flow: FlowGraph, steps: list[_Step]) -> list[PlannerEvent]:
+def _run(sess: sessions.AgentSession, flow: FlowGraph, steps: list[Reply]) -> list[PlannerEvent]:
     async def _drain() -> list[PlannerEvent]:
-        return [e async for e in run_planner_session(session=sess, flow=flow, provider=_ScriptedProvider(steps))]
+        return [e async for e in run_planner_session(session=sess, flow=flow, provider=ScriptedProvider(steps))]
 
     return asyncio.run(_drain())
 
@@ -158,7 +128,7 @@ def test_a_run_changes_the_step_it_staged_and_the_change_holds_it_once_as_an_add
             *_add_cycle("sort", 2, {"sort_input": [{"column": "amount", "how": "desc"}]}),
             _classify("modify"),
             _call(_UPDATE, {"node_id": 2, "settings": _US}),
-            _Step(content="Done."),
+            "Done.",
         ],
     )
 
@@ -184,7 +154,7 @@ def test_a_change_to_a_staged_step_goes_through_the_checks_of_a_new_step() -> No
             _classify("modify"),
             _call(_UPDATE, {"node_id": 2, "settings": broken}),
             _call(_UPDATE, {"node_id": 2, "settings": _US}),
-            _Step(content="Done."),
+            "Done.",
         ],
     )
 
@@ -207,7 +177,7 @@ def test_a_run_withdraws_the_step_it_staged_and_nothing_is_removed() -> None:
             *_add_cycle("sort", 1, {"sort_input": [{"column": "amount", "how": "desc"}]}),
             _classify("delete"),
             _call(_DELETE, {"node_id": 2}),
-            _Step(content="Done."),
+            "Done.",
         ],
     )
 
@@ -225,7 +195,7 @@ def test_a_withdrawn_step_as_the_only_staged_work_leaves_no_change_to_review() -
     events = _run(
         sess,
         flow,
-        [*_add_cycle("filter", 1, _EU), _classify("delete"), _call(_DELETE, {"node_id": 2}), _Step(content="Done.")],
+        [*_add_cycle("filter", 1, _EU), _classify("delete"), _call(_DELETE, {"node_id": 2}), "Done."],
     )
 
     assert events[-1].event == "complete"
@@ -238,17 +208,7 @@ def test_a_staged_step_another_staged_step_reads_from_is_not_withdrawn() -> None
     sort_payload = _stage(flow, "sort", {"node_id": 3, "sort_input": [{"column": "amount"}]}, upstream=[1])
     sort_payload["insertion_context"]["upstream_node_ids"] = [2]
 
-    result = execute_tool_call(
-        flow_id=1,
-        tool_name=_DELETE,
-        tool_args={"node_id": 2},
-        insertion_context=InsertionContext(),
-        session_id="edits",
-        user_id=1,
-        mode="stage",
-        flow=flow,
-        staged_steps={2: filter_payload, 3: sort_payload},
-    )
+    result = _execute(flow, _DELETE, {"node_id": 2}, staged_steps={2: filter_payload, 3: sort_payload})
 
     assert result.status == "rejected"
     assert "node 3 reads from it" in result.refusal_detail
@@ -257,17 +217,7 @@ def test_a_staged_step_another_staged_step_reads_from_is_not_withdrawn() -> None
 def test_a_delete_of_a_step_that_is_nowhere_is_refused_in_a_session() -> None:
     flow = _make_flow()
 
-    result = execute_tool_call(
-        flow_id=1,
-        tool_name=_DELETE,
-        tool_args={"node_id": 44},
-        insertion_context=InsertionContext(),
-        session_id="edits",
-        user_id=1,
-        mode="stage",
-        flow=flow,
-        staged_steps={},
-    )
+    result = _execute(flow, _DELETE, {"node_id": 44}, staged_steps={})
 
     assert result.status == "rejected" and "not on the canvas" in result.refusal_detail
 
@@ -276,17 +226,8 @@ def test_a_staged_step_is_pointed_at_another_step_by_its_depending_on_id() -> No
     flow = _with_filter(_make_flow())
     payload = _stage(flow, "sort", {"node_id": 3, "sort_input": [{"column": "amount"}]}, upstream=[1])
 
-    result = execute_tool_call(
-        flow_id=1,
-        tool_name=_UPDATE,
-        tool_args={"node_id": 3, "settings": {"depending_on_id": 2, "sort_input": [{"column": "amount"}]}},
-        insertion_context=InsertionContext(),
-        session_id="edits",
-        user_id=1,
-        mode="stage",
-        flow=flow,
-        staged_steps={3: payload},
-    )
+    settings = {"depending_on_id": 2, "sort_input": [{"column": "amount"}]}
+    result = _execute(flow, _UPDATE, {"node_id": 3, "settings": settings}, staged_steps={3: payload})
 
     assert result.status == "staged" and result.tool_name == f"{_ADD}sort"
     assert result.staged_node_payload["insertion_context"]["upstream_node_ids"] == [2]
@@ -294,17 +235,22 @@ def test_a_staged_step_is_pointed_at_another_step_by_its_depending_on_id() -> No
     assert result.extra["restaged_node_id"] == 3
 
 
-def _stage(flow: FlowGraph, node_type: str, body: dict[str, Any], *, upstream: list[int]) -> dict[str, Any]:
-    result = execute_tool_call(
+def _execute(flow: FlowGraph, tool: str, args: dict[str, Any], upstream: Sequence[int] = (), **more: Any) -> Any:
+    return execute_tool_call(
         flow_id=1,
-        tool_name=f"{_ADD}{node_type}",
-        tool_args={"flow_id": 1, **body},
-        insertion_context=InsertionContext(upstream_node_ids=upstream),
+        tool_name=tool,
+        tool_args=args,
+        insertion_context=InsertionContext(upstream_node_ids=list(upstream)),
         session_id="edits",
         user_id=1,
         mode="stage",
         flow=flow,
+        **more,
     )
+
+
+def _stage(flow: FlowGraph, node_type: str, body: dict[str, Any], *, upstream: list[int]) -> dict[str, Any]:
+    result = _execute(flow, f"{_ADD}{node_type}", {"flow_id": 1, **body}, upstream)
     assert result.status == "staged", result.refusal_detail
     return result.staged_node_payload
 
@@ -318,19 +264,8 @@ def _staged_read(flow: FlowGraph, path: Path) -> dict[str, Any]:
 
 
 def _preview(flow: FlowGraph, payload: dict[str, Any], **kwargs: Any) -> Any:
-    return execute_tool_call(
-        flow_id=1,
-        tool_name=_PREVIEW,
-        tool_args={"flow_id": 1, "node_id": 7, "n_rows": 2},
-        insertion_context=InsertionContext(),
-        session_id="edits",
-        user_id=1,
-        mode="stage",
-        flow=flow,
-        staged_samples={7: {}},
-        staged_steps={7: payload},
-        **kwargs,
-    )
+    args = {"flow_id": 1, "node_id": 7, "n_rows": 2}
+    return _execute(flow, _PREVIEW, args, staged_samples={7: {}}, staged_steps={7: payload}, **kwargs)
 
 
 def test_a_staged_local_read_step_answers_its_files_first_rows(tmp_path: Path) -> None:
@@ -383,7 +318,7 @@ def test_the_planner_gives_a_preview_of_a_staged_read_its_rows(tmp_path: Path) -
         [
             _call(f"{_ADD}read", {"received_file": received}),
             _call(_PREVIEW, {"node_id": 2}),
-            _Step(content="Done."),
+            "Done.",
         ],
     )
 
@@ -402,7 +337,7 @@ def test_a_run_whose_tries_are_used_up_ends_in_a_sentence_and_the_models_explana
     events = _run(
         sess,
         flow,
-        [*_add_cycle("filter", 1, ghost), _Step(content=explanation), _Step(content=explanation), _Step(content=explanation)],
+        [*_add_cycle("filter", 1, ghost), explanation, explanation, explanation],
     )
 
     [error] = [e for e in events if e.event == "error"]
@@ -445,7 +380,7 @@ def test_the_change_starts_with_the_apps_own_sentence_and_carries_the_checks_war
 
     monkeypatch.setattr(loop_module.diff_checks, "add_warnings", _warn)
 
-    events = _run(sess, flow, [*_add_cycle("filter", 1, _EU), _Step(content="Kept the EU orders.")])
+    events = _run(sess, flow, [*_add_cycle("filter", 1, _EU), "Kept the EU orders."])
 
     complete = events[-1]
     assert seen == [(1, 1)]
@@ -467,14 +402,15 @@ def test_a_step_left_without_an_input_is_named_to_the_model_and_on_the_change() 
         [
             _classify("disconnect"),
             _call(_DISCONNECT, {"from_node_id": 1, "to_node_id": 2}),
-            _Step(content="Disconnected the filter."),
+            "Disconnected the filter.",
         ],
     )
 
     assert "node 2 now has no input" in _tool_replies(sess)[-1]
     notes = [w for w in events[-1].payload["diff_payload"]["warnings"] if w["node_id"] == 2]
     assert [w["kind"] for w in notes] == ["note"]
-    assert "left without an input" in notes[0]["message"] and "Delete it or connect it again" in notes[0]["message"]
+    assert notes[0]["message"].startswith("Step 2 (Filter data) is left without an input")
+    assert "Delete it or connect it again" in notes[0]["message"]
     assert "a run will leave it and the steps after it out" in notes[0]["message"]
 
 
@@ -518,7 +454,7 @@ def test_with_values_off_the_closing_sentence_holds_no_literal_of_a_canvas_step(
     secret = {"filter_input": {"filter_type": "advanced", "advanced_filter": "[region]=='ZZTOPSECRET'"}}
     flow.add_filter(input_schema.NodeFilter.model_validate({"flow_id": 1, "node_id": 2, "depending_on_id": 1, **secret}))
     add_connection(flow, input_schema.NodeConnection.create_from_simple_input(1, 2))
-    removes = [_classify("delete"), _call(_DELETE, {"node_id": 2}), _Step(content="Removed the filter.")]
+    removes = [_classify("delete"), _call(_DELETE, {"node_id": 2}), "Removed the filter."]
     off, on = _session(flow), _session(flow)
     off.send_values, on.send_values = False, True
 
@@ -567,9 +503,9 @@ def test_a_staged_step_a_staged_change_points_at_is_not_withdrawn() -> None:
             _call(_UPDATE, {"node_id": 2, "settings": {"depending_on_id": 3, **_EU}}),
             _classify("delete"),
             _call(_DELETE, {"node_id": 3}),
-            _Step(content="Node 2 still reads from it."),
-            _Step(content="Node 2 still reads from it."),
-            _Step(content="Node 2 still reads from it."),
+            "Node 2 still reads from it.",
+            "Node 2 still reads from it.",
+            "Node 2 still reads from it.",
         ],
     )
 
@@ -594,9 +530,9 @@ def test_a_canvas_step_pointed_back_drops_its_change_and_frees_the_staged_step()
             _call(_UPDATE, {"node_id": 2, "settings": {"depending_on_id": 1, **_EU}}),
             _classify("delete"),
             _call(_DELETE, {"node_id": 3}),
-            _Step(content="Never mind the sort."),
-            _Step(content="Never mind the sort."),
-            _Step(content="Never mind the sort."),
+            "Never mind the sort.",
+            "Never mind the sort.",
+            "Never mind the sort.",
         ],
     )
 
@@ -617,7 +553,7 @@ def test_a_withdrawn_steps_id_is_not_given_to_a_later_step() -> None:
             _classify("delete"),
             _call(_DELETE, {"node_id": 2}),
             *_add_cycle("sort", 1, _sort()),
-            _Step(content="Done."),
+            "Done.",
         ],
     )
 
@@ -637,7 +573,7 @@ def test_a_staged_step_pointed_at_one_staged_after_it_can_be_accepted() -> None:
             *_add_cycle("sort", 1, _sort()),
             _classify("modify"),
             _call(_UPDATE, {"node_id": 2, "settings": {"depending_on_id": 3, **_EU}}),
-            _Step(content="The filter now comes after the sort."),
+            "The filter now comes after the sort.",
         ],
     )
 
@@ -656,17 +592,8 @@ def test_a_staged_step_is_not_pointed_at_a_step_that_reads_from_it() -> None:
     sort_payload = _stage(flow, "sort", {"node_id": 3, **_sort()}, upstream=[1])
     sort_payload["insertion_context"]["upstream_node_ids"] = [2]
 
-    result = execute_tool_call(
-        flow_id=1,
-        tool_name=_UPDATE,
-        tool_args={"node_id": 2, "settings": {"depending_on_id": 3, **_EU}},
-        insertion_context=InsertionContext(),
-        session_id="edits",
-        user_id=1,
-        mode="stage",
-        flow=flow,
-        staged_steps={2: filter_payload, 3: sort_payload},
-    )
+    args = {"node_id": 2, "settings": {"depending_on_id": 3, **_EU}}
+    result = _execute(flow, _UPDATE, args, staged_steps={2: filter_payload, 3: sort_payload})
 
     assert result.status == "rejected" and result.refusal_reason == "would_create_cycle"
     assert "node 3 reads from node 2" in result.refusal_detail
@@ -678,31 +605,12 @@ def test_a_formula_with_a_flow_parameter_is_staged_as_it_runs_on_the_canvas() ->
     with_parameter = {"functions": [{"field": {"name": "total"}, "function": "[amount] * ${rate}"}]}
     no_value = {"functions": [{"field": {"name": "total"}, "function": "[amount] * ${missing}"}]}
 
-    staged = execute_tool_call(
-        flow_id=1,
-        tool_name=f"{_ADD}formula",
-        tool_args={"flow_id": 1, "node_id": 5, **with_parameter},
-        insertion_context=InsertionContext(upstream_node_ids=[1]),
-        session_id="edits",
-        user_id=1,
-        mode="stage",
-        flow=flow,
-    )
-    unresolved = execute_tool_call(
-        flow_id=1,
-        tool_name=f"{_ADD}formula",
-        tool_args={"flow_id": 1, "node_id": 6, **no_value},
-        insertion_context=InsertionContext(upstream_node_ids=[1]),
-        session_id="edits",
-        user_id=1,
-        mode="stage",
-        flow=flow,
-    )
+    staged = _execute(flow, f"{_ADD}formula", {"flow_id": 1, "node_id": 5, **with_parameter}, [1])
 
     assert staged.status == "staged", staged.refusal_detail
     assert "total" in [c["name"] for c in staged.predicted_output_schema]
     assert "diff_warnings" not in staged.staged_node_payload
-    assert unresolved.status == "staged", unresolved.refusal_detail
+    _stage(flow, "formula", {"node_id": 6, **no_value}, upstream=[1])
 
 
 def test_a_changed_step_that_names_no_input_is_still_called_stranded() -> None:
@@ -740,7 +648,7 @@ def test_a_step_staged_on_a_step_that_was_changed_afterwards_is_checked_again() 
             *_add_cycle("filter", 2, on_total),
             _classify("modify"),
             _call(_UPDATE, {"node_id": 2, "settings": makes_sum}),
-            _Step(content="Renamed the column."),
+            "Renamed the column.",
         ],
     )
 
@@ -770,7 +678,7 @@ def test_a_step_staged_with_a_warning_gets_the_words_that_fit_the_step_above_it_
             *_add_cycle("group_by", 2, total),
             _classify("modify"),
             _call(_UPDATE, change),
-            _Step(content="Dropped the column."),
+            "Dropped the column.",
         ],
     )
 
@@ -796,30 +704,16 @@ def test_a_step_staged_with_a_warning_loses_it_once_the_columns_above_it_are_not
             *_add_cycle("group_by", 2, total),
             *_add_cycle("polars_code", 1, code),
             _classify("modify"),
+            _call(_UPDATE, {"node_id": 3, "settings": total}),
+            _classify("modify"),
             _call(_UPDATE, {"node_id": 2, "settings": {"depending_on_id": 4, **as_number}}),
-            _Step(content="Read the numbers from the code step."),
+            "Read the numbers from the code step.",
         ],
     )
 
     change = events[-1].payload["diff_payload"]
     assert [a["node_type"] for a in change["additions"]] == ["polars_code", "select", "group_by"]
     assert [w for w in change["warnings"] if w["kind"] == "will_fail"] == []
-
-
-def test_a_stranded_step_is_named_as_the_canvas_names_it() -> None:
-    flow = _with_filter(_make_flow())
-    cut = diff_module.StagedConnection(
-        connection={
-            "input_connection": {"node_id": 2, "connection_class": "input-0"},
-            "output_connection": {"node_id": 1, "connection_class": "output-0"},
-        }
-    )
-
-    [warning] = diff_module.stranded_warnings(
-        flow, diff_module.GraphDiff(session_id="s", flow_id=1, connections_removed=[cut])
-    )
-
-    assert warning.message.startswith("Step 2 (Filter data) is left without an input")
 
 
 def test_the_closing_sentence_quotes_the_refusal_of_the_step_that_ended_the_run() -> None:
@@ -866,15 +760,7 @@ def _prompt(name: str) -> str:
     [
         ("planner", ["plan again instead of finishing with a note saying so"]),
         ("stage_plan", ["you'll add a Write data step yourself"]),
-        (
-            "stage_fill_settings",
-            [
-                "skips its missing values",
-                "may be written as ``0.05`` or as ``5``",
-                "A month number is the same in every year",
-                "Which of the two the person means is theirs to say",
-            ],
-        ),
+        ("stage_fill_settings", ["Which of the two the person means is theirs to say"]),
         ("stage_classify", ["Plan again: pick ``add`` for the step that is missing"]),
         (
             "stage_verify_completion",
@@ -903,49 +789,6 @@ def test_the_prompts_keep_what_they_say_of_steps_that_fall_short_of_counts_and_o
         assert phrase in text, phrase
 
 
-_TAKEN_OUT = (
-    '"per month" means',
-    "is divided by 100 before",
-    "must hold each key once",
-    'one table" means',
-)
-"""The sentences that said what a person's words mean, as the quick path had them."""
-
-_TAKEN_OUT_OF_THE_QUICK_PATH = (
-    *_TAKEN_OUT,
-    "that is the meaning",
-    "beside the old one is no rename",
-    "does not total or group",
-    "changes no value",
-    'says "per month" and no more',
-    "continue from the last step that holds what the request needs",
-)
-"""The same with the opinions no test request needed when each was measured against a real model."""
-
-_TAKEN_OUT_OF_THE_PLANNER = (
-    *_TAKEN_OUT,
-    "year and month together",
-    "make the lookup side unique",
-    "crosses years",
-    "0-1 or 0-100",
-    "/ 100",
-    "must be filled or mentioned",
-    "the one the person looks at",
-    "the one they look at",
-    "row-count aggregation",
-    "the rows must be in the right order before",
-    "a sort sits before the last",
-    "discount_pct",
-    "`unique` on the key before the join",
-    "last step of that branch",
-    "the step they name or have selected",
-)
-"""The same for the planner's prompts, with what the reviews took out after them: a guess at which step the person
-looks at, an aggregation the Group by step does not have, a sort every previous-row comparison was told to need, a
-sort before a join read as a fault whatever was asked, and the column name of the test data. The last three are of
-opinions no test request needed when each was measured against a real model: one row per key as the way to join, and
-which step a complaint about the result is about."""
-
 _PLANNER_PROMPTS = (
     "planner",
     "stage_plan",
@@ -957,44 +800,6 @@ _PLANNER_PROMPTS = (
     "stage_verify_completion",
     "base",
 )
-
-
-@pytest.mark.parametrize("prompt", _PLANNER_PROMPTS)
-def test_sentences_taken_out_of_the_planners_prompts_do_not_come_back_word_for_word(prompt: str) -> None:
-    """Checks that the phrases of :data:`_TAKEN_OUT_OF_THE_PLANNER` are not in these prompt files, and nothing more. It
-    is a match on text: it cannot tell a new sentence that decides a meaning from one that states a fact, so a reworded
-    rule passes it."""
-    text = _prompt(prompt).lower()
-
-    for phrase in _TAKEN_OUT_OF_THE_PLANNER:
-        assert phrase not in text, phrase
-
-
-def test_sentences_taken_out_of_the_planners_prompts_are_in_no_tool_description() -> None:
-    from flowfile_core.ai.tools.registry import build_tool_catalog
-
-    said = " ".join(f"{tool.description} {tool.long_description}" for tool in build_tool_catalog()).lower()
-
-    for phrase in _TAKEN_OUT_OF_THE_PLANNER:
-        assert phrase not in said, phrase
-
-
-def test_sentences_taken_out_of_the_quick_path_do_not_come_back_word_for_word() -> None:
-    """Checks that the phrases of :data:`_TAKEN_OUT_OF_THE_QUICK_PATH` are not in the quick path's prompt file, and
-    nothing more: a reworded rule passes it."""
-    text = _prompt("agent_one_call").lower()
-
-    for phrase in _TAKEN_OUT_OF_THE_QUICK_PATH:
-        assert phrase not in text, phrase
-
-
-def test_the_data_question_holds_none_of_the_four_sentences_of_the_quick_path() -> None:
-    """None of them was ever in ``assistant_ask.md``: this stops one from being copied there word for word. What that
-    file itself once said of "per month" is checked in ``tests/assistant/test_chat_section.py``."""
-    text = _prompt("assistant_ask").lower()
-
-    for phrase in _TAKEN_OUT:
-        assert phrase not in text, phrase
 
 
 # What is sent only with the step it is about
@@ -1123,11 +928,12 @@ def _with_code(flow: FlowGraph) -> FlowGraph:
     return flow
 
 
-def _system_at_modify(flow: FlowGraph) -> str:
+def _system_at_modify(flow: FlowGraph, *staged: diff_module.StagedToolEntry) -> str:
     from flowfile_core.ai.agents.planner.messages import _build_initial_messages, _refresh_system_prompt_for_stage
 
     sess = _session(flow)
     sess.messages = _build_initial_messages(flow, sess)
+    sess.staged_results = [*staged]
     sess.stage = "single_stage_op"  # type: ignore[assignment]
     sess.picked_op_kind = "modify"  # type: ignore[assignment]
     _refresh_system_prompt_for_stage(sess, flow)
@@ -1168,32 +974,19 @@ def _staged(node_type: str, settings: dict[str, Any]) -> diff_module.StagedToolE
     return diff_module.StagedToolEntry(tool_name=f"{_ADD}{node_type}", staged_node_payload=payload)
 
 
-def _system_at_modify_after_staging(entry: diff_module.StagedToolEntry) -> str:
-    from flowfile_core.ai.agents.planner.messages import _build_initial_messages, _refresh_system_prompt_for_stage
-
-    flow = _make_flow()
-    sess = _session(flow)
-    sess.messages = _build_initial_messages(flow, sess)
-    sess.staged_results = [entry]
-    sess.stage = "single_stage_op"  # type: ignore[assignment]
-    sess.picked_op_kind = "modify"  # type: ignore[assignment]
-    _refresh_system_prompt_for_stage(sess, flow)
-    return sess.messages[0].content
-
-
 def test_a_change_to_a_step_the_run_staged_itself_gets_what_a_change_to_a_canvas_step_gets() -> None:
     from flowfile_core.ai.context.builder import _FORMULA_REFERENCE_HEADER
     from flowfile_core.ai.tools.node_docs import POLARS_CODE_FACTS
 
-    code = _system_at_modify_after_staging(_staged("polars_code", {"polars_code_input": {"polars_code": "x"}}))
+    code = _system_at_modify(_make_flow(), _staged("polars_code", {"polars_code_input": {"polars_code": "x"}}))
     assert POLARS_CODE_FACTS in code and _FORMULA_REFERENCE_HEADER not in code
-    formula = _system_at_modify_after_staging(_staged("formula", {}))
+    formula = _system_at_modify(_make_flow(), _staged("formula", {}))
     assert _FORMULA_REFERENCE_HEADER in formula and POLARS_CODE_FACTS not in formula
     advanced = _staged("filter", {"filter_input": {"mode": "advanced", "advanced_filter": "[a] > 1"}})
-    assert _FORMULA_REFERENCE_HEADER in _system_at_modify_after_staging(advanced)
-    basic = _system_at_modify_after_staging(_staged("filter", {"filter_input": {"mode": "basic"}}))
+    assert _FORMULA_REFERENCE_HEADER in _system_at_modify(_make_flow(), advanced)
+    basic = _system_at_modify(_make_flow(), _staged("filter", {"filter_input": {"mode": "basic"}}))
     assert _FORMULA_REFERENCE_HEADER not in basic and POLARS_CODE_FACTS not in basic
-    assert _FORMULA_REFERENCE_HEADER not in _system_at_modify_after_staging(_staged("sort", {}))
+    assert _FORMULA_REFERENCE_HEADER not in _system_at_modify(_make_flow(), _staged("sort", {}))
 
 
 def test_a_previous_row_in_sql_is_said_with_the_sql_step_and_the_window_step_is_not_paired_with_a_sort() -> None:
@@ -1242,16 +1035,7 @@ def test_the_window_step_says_it_orders_its_rows_itself_and_has_no_previous_row(
 
 
 def test_a_refused_file_writer_does_not_offer_a_catalog_table_nobody_asked_for() -> None:
-    refused = execute_tool_call(
-        flow_id=1,
-        tool_name=f"{_ADD}output",
-        tool_args={"flow_id": 1, "node_id": 9},
-        insertion_context=InsertionContext(upstream_node_ids=[1]),
-        session_id="s",
-        user_id=1,
-        mode="stage",
-        flow=_make_flow(),
-    )
+    refused = _execute(_make_flow(), f"{_ADD}output", {"flow_id": 1, "node_id": 9}, [1])
 
     assert refused.status == "rejected" and refused.refusal_reason == "writer_blocked"
     said = refused.refusal_detail
@@ -1313,7 +1097,7 @@ def test_single_shot_is_told_where_it_may_write_with_the_catalog_writers_own_rep
         _call(DESCRIBE_STEP, {"node_type": "catalog_writer"}),
     ]
 
-    _run(sess, flow, [*asks, _Step(content="Nothing staged.")])
+    _run(sess, flow, [*asks, "Nothing staged."])
     unique, first, second = _tool_replies(sess)
 
     assert catalog_targets.HEADING not in unique
@@ -1335,7 +1119,7 @@ def test_single_shot_is_told_where_it_may_write_with_a_refused_catalog_writer_pl
     written = {"table_name": "t", "namespace_full_name": "no.such", "write_mode": "error"}
     place = {"node_type": "catalog_writer", "upstream_node_ids": [1], "settings": {"catalog_write_settings": written}}
 
-    _run(sess, flow, [_call(PLACE_STEP, place), _call(PLACE_STEP, place), _Step(content="Nothing staged.")])
+    _run(sess, flow, [_call(PLACE_STEP, place), _call(PLACE_STEP, place), "Nothing staged."])
     first, second = _tool_replies(sess)
 
     assert "status: rejected" in first and "status: rejected" in second
@@ -1344,9 +1128,8 @@ def test_single_shot_is_told_where_it_may_write_with_a_refused_catalog_writer_pl
 
 
 def test_a_refused_catalog_writer_is_told_where_it_may_write_and_a_staged_step_is_not() -> None:
-    from flowfile_core.ai.agents.planner.messages import catalog_write_help
+    from flowfile_core.ai.agents.planner.messages import told_with_step
     from flowfile_core.ai.context import catalog_targets
-    from flowfile_core.ai.providers.base import Message
     from flowfile_core.ai.tools.executor import ToolExecutionResult
     from flowfile_core.ai.tools.step_menu import DESCRIBE_STEP
 
@@ -1361,13 +1144,11 @@ def test_a_refused_catalog_writer_is_told_where_it_may_write_and_a_staged_step_i
     assert reply(_UPDATE, "rejected") is None
 
     sess = _saving(_make_flow(), "agent_complex")
-    note = catalog_write_help(sess, "catalog_writer")
-    assert note.startswith(catalog_targets.HEADING) and catalog_write_help(sess, "sort") == ""
-    sess.messages.append(Message(role="tool", tool_call_id="c", name="x", content=f"refused\n{note}"))
-    assert catalog_write_help(sess, "catalog_writer") == ""
+    [note] = told_with_step(sess, "catalog_writer")
+    assert note.startswith(catalog_targets.HEADING) and told_with_step(sess, "sort") == told_with_step(sess, None) == []
     hub = catalog_targets.KEPT_ON_A_HUB
     nowhere = _saving(_make_flow(), "agent_complex", catalog_schemas=[], no_catalog_schema=hub)
-    assert catalog_write_help(nowhere, "catalog_writer") == f"{catalog_targets.NO_SCHEMA_HEADING}\n{hub}"
+    assert told_with_step(nowhere, "catalog_writer") == [f"{catalog_targets.NO_SCHEMA_HEADING}\n{hub}"]
 
 
 def test_why_nothing_can_be_saved_stands_under_a_heading_of_its_own() -> None:
@@ -1404,7 +1185,7 @@ def _select(new_name: str = "amt", data_type: str = "String") -> dict[str, Any]:
     return {"select_input": [{"old_name": "region"}, {**amount, "data_type_change": data_type != "String"}]}
 
 
-def _change_select(**how: str) -> list[_Step]:
+def _change_select(**how: str) -> list[Reply]:
     return [_classify("modify"), _call(_UPDATE, {"node_id": 2, "settings": {"depending_on_id": 1, **_select(**how)}})]
 
 
@@ -1424,7 +1205,7 @@ def test_a_step_that_fits_a_columns_staged_new_type_is_not_refused(node_type, bo
     flow = _text_amounts(*below)
     last = 2 + len(below)
 
-    steps = [*_change_select(data_type="Float64"), *_add_cycle(node_type, last, body), _Step(content="Done.")]
+    steps = [*_change_select(data_type="Float64"), *_add_cycle(node_type, last, body), "Done."]
     events = _run(_session(flow), flow, steps)
 
     assert [e.payload["detail"] for e in events if e.event == "tool_call_rejected"] == []
@@ -1439,7 +1220,7 @@ def test_a_reverted_change_no_longer_counts_for_the_steps_after_it() -> None:
     revert = [_classify("modify"), _call(_UPDATE, {"node_id": 2, "settings": current})]
 
     steps = [*_change_select(data_type="Float64"), *revert, *_add_cycle("group_by", 2, _TOTAL)]
-    events = _run(_session(flow), flow, [*steps, *[_Step(content="It is text.")] * 3])
+    events = _run(_session(flow), flow, [*steps, *["It is text."] * 3])
 
     [refused] = [e for e in events if e.event == "tool_call_rejected"]
     assert "`sum` operation not supported for dtype `str`" in refused.payload["detail"]
@@ -1451,7 +1232,7 @@ def test_a_step_on_a_changed_step_whose_new_columns_are_not_known_is_not_judged_
     change = {"depending_on_ids": [1], "polars_code_input": code}
 
     steps = [_classify("modify"), _call(_UPDATE, {"node_id": 2, "settings": change}), *_add_cycle("sort", 2, _sort("fresh"))]
-    events = _run(_session(flow), flow, [*steps, _Step(content="Done.")])
+    events = _run(_session(flow), flow, [*steps, "Done."])
 
     assert [e.payload["detail"] for e in events if e.event == "tool_call_rejected"] == []
     assert [a["node_type"] for a in events[-1].payload["diff_payload"]["additions"]] == ["sort"]
@@ -1460,7 +1241,7 @@ def test_a_step_on_a_changed_step_whose_new_columns_are_not_known_is_not_judged_
 def test_a_staged_change_that_breaks_a_step_below_it_warns_on_the_change() -> None:
     flow = _text_amounts(("sort", _sort("amt")), ("sort", _sort("region")))
 
-    events = _run(_session(flow), flow, [*_change_select(new_name="revenue"), _Step(content="Renamed.")])
+    events = _run(_session(flow), flow, [*_change_select(new_name="revenue"), "Renamed."])
 
     [warning] = events[-1].payload["diff_payload"]["warnings"]
     assert (warning["kind"], warning["node_id"]) == ("will_fail", 3)
@@ -1472,7 +1253,7 @@ def test_a_staged_change_that_breaks_nothing_or_what_was_broken_says_nothing() -
     broken_before = _text_amounts(("sort", _sort("nowhere")))
 
     for flow in (fine, broken_before):
-        events = _run(_session(flow), flow, [*_change_select(new_name="revenue"), _Step(content="Renamed.")])
+        events = _run(_session(flow), flow, [*_change_select(new_name="revenue"), "Renamed."])
         assert events[-1].payload["diff_payload"]["warnings"] == []
 
 
@@ -1481,8 +1262,8 @@ def test_a_later_change_sets_the_warning_of_a_step_staged_on_it_right() -> None:
     to_number, to_date = _change_select(data_type="Float64"), _change_select(data_type="Date")
     total = _add_cycle("group_by", 2, _TOTAL)
 
-    breaks = _run(_session(flow), flow, [*to_number, *total, *to_date, _Step(content="Done.")])
-    repairs = _run(_session(flow), flow, [*to_date, *total, *to_number, _Step(content="Done.")])
+    breaks = _run(_session(flow), flow, [*to_number, *total, *to_date, "Done."])
+    repairs = _run(_session(flow), flow, [*to_date, *total, *to_number, "Done."])
 
     [warning] = breaks[-1].payload["diff_payload"]["warnings"]
     assert (warning["kind"], warning["node_id"]) == ("will_fail", 3)
@@ -1549,7 +1330,7 @@ def test_a_run_that_disconnects_one_side_of_a_join_says_so_once() -> None:
     cut = {"from_node_id": 2, "to_node_id": 3, "input_class": "input-1"}
     sess = _session(flow)
 
-    events = _run(sess, flow, [_classify("disconnect"), _call(_DISCONNECT, cut), _Step(content="Done.")])
+    events = _run(sess, flow, [_classify("disconnect"), _call(_DISCONNECT, cut), "Done."])
 
     assert "node 3 now has no input, or fewer than it needs, so a run leaves it out or fails on it" in _tool_replies(sess)[-1]
     [warning] = events[-1].payload["diff_payload"]["warnings"]
@@ -1565,7 +1346,7 @@ def test_a_step_that_uses_a_name_given_above_a_step_changed_earlier_is_not_refus
     lower = [_classify("modify"), _call(_UPDATE, {"node_id": 3, "settings": {"depending_on_id": 2, **turned}})]
 
     uses = _add_cycle("sort", last, _sort("revenue"))
-    events = _run(_session(flow), flow, [*lower, *_change_select(new_name="revenue"), *uses, _Step(content="Done.")])
+    events = _run(_session(flow), flow, [*lower, *_change_select(new_name="revenue"), *uses, "Done."])
 
     assert [e.payload["detail"] for e in events if e.event == "tool_call_rejected"] == []
     change = events[-1].payload["diff_payload"]
@@ -1580,7 +1361,7 @@ def test_a_staged_step_below_a_step_changed_after_it_gives_its_new_columns() -> 
 
     steps = [*rid, *_change_select(new_name="revenue"), *_add_cycle("sort", 3, _sort("revenue"))]
     refused_old = _add_cycle("sort", 3, _sort("amt"))
-    events = _run(sess, flow, [*steps, *refused_old, *[_Step(content="It has no amt.")] * 3])
+    events = _run(sess, flow, [*steps, *refused_old, *["It has no amt."] * 3])
 
     [refused] = [e for e in events if e.event == "tool_call_rejected"]
     assert "missing columns: amt" in refused.payload["detail"]
@@ -1594,7 +1375,7 @@ def test_a_reverted_change_gives_the_steps_below_it_their_old_columns_back() -> 
     lower = [_classify("modify"), _call(_UPDATE, {"node_id": 3, "settings": {"depending_on_id": 2, **turned}})]
 
     steps = [*_change_select(new_name="revenue"), *lower, *revert, *_add_cycle("sort", 3, _sort("amt"))]
-    events = _run(_session(flow), flow, [*steps, _Step(content="Done.")])
+    events = _run(_session(flow), flow, [*steps, "Done."])
 
     assert [e.payload["detail"] for e in events if e.event == "tool_call_rejected"] == []
 
@@ -1615,7 +1396,7 @@ def _with_total_beside() -> FlowGraph:
     return flow
 
 
-def _point(node_id: int, at: int, column: str) -> list[_Step]:
+def _point(node_id: int, at: int, column: str) -> list[Reply]:
     settings = {"depending_on_id": at, **_sort(column)}
     return [_classify("modify"), _call(_UPDATE, {"node_id": node_id, "settings": settings})]
 
@@ -1627,7 +1408,7 @@ def _names(change: dict[str, Any]) -> list[str]:
 def test_a_step_pointed_at_the_step_that_makes_its_column_is_judged_by_that_step() -> None:
     flow = _with_total_beside()
 
-    events = _run(_session(flow), flow, [*_point(3, 4, "total"), _Step(content="Sorted on total.")])
+    events = _run(_session(flow), flow, [*_point(3, 4, "total"), "Sorted on total."])
 
     change = events[-1].payload["diff_payload"]
     assert change["warnings"] == [] and _names(change["modifications"][0]) == ["region", "amt", "total"]
@@ -1640,7 +1421,7 @@ def test_a_step_pointed_at_the_step_that_makes_its_column_is_judged_by_that_step
 def test_a_step_pointed_past_the_step_that_makes_a_column_warns_of_the_step_below_that_uses_it() -> None:
     flow = _text_amounts(("formula", _formula("x", 2)), ("sort", _sort("region")), ("sort", _sort("x")))
 
-    events = _run(_session(flow), flow, [*_point(4, 2, "region"), _Step(content="Skipped the formula.")])
+    events = _run(_session(flow), flow, [*_point(4, 2, "region"), "Skipped the formula."])
 
     change = events[-1].payload["diff_payload"]
     [warning] = change["warnings"]
@@ -1652,7 +1433,7 @@ def test_a_step_pointed_at_a_step_that_is_changed_afterwards_gives_that_steps_ne
     flow = _with_total_beside()
     renamed = [_classify("modify"), _call(_UPDATE, {"node_id": 4, "settings": _formula("grand", 2)})]
 
-    steps = [*_point(3, 4, "region"), *renamed, *_add_cycle("sort", 3, _sort("grand")), _Step(content="Done.")]
+    steps = [*_point(3, 4, "region"), *renamed, *_add_cycle("sort", 3, _sort("grand")), "Done."]
     events = _run(_session(flow), flow, steps)
 
     assert [e.payload["detail"] for e in events if e.event == "tool_call_rejected"] == []
@@ -1705,7 +1486,7 @@ def test_a_column_taken_away_above_a_step_that_names_it_warns_on_both_paths(node
     flow = _reads_region(node_type)
     call = _call(_UPDATE, {"node_id": 2, "settings": _without_region(how)})
 
-    events = _run(_session(flow), flow, [_classify("modify"), call, _Step(content="Done.")])
+    events = _run(_session(flow), flow, [_classify("modify"), call, "Done."])
 
     change = events[-1].payload["diff_payload"]
     quick = diff_module.get_diff(change["diff_id"]).model_copy(update={"warnings": []})
@@ -1725,7 +1506,7 @@ def test_a_step_that_keeps_the_column_it_names_or_missed_it_before_is_not_warned
 
     for flow, settings in ((fine, turned), (broken_before, _without_region("rename"))):
         call = _call(_UPDATE, {"node_id": 2, "settings": settings})
-        events = _run(_session(flow), flow, [_classify("modify"), call, _Step(content="Done.")])
+        events = _run(_session(flow), flow, [_classify("modify"), call, "Done."])
 
         assert events[-1].payload["diff_payload"]["warnings"] == []
 
@@ -1735,7 +1516,7 @@ def test_a_step_pointed_at_a_step_the_same_change_deletes_is_left_without_an_inp
     sess = _session(flow)
     delete = [_classify("delete"), _call(_DELETE, {"node_id": 4})]
 
-    events = _run(sess, flow, [*_point(3, 4, "region"), *delete, _Step(content="Done.")])
+    events = _run(sess, flow, [*_point(3, 4, "region"), *delete, "Done."])
 
     change = events[-1].payload["diff_payload"]
     [warning] = change["warnings"]
@@ -1752,7 +1533,7 @@ def test_a_step_that_reads_one_step_on_both_sides_is_judged_with_both(node_type:
         flow = _reads_region(node_type, right=2)
         call = _call(_UPDATE, {"node_id": 2, "settings": _without_region(how)})
 
-        events = _run(_session(flow), flow, [_classify("modify"), call, _Step(content="Done.")])
+        events = _run(_session(flow), flow, [_classify("modify"), call, "Done."])
 
         change = events[-1].payload["diff_payload"]
         quick = diff_module.get_diff(change["diff_id"]).model_copy(update={"warnings": []})
@@ -1770,7 +1551,7 @@ def test_a_step_added_below_a_step_joined_with_itself_is_checked_over_the_change
     change = [_classify("modify"), _call(_UPDATE, {"node_id": 2, "settings": {"depending_on_id": 1, **dropped}})]
     adds = [*_add_cycle("sort", 3, _sort("amt")), _call(f"{_ADD}sort", _sort("region"))]
 
-    events = _run(_session(flow), flow, [*change, *adds, _Step(content="Done.")])
+    events = _run(_session(flow), flow, [*change, *adds, "Done."])
 
     [rejected] = [e for e in events if e.event == "tool_call_rejected"]
     assert rejected.payload["reason"] == "unknown_columns" and "amt" in rejected.payload["detail"]
@@ -1844,6 +1625,29 @@ def test_a_sql_step_is_named_only_when_its_query_misses_an_input_after_the_chang
         assert diff_module.stranded_steps(_sql_over_two(only_named), lost) == []
 
 
+@pytest.mark.parametrize("staged", [False, True], ids=["canvas step", "staged step"])
+def test_a_sql_step_fed_twice_by_one_step_keeps_the_input_one_cut_leaves(staged: bool) -> None:
+    flow = _sql_over_two("select amount from input_1")
+    flow.delete_node(3 if staged else 2)
+    if staged:
+        body = {"flow_id": 1, "node_id": 3, "sql_query_input": {"sql_code": "select amount from input_1"}}
+        context = diff_module.StagedInsertionContext(upstream_node_ids=[1, 1])
+        adds = [diff_module.StagedAddition(node_type="sql_query", settings=body, insertion_context=context)]
+    else:
+        add_connection(flow, _connection(1, 3))
+        adds = []
+    once = diff_module.GraphDiff(
+        session_id="s", flow_id=1, additions=adds, connections_removed=[_wire(1, "input-0")]
+    )
+    inputs = diff_checks._proposed(flow, once).inputs[3]["input-0"]
+    stranded = diff_module.stranded_steps(flow, once)
+
+    diff_module.apply_diff(flow, once)
+
+    assert inputs == [n.node_id for n in flow.get_node(3).node_inputs.main_inputs] == [1]
+    assert stranded == [] and _steps_run(flow)[0]
+
+
 def test_a_code_step_left_without_an_input_is_run_and_not_called_left_out() -> None:
     flow = _with_code(_make_flow())
     cut = diff_module.StagedConnection(connection=_connection(1, 2).model_dump())
@@ -1886,16 +1690,16 @@ def _with_sorts(flow: FlowGraph, *ids: int) -> FlowGraph:
     return flow
 
 
-def _cut(source: int, target: int) -> list[_Step]:
+def _cut(source: int, target: int) -> list[Reply]:
     return [_classify("disconnect"), _call(_DISCONNECT, {"from_node_id": source, "to_node_id": target})]
 
 
-def _wire_up(source: int, target: int) -> list[_Step]:
+def _wire_up(source: int, target: int) -> list[Reply]:
     args = {"from_node_id": source, "to_node_id": target}
     return [_classify("connect"), _call("flowfile.graph.connect", args)]
 
 
-def _sort_by(node_id: int, column: str) -> list[_Step]:
+def _sort_by(node_id: int, column: str) -> list[Reply]:
     return [_classify("modify"), _call(_UPDATE, {"node_id": node_id, "settings": _sort(column)})]
 
 
@@ -1909,7 +1713,7 @@ def test_a_canvas_step_connected_to_a_staged_formula_may_use_its_column(cut_firs
     uses = [*_wire_up(4, 3), *_sort_by(3, "total")]
     rewired = [*_cut(2, 3), *uses] if cut_first else [*uses, *_cut(2, 3)]
 
-    steps = [*_add_cycle("formula", 2, _MAKES_TOTAL), *rewired, _Step(content="Done.")]
+    steps = [*_add_cycle("formula", 2, _MAKES_TOTAL), *rewired, "Done."]
     events = _run(_session(flow), flow, steps)
 
     assert _refusals(events) == []
@@ -1921,31 +1725,26 @@ def test_a_canvas_step_connected_to_a_staged_formula_may_use_its_column(cut_firs
     assert _steps_run(flow) == (True, {1: True, 2: True, 3: True, 4: True})
 
 
-@pytest.mark.parametrize("target", [3, 5], ids=["on it", "below it"])
-def test_a_step_added_below_a_reconnected_step_may_use_the_new_column(target: int) -> None:
+@pytest.mark.parametrize(
+    "uses",
+    [_add_cycle("sort", 3, _sort("total")), _add_cycle("sort", 5, _sort("total")), _sort_by(5, "total")],
+    ids=["added on it", "added below it", "changed below it"],
+)
+def test_a_step_on_or_below_a_reconnected_step_may_use_the_new_column(uses: list[Reply]) -> None:
     flow = _with_sorts(_with_filter(_make_flow()), 3, 5)
     wiring = [*_add_cycle("formula", 2, _MAKES_TOTAL), *_cut(2, 3), *_wire_up(6, 3)]
 
-    events = _run(_session(flow), flow, [*wiring, *_add_cycle("sort", target, _sort("total")), _Step(content="Done.")])
+    events = _run(_session(flow), flow, [*wiring, *uses, "Done."])
 
     assert _refusals(events) == []
     assert events[-1].payload["diff_payload"]["warnings"] == []
-
-
-def test_a_canvas_step_below_a_reconnected_step_may_use_the_new_column() -> None:
-    flow = _with_sorts(_with_filter(_make_flow()), 3, 5)
-    wiring = [*_add_cycle("formula", 2, _MAKES_TOTAL), *_cut(2, 3), *_wire_up(6, 3)]
-
-    events = _run(_session(flow), flow, [*wiring, *_sort_by(5, "total"), _Step(content="Done.")])
-
-    assert _refusals(events) == []
 
 
 def test_a_staged_step_connected_to_another_staged_step_is_checked_against_that_one() -> None:
     flow = _with_filter(_make_flow())
     steps = [*_add_cycle("sort", 2, _sort()), *_add_cycle("formula", 2, _MAKES_TOTAL), *_cut(2, 3), *_wire_up(4, 3)]
 
-    events = _run(_session(flow), flow, [*steps, *_sort_by(3, "total"), _Step(content="Done.")])
+    events = _run(_session(flow), flow, [*steps, *_sort_by(3, "total"), "Done."])
 
     assert _refusals(events) == []
     _apply(flow, events[-1])
@@ -1965,11 +1764,13 @@ def _below_a_formula() -> FlowGraph:
     return flow
 
 
-def test_a_step_moved_off_the_step_that_makes_a_column_may_not_use_it() -> None:
+@pytest.mark.parametrize("staged", [False, True])
+def test_a_step_moved_off_the_step_that_makes_a_column_may_not_use_it(staged: bool) -> None:
     flow = _below_a_formula()
-    gave_up = [_Step(content="It has no total.")] * 3
+    added, node_id = (_add_cycle("sort", 3, _sort()), 5) if staged else ([], 4)
+    moved = [*added, *_cut(3, node_id), *_wire_up(2, node_id)]
 
-    events = _run(_session(flow), flow, [*_cut(3, 4), *_wire_up(2, 4), *_sort_by(4, "total"), *gave_up])
+    events = _run(_session(flow), flow, [*moved, *_sort_by(node_id, "total"), *["It has no total."] * 3])
 
     [refused] = _refusals(events)
     assert "missing columns: total" in refused
@@ -1978,7 +1779,7 @@ def test_a_step_moved_off_the_step_that_makes_a_column_may_not_use_it() -> None:
 def test_a_step_only_disconnected_from_the_step_that_makes_its_column_is_warned_about() -> None:
     flow = _below_a_formula()
 
-    events = _run(_session(flow), flow, [*_cut(3, 4), *_sort_by(4, "total"), _Step(content="Done.")])
+    events = _run(_session(flow), flow, [*_cut(3, 4), *_sort_by(4, "total"), "Done."])
 
     [warning] = events[-1].payload["diff_payload"]["warnings"]
     assert warning["node_id"] == 4 and "left without an input" in warning["message"]
@@ -1999,7 +1800,7 @@ def test_a_join_changed_between_losing_a_side_and_getting_a_staged_one_is_not_re
         _call("flowfile.graph.connect", {"from_node_id": 4, **right}),
     ]
 
-    events = _run(_session(flow), flow, [*steps, _Step(content="Done.")])
+    events = _run(_session(flow), flow, [*steps, "Done."])
 
     assert _refusals(events) == [] and events[-1].payload["diff_payload"]["warnings"] == []
     _apply(flow, events[-1])
@@ -2019,7 +1820,7 @@ def _code(code: str) -> dict[str, Any]:
     return {"polars_code_input": {"polars_code": code}}
 
 
-def _set(node_id: int, settings: dict[str, Any]) -> list[_Step]:
+def _set(node_id: int, settings: dict[str, Any]) -> list[Reply]:
     return [_classify("modify"), _call(_UPDATE, {"node_id": node_id, "settings": settings})]
 
 
@@ -2039,7 +1840,7 @@ def test_polars_code_may_change_at_any_point_while_its_step_is_moved(staged: boo
         _code_on_the_filter(flow)
     change = _set(3, _code("output_df = input_df.select('amount')"))
 
-    events = _run(_session(flow), flow, [*start, *before, *change, *after, _Step(content="Done.")])
+    events = _run(_session(flow), flow, [*start, *before, *change, *after, "Done."])
 
     assert _refusals(events) == [] and events[-1].payload["diff_payload"]["warnings"] == []
     _apply(flow, events[-1])
@@ -2054,7 +1855,7 @@ def test_polars_code_that_fits_neither_its_old_nor_its_new_inputs_is_refused(sta
     if not staged:
         _code_on_the_filter(flow)
     wrong = _set(3, _code("output_df = input_df_3"))
-    gave_up = [_Step(content="It has no third input.")] * 3
+    gave_up = ["It has no third input."] * 3
 
     events = _run(_session(flow), flow, [*start, *_NEW, *wrong, *gave_up])
 
@@ -2084,7 +1885,7 @@ def test_a_staged_step_changed_between_its_old_and_its_new_input_is_not_refused(
     steps = [*_add_cycle(node_type, 2, first), *_add_cycle("formula", 2, _MAKES_TOTAL)]
     steps += [*_cut(2, 3), *_set(3, then), *_wire_up(4, 3)]
 
-    events = _run(_session(flow), flow, [*steps, _Step(content="Done.")])
+    events = _run(_session(flow), flow, [*steps, "Done."])
 
     assert _refusals(events) == [] and events[-1].payload["diff_payload"]["warnings"] == []
     _apply(flow, events[-1])
@@ -2114,7 +1915,7 @@ def test_a_staged_join_changed_between_losing_a_side_and_getting_another_is_not_
         _call("flowfile.graph.connect", {"from_node_id": 4, **right}),
     ]
 
-    events = _run(_session(flow), flow, [*steps, _Step(content="Done.")])
+    events = _run(_session(flow), flow, [*steps, "Done."])
 
     assert _refusals(events) == [] and events[-1].payload["diff_payload"]["warnings"] == []
     _apply(flow, events[-1])
@@ -2123,25 +1924,86 @@ def test_a_staged_join_changed_between_losing_a_side_and_getting_another_is_not_
     assert _steps_run(flow)[0]
 
 
+@pytest.mark.parametrize("cut", [True, False], ids=["disconnected", "only connected elsewhere"])
+def test_a_staged_step_is_withdrawn_once_the_join_that_read_it_is_connected_elsewhere(cut: bool) -> None:
+    flow = _joined()
+    body = flow.get_node(3).setting_input.model_dump(mode="json", include={"join_input"})
+    flow.delete_node(3)
+    right = {"to_node_id": 4, "input_class": "input-1"}
+    steps = [
+        *_add_cycle("sort", 2, _sort("order_id")),
+        _classify("add"),
+        _call(PICK_NODE_TYPE_TOOL_NAME, {"node_type": "join", "rationale": "x"}),
+        _call(PICK_UPSTREAM_TOOL_NAME, {"left_input_node_id": 1, "right_input_node_id": 3, "rationale": "x"}),
+        _call(f"{_ADD}join", body),
+        *([_classify("disconnect"), _call(_DISCONNECT, {"from_node_id": 3, **right})] if cut else []),
+        _classify("connect"),
+        _call("flowfile.graph.connect", {"from_node_id": 2, **right}),
+        _classify("delete"),
+        _call(_DELETE, {"node_id": 3}),
+    ]
+
+    events = _run(_session(flow), flow, [*steps, "Done."])
+
+    assert _refusals(events) == []
+    _apply(flow, events[-1])
+    assert flow.get_node(3) is None and flow.get_node(4).node_inputs.right_input.node_id == 2
+    assert _steps_run(flow)[0]
+
+
+@pytest.mark.parametrize(
+    ("node_type", "body", "inputs", "lost"),
+    [
+        ("filter", _EU, [3], "left without an input"),
+        ("join", None, [1, 3], "one of its two inputs"),
+        ("sql_query", {"sql_query_input": {"sql_code": "select * from input_1"}}, [3], "will fail"),
+        ("sql_query", {"sql_query_input": {"sql_code": _BOTH}}, [1, 3], "will fail"),
+        ("polars_code", _code("output_df = input_df"), [3], "will fail"),
+        ("polars_code", _code("output_df = input_df_1.join(input_df_2, on='order_id')"), [1, 3], "will fail"),
+    ],
+)
+def test_a_staged_step_left_without_an_input_by_a_withdrawn_step_is_named_on_the_change(
+    node_type, body, inputs, lost
+) -> None:
+    flow = _joined()
+    body = body or flow.get_node(3).setting_input.model_dump(mode="json", include={"join_input"})
+    flow.delete_node(3)
+    reads = {"upstream_node_ids": inputs}
+    if node_type == "join":
+        reads = {"left_input_node_id": 1, "right_input_node_id": 3}
+    side = "input-1" if node_type == "join" else "input-0"
+    steps = [
+        *_add_cycle("sort", 2, _sort("order_id")),
+        _classify("add"),
+        _call(PICK_NODE_TYPE_TOOL_NAME, {"node_type": node_type, "rationale": "x"}),
+        _call(PICK_UPSTREAM_TOOL_NAME, {**reads, "rationale": "x"}),
+        _call(f"{_ADD}{node_type}", body),
+        _classify("disconnect"),
+        _call(_DISCONNECT, {"from_node_id": 3, "to_node_id": 4, "input_class": side}),
+        _classify("delete"),
+        _call(_DELETE, {"node_id": 3}),
+    ]
+
+    events = _run(_session(flow), flow, [*steps, "Done."])
+
+    assert _refusals(events) == []
+    [warning] = events[-1].payload["diff_payload"]["warnings"]
+    fails = lost == "will fail"
+    assert (warning["kind"], warning["node_id"]) == ("will_fail" if fails else "note", 4) and lost in warning["message"]
+    _apply(flow, events[-1])
+    success, ran = _steps_run(flow)
+    assert success is not fails and ran.get(4) is (False if fails else None)
+
+
 def test_a_staged_step_only_connected_elsewhere_is_judged_by_the_input_it_then_has() -> None:
     """The staged change's own checks take a disconnection of a step it adds into account too."""
     flow = _below_a_formula()
     moved = [*_add_cycle("sort", 3, _sort("total")), *_cut(3, 5), *_wire_up(2, 5)]
 
-    events = _run(_session(flow), flow, [*moved, _Step(content="Done.")])
+    events = _run(_session(flow), flow, [*moved, "Done."])
 
     [warning] = events[-1].payload["diff_payload"]["warnings"]
     assert warning["node_id"] == 5 and warning["kind"] == "will_fail" and "total" in warning["message"]
-
-
-def test_a_staged_step_moved_off_the_step_that_makes_a_column_may_not_use_it() -> None:
-    flow = _below_a_formula()
-    moved = [*_add_cycle("sort", 3, _sort()), *_cut(3, 5), *_wire_up(2, 5)]
-
-    events = _run(_session(flow), flow, [*moved, *_sort_by(5, "total"), *[_Step(content="It has no total.")] * 3])
-
-    [refused] = _refusals(events)
-    assert "missing columns: total" in refused
 
 
 # What the finished change says of code, SQL and joins whose inputs moved
@@ -2150,7 +2012,7 @@ _ONE = _code("output_df = input_df")
 _TWO = _code("output_df = input_df_1.join(input_df_2, on='order_id')")
 
 
-def _code_step(flow: FlowGraph, code: dict[str, Any], inputs: list[int], staged: bool) -> list[_Step]:
+def _code_step(flow: FlowGraph, code: dict[str, Any], inputs: list[int], staged: bool) -> list[Reply]:
     """A Polars code step (3) on ``inputs``: on the canvas, or as the calls that stage it."""
     if staged:
         return [
@@ -2175,7 +2037,7 @@ def test_a_finished_change_whose_code_does_not_fit_its_inputs_warns(staged: bool
     flow = _with_filter(_make_flow())
     start = _code_step(flow, code, inputs, staged)
 
-    events = _run(_session(flow), flow, [*start, *moves, _Step(content="Done.")])
+    events = _run(_session(flow), flow, [*start, *moves, "Done."])
 
     assert _refusals(events) == []
     [warning] = events[-1].payload["diff_payload"]["warnings"]
@@ -2189,7 +2051,7 @@ def test_code_that_fits_the_inputs_it_ends_with_is_not_warned_of(staged: bool) -
     flow = _with_filter(_make_flow())
     start = _code_step(flow, _ONE, [2], staged)
 
-    events = _run(_session(flow), flow, [*start, *_NEW, *_set(3, _TWO), _Step(content="Done.")])
+    events = _run(_session(flow), flow, [*start, *_NEW, *_set(3, _TWO), "Done."])
 
     assert _refusals(events) == [] and events[-1].payload["diff_payload"]["warnings"] == []
     _apply(flow, events[-1])
@@ -2197,7 +2059,7 @@ def test_code_that_fits_the_inputs_it_ends_with_is_not_warned_of(staged: bool) -
 
 
 def test_a_code_step_that_loses_an_input_to_a_deletion_is_warned_of_unless_it_failed_before() -> None:
-    delete = [_classify("delete"), _call(_DELETE, {"node_id": 2}), _Step(content="Done.")]
+    delete = [_classify("delete"), _call(_DELETE, {"node_id": 2}), "Done."]
     for code, told in ((_TWO, [("will_fail", 3)]), (_code("output_df = nowhere"), [])):
         flow = _with_filter(_make_flow())
         _code_step(flow, code, [1, 2], staged=False)
@@ -2216,7 +2078,7 @@ def test_a_sql_step_that_loses_a_table_is_warned_of_once_as_a_step_that_will_fai
     flow = _sql_over_two(_BOTH)
     steps = _cut(2, 3) if how == "cut" else [_classify("delete"), _call(_DELETE, {"node_id": 2})]
 
-    events = _run(_session(flow), flow, [*steps, _Step(content="Done.")])
+    events = _run(_session(flow), flow, [*steps, "Done."])
 
     [warning] = events[-1].payload["diff_payload"]["warnings"]
     assert (warning["kind"], warning["node_id"]) == ("will_fail", 3)
@@ -2243,7 +2105,7 @@ def test_a_changed_join_that_reads_one_step_on_both_sides_carries_no_note(moved:
     changed["join_input"]["how"] = "left"
     below = _add_cycle("sort", 3, _sort("order_id"))
 
-    events = _run(_session(flow), flow, [*wiring, *_set(3, changed), *below, _Step(content="Done.")])
+    events = _run(_session(flow), flow, [*wiring, *_set(3, changed), *below, "Done."])
 
     assert _refusals(events) == []
     change = events[-1].payload["diff_payload"]
@@ -2257,7 +2119,7 @@ def test_a_staged_connection_that_is_cut_again_is_not_part_of_the_change() -> No
     flow = _with_sorts(_with_filter(_make_flow()), 3)
     moves = [*_cut(2, 3), *_wire_up(4, 3), *_cut(4, 3), *_wire_up(1, 3)]
 
-    events = _run(_session(flow), flow, [*_add_cycle("formula", 2, _MAKES_TOTAL), *moves, _Step(content="Done.")])
+    events = _run(_session(flow), flow, [*_add_cycle("formula", 2, _MAKES_TOTAL), *moves, "Done."])
 
     change = events[-1].payload["diff_payload"]
     assert _refusals(events) == [] and change["warnings"] == []

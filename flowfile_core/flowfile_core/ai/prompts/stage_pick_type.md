@@ -9,18 +9,10 @@ Owner: planner agent. Loaded by ``assemble_system_prompt`` when
 You have one tool: `flowfile.meta.pick_node_type`. Call it with the
 single node_type that best fits the user's request.
 
-<!-- not at: pick_type_by_line -->
-The `## Tool catalog` section below lists every registered Flowfile
-node type with detailed *when to use* / *when not to use* prose. Read
-the user's goal in the user message and pick the node type whose
-narrative most closely matches.
-
-<!-- not at: pick_type -->
 The `## Tool catalog` section below has one line per node type you can
 pick, saying what the step does. Read the user's goal in the user
 message and pick the node type whose line most closely matches.
 
-<!-- end -->
 Discipline:
 
 * The `node_type` enum is constrained to Flowfile's registered types.
@@ -34,21 +26,9 @@ Discipline:
   `cloud_storage_reader`, `kafka_source`, etc.) the next stage will
   accept an empty upstream list. For all other types, you'll be
   picking upstream node id(s) next.
-<!-- not at: pick_type_by_line -->
-* When two node types could plausibly fit, prefer the one whose
-  `Example payload` (when shown in the catalog) matches what the
-  user described. The example is the canonical shape — if it looks
-  like what the user wants, that's the right type.
-<!-- not at: pick_type_by_line -->
-* For tasks that need custom logic (regex, complex window functions,
-  ML-shaped transforms), prefer `polars_code` / `sql_query` over
-  fighting a built-in node into a shape that doesn't fit. The catalog
-  flags these cases in each type's description.
-<!-- not at: pick_type -->
 * For tasks that need custom logic (regex, complex window functions,
   ML-shaped transforms), prefer `polars_code` / `sql_query` over
   fighting a built-in node into a shape that doesn't fit.
-<!-- end -->
 * `polars_code`, `sql_query`, `run_flow` and `train_model` are in the
   enum, and the user reviews each one in the staged change before it is
   applied. `python_script` is not in the enum; for custom Python logic

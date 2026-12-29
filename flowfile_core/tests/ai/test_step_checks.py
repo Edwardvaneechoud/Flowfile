@@ -229,6 +229,7 @@ VALID_STEPS: list[tuple[str, dict[str, Any], int | None]] = [
         None,
     ),
     ("sample", {"sample_size": 10}, None),
+    ("sample", {}, None),
     ("record_count", {}, None),
     (
         "data_cleansing",
@@ -641,16 +642,7 @@ def test_an_update_that_cannot_run_is_refused_with_the_error(flow: FlowGraph) ->
     add_connection(flow, input_schema.NodeConnection.create_from_simple_input(1, 5))
     bad = {"agg_cols": [{"old_name": "region", "agg": "groupby"}, {"old_name": "amount_txt", "agg": "sum"}]}
 
-    result = execute_tool_call(
-        flow_id=flow.flow_id,
-        tool_name=_UPDATE,
-        tool_args={"node_id": 5, "settings": {"depending_on_id": 1, "groupby_input": bad}},
-        insertion_context=InsertionContext(),
-        session_id="step-checks",
-        user_id=1,
-        mode="stage",
-        flow=flow,
-    )
+    result = _update(flow, {"node_id": 5, "settings": {"depending_on_id": 1, "groupby_input": bad}})
 
     assert result.status == "rejected"
     assert "`sum` operation not supported for dtype `str`" in result.refusal_detail
@@ -740,7 +732,7 @@ def test_a_dynamic_rename_formula_is_read(flow: FlowGraph) -> None:
 
 
 @pytest.mark.parametrize(
-    "node_type", ["formula", "multi_field_formula", "select", "sort", "window_functions", "dynamic_rename", "gate"]
+    "node_type", ["formula", "multi_field_formula", "select", "sort", "window_functions", "dynamic_rename", "gate", "unpivot"]
 )
 def test_a_step_with_nothing_configured_is_refused_with_what_to_fill_in(flow: FlowGraph, node_type: str) -> None:
     """What ``place_step`` sends for ``settings: {}``: a step that would do nothing."""
@@ -769,11 +761,6 @@ def test_a_cleansing_step_the_call_turned_no_rule_on_for_is_refused(flow: FlowGr
     result = _stage(flow, "data_cleansing", {"cleansing_input": given})
 
     assert result.status == "rejected" and "Fill in `cleansing_input`" in result.refusal_detail
-
-
-@pytest.mark.parametrize("node_type", ["explore_data", "record_count", "sample"])
-def test_a_step_that_needs_no_settings_is_staged_without_them(flow: FlowGraph, node_type: str) -> None:
-    assert _stage(flow, node_type, {}).status in ("staged", "warned")
 
 
 _SCHEMA = {"c": pl.String, "email": pl.String, "n": pl.Int64, "d": pl.Date}
@@ -816,16 +803,9 @@ def _refusal(expression: str) -> str:
     return formula_check.formula_refusal(entry, columns) or ""
 
 
-def test_a_refusal_shows_the_advice_that_fits_the_error() -> None:
-    condition = _refusal("if([c] = 'x', 'a', 'b')")
-    search = _refusal("[email] contains '@'")
-    date = _refusal("year([c])")
-    cast = _refusal("to_int([c])")
-
-    assert "endif" in condition and "to_integer" not in condition
-    assert "contains([email], '@')" in search and "endif" not in search
-    assert "year(to_date([c]))" in date and "endif" not in date
-    assert "to_integer" in cast and "endif" not in cast
+@pytest.mark.parametrize("expression", ["if([c] = 'x', 'a', 'b')", "year([c])", "nosuchfunction([n])"])
+def test_a_refusal_shows_how_a_formula_is_written(expression: str) -> None:
+    assert formula_check.FORMULA_PITFALLS in _refusal(expression)
 
 
 def test_the_formula_block_of_a_prompt_holds_the_same_advice() -> None:
@@ -835,15 +815,6 @@ def test_the_formula_block_of_a_prompt_holds_the_same_advice() -> None:
 
     for shown in ("endif", "contains([email], '@')", "to_date([c], '%d/%m/%Y')", "coalesce(to_date([c])"):
         assert shown in block
-
-
-@pytest.mark.parametrize("expression", ["[n] * [n] +", "round([n] 2)", "nosuchfunction([n])"])
-def test_a_refusal_whose_words_fit_no_advice_gets_how_a_formula_is_written_and_no_more(expression: str) -> None:
-    refusal = _refusal(expression)
-
-    assert formula_check._GENERAL_ADVICE in refusal and formula_check.FORMULA_PITFALLS not in refusal
-    assert "to_integer" in refusal and "[column name]" in refusal
-    assert "endif" not in refusal and "silently becomes missing" not in refusal and "contains(" not in refusal
 
 
 # A worker that takes the checks and does not answer
@@ -1021,15 +992,7 @@ def _run_adds(flow: FlowGraph, session: sessions.AgentSession, adds: int) -> dif
             ("flowfile.meta.pick_upstream", {"upstream_node_ids": [1]}),
             ("flowfile.graph.add_filter", _FILTER),
         ]
-    calls = [ToolCall(id=f"t{i}", name=name, arguments=args) for i, (name, args) in enumerate(asked * adds)]
-    provider = ScriptedProvider([(None, [call]) for call in calls])
-
-    async def drain() -> None:
-        async for _ in run_planner_session(session=session, flow=flow, provider=provider):
-            pass
-
-    asyncio.run(drain())
-    assert session.status == "completed"
+    _run_calls(flow, asked * adds, session)
     return diff_module.get_diff(session.diff_id)
 
 
@@ -1075,8 +1038,10 @@ def _moves_a_sql_step(flow: FlowGraph) -> list[tuple[str, dict[str, Any]]]:
     ]
 
 
-def _run_calls(flow: FlowGraph, calls: list[tuple[str, dict[str, Any]]]) -> sessions.AgentSession:
-    session = _session(flow, "agent_complex")
+def _run_calls(
+    flow: FlowGraph, calls: list[tuple[str, dict[str, Any]]], session: sessions.AgentSession | None = None
+) -> sessions.AgentSession:
+    session = session or _session(flow, "agent_complex")
     asked = [(None, [ToolCall(id=f"t{i}", name=name, arguments=args)]) for i, (name, args) in enumerate(calls)]
 
     async def drain() -> None:

@@ -189,8 +189,8 @@ const stepRef = (nodeId: number): string => {
   if (!added) return stepText(canvasStep(nodeId), formatNodeRef(nodeId));
   const twins = props.diff.additions.filter((add) => add.node_type === added.node_type);
   if (twins.length === 1) return typeName(added.node_type);
-  const labels = twins.map((add) => stepLabel(add.node_type, add.settings));
-  const label = stepLabel(added.node_type, added.settings);
+  const labels = twins.map((add) => stepLabel(add.node_type, add.settings, add.label));
+  const label = stepLabel(added.node_type, added.settings, added.label);
   return label && labels.filter((other) => other === label).length === 1
     ? stepText({ type: typeName(added.node_type), name: label }, "")
     : formatNodeRef(nodeId);
@@ -241,13 +241,13 @@ interface StepRow {
 }
 
 const additionRules = computed(() =>
-  props.diff.additions.map((add) => stepRules(add.node_type, add.settings)),
+  props.diff.additions.map((add) => stepRules(add.node_type, add.settings, add.label)),
 );
 /** A changed step's rules before and after; null when they are not told in words or are the same. */
 const ruleChanges = computed(() =>
   props.diff.modifications.map((mod) => {
-    const before = stepRules(mod.node_type, mod.old_settings);
-    const after = stepRules(mod.node_type, mod.new_settings);
+    const before = stepRules(mod.node_type, mod.old_settings, mod.old_label);
+    const after = stepRules(mod.node_type, mod.new_settings, mod.label);
     return after.length === 0 || before.join("\n") === after.join("\n") ? null : { before, after };
   }),
 );
@@ -255,9 +255,11 @@ const ruleChanges = computed(() =>
 /** "Settings changed: by net_revenue", or only what changed when the step's label stays the same. */
 const modificationPlace = (mod: ModificationItem, onCanvas: boolean): string => {
   const what = changeText(mod.old_settings, mod.new_settings);
-  const label = stepLabel(mod.node_type, mod.new_settings);
+  const label = stepLabel(mod.node_type, mod.new_settings, mod.label);
   const now =
-    what !== "Moved on the canvas" && label && label !== stepLabel(mod.node_type, mod.old_settings)
+    what !== "Moved on the canvas" &&
+    label &&
+    label !== stepLabel(mod.node_type, mod.old_settings, mod.old_label)
       ? `${what}: ${label}`
       : what;
   return onCanvas ? now : `Step #${mod.node_id}. ${now}`;
@@ -269,7 +271,7 @@ const additionRows = computed<StepRow[]>(() =>
     return {
       key: `add-${idx}`,
       name: typeName(add.node_type),
-      description: stepLabel(add.node_type, add.settings),
+      description: stepLabel(add.node_type, add.settings, add.label),
       place: additionPlace(add),
       image: templates.value.get(add.node_type)?.image ?? null,
       badge: columnBadge(before, add.predicted_output_schema),
@@ -285,7 +287,8 @@ const modificationRows = computed<StepRow[]>(() =>
     return {
       key: `mod-${idx}`,
       name: step?.type ?? typeName(mod.node_type),
-      description: step?.name ?? (step ? null : stepLabel(mod.node_type, mod.old_settings)),
+      description:
+        step?.name ?? (step ? null : stepLabel(mod.node_type, mod.old_settings, mod.old_label)),
       place: modificationPlace(mod, step !== null),
       image: templates.value.get(mod.node_type)?.image ?? canvasImage(mod.node_id),
       badge: { text: "Changed", tone: "change" },

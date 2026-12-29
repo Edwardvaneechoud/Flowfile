@@ -1,6 +1,4 @@
-// A staged step's settings in plain words: the short label the canvas would show above it, and its
-// rules one per line.
-import { plural } from "../../utils/text";
+// A staged step in plain words: the label core writes for it, as the canvas shows it, and its rules one per line.
 
 type Fields = Record<string, unknown>;
 
@@ -16,11 +14,6 @@ const listed = (items: string[], limit = 3): string =>
   items.length > limit
     ? `${items.slice(0, limit).join(", ")} and ${items.length - limit} more`
     : items.join(", ");
-
-const short = (value: string, max = 60): string =>
-  value.length > max ? `${value.slice(0, max - 1)}…` : value;
-
-const fileName = (path: string): string => path.split(/[\\/]/).filter(Boolean).pop() ?? path;
 
 const OPERATORS: Record<string, string> = {
   equals: "=",
@@ -75,13 +68,6 @@ const sortRules = (value: unknown): string[] =>
       : [],
   );
 
-const joinKeys = (settings: Fields): string[] =>
-  rows(record(settings.join_input).join_mapping).map((keys) => {
-    const left = text(keys.left_col);
-    const right = text(keys.right_col) || left;
-    return left === right ? left : `${left} = ${right}`;
-  });
-
 const AGGREGATIONS: Record<string, string> = {
   mean: "average",
   n_unique: "number of different values",
@@ -93,16 +79,16 @@ const AGGREGATIONS: Record<string, string> = {
 const measure = (agg: string, column: string): string =>
   `${AGGREGATIONS[agg] ?? agg.replace(/_/g, " ")} of ${column}`;
 
-const groupParts = (settings: Fields): { by: string[]; measures: string[]; named: string[] } => {
+const groupParts = (settings: Fields): { by: string[]; named: string[] } => {
   const cols = rows(record(settings.groupby_input).agg_cols);
-  const measures = cols.filter((col) => col.agg !== "groupby");
-  const said = (col: Fields) => measure(text(col.agg), text(col.old_name));
   return {
     by: cols.filter((col) => col.agg === "groupby").map((col) => text(col.old_name)),
-    measures: measures.map(said),
-    named: measures.map((col) =>
-      text(col.new_name) ? `${text(col.new_name)}: ${said(col)}` : said(col),
-    ),
+    named: cols
+      .filter((col) => col.agg !== "groupby")
+      .map((col) => {
+        const said = measure(text(col.agg), text(col.old_name));
+        return text(col.new_name) ? `${text(col.new_name)}: ${said}` : said;
+      }),
   };
 };
 
@@ -161,120 +147,20 @@ const windowRules = (settings: Fields): string[] =>
     return `${text(fn.new_column_name)}: ${said}`;
   });
 
-const catalogName = (input: Fields): string =>
-  text(input.catalog_full_table_name) || text(input.catalog_table_name) || text(input.table_name);
-
-/** The label the canvas would show for these settings, in words; null when they say nothing to show. */
-const labelFrom = (nodeType: string, settings: Fields): string => {
-  switch (nodeType) {
-    case "read": {
-      const file = record(settings.received_file);
-      return fileName(text(file.path) || text(file.name)) || text(file.name);
-    }
-    case "output": {
-      const output = record(settings.output_settings);
-      return fileName(text(output.name) || text(output.path));
-    }
-    case "manual_input": {
-      const cols = rows(record(settings.raw_data_format).columns).map((col) => text(col.name));
-      return cols.length > 0 ? listed(cols, 5) : "";
-    }
-    case "catalog_reader":
-      return catalogName(settings);
-    case "catalog_writer":
-      return catalogName(record(settings.catalog_write_settings));
-    case "filter":
-      return short(filterRule(settings), 80);
-    case "formula": {
-      const made = formulaEntries(settings).flatMap(({ name }) => (name ? [name] : []));
-      return listed([...new Set(made)]);
-    }
-    case "multi_field_formula": {
-      const input = record(settings.multi_field_formula_input);
-      const formula = text(input.formula);
-      return formula ? `${short(formula)} on ${columnsOf(input)}` : "";
-    }
-    case "sort": {
-      const by = rows(settings.sort_input).flatMap((s) =>
-        text(s.column) ? [`${text(s.column)}${descending(s.how) ? " (high to low)" : ""}`] : [],
-      );
-      return by.length > 0 ? `by ${listed(by)}` : "";
-    }
-    case "join":
-    case "fuzzy_match": {
-      const how = text(record(settings.join_input).how) || "inner";
-      const keys = joinKeys(settings);
-      const kind = nodeType === "join" ? `${how} join` : `${how} match`;
-      return keys.length > 0 ? `${kind} on ${listed(keys)}` : kind;
-    }
-    case "group_by": {
-      const { by, measures } = groupParts(settings);
-      const parts = [by.length > 0 ? `by ${listed(by)}` : "", listed(measures)];
-      return parts.filter(Boolean).join(": ");
-    }
-    case "select": {
-      const { kept, renamed, dropped, retyped } = selectParts(settings);
-      const parts = [
-        renamed.length > 0 ? `rename ${listed(renamed)}` : "",
-        dropped.length > 0 ? `drop ${listed(dropped)}` : "",
-        retyped.length > 0 ? `change ${listed(retyped)}` : "",
-      ].filter(Boolean);
-      return parts.length > 0 ? parts.join("; ") : kept.length > 0 ? `keep ${listed(kept)}` : "";
-    }
-    case "unique": {
-      const cols = names(record(settings.unique_input).columns);
-      return cols.length > 0 ? `one row per ${listed(cols)}` : "no repeated rows";
-    }
-    case "pivot": {
-      const input = record(settings.pivot_input);
-      if (!text(input.pivot_column)) return "";
-      return `${text(input.value_col)} per ${text(input.pivot_column)}`;
-    }
-    case "unpivot": {
-      const cols = names(record(settings.unpivot_input).value_columns);
-      return cols.length > 0 ? listed(cols) : "";
-    }
-    case "sample":
-      if (settings.sample_method === "random_fraction") {
-        return `${String(settings.fraction)}% of the rows, at random`;
-      }
-      return typeof settings.sample_size === "number"
-        ? `${settings.sample_method === "random" ? "" : "first "}${plural(settings.sample_size, "row")}${
-            settings.sample_method === "random" ? ", at random" : ""
-          }`
-        : "";
-    case "record_id":
-      return text(record(settings.record_id_input).output_column_name);
-    case "text_to_rows":
-      return text(record(settings.text_to_rows_input).column_to_split);
-    case "window_functions":
-      return listed(
-        rows(record(settings.window_input).window_functions).map((fn) => text(fn.new_column_name)),
-      );
-    case "data_cleansing": {
-      const rules = cleansingRules(settings);
-      return rules.length > 0
-        ? `${listed(rules)} on ${columnsOf(record(settings.cleansing_input))}`
-        : "";
-    }
-    default:
-      return "";
-  }
-};
-
-/** What a step is called after its type's name: its own description, else its settings in a few words. */
+/** What a step is called after its type's name: its own description, else core's label, else its first rule. */
 export function stepLabel(
   nodeType: string,
   settings: Record<string, unknown> | null | undefined,
+  label = "",
 ): string | null {
-  const fields = record(settings);
-  return text(fields.description) || labelFrom(nodeType, fields) || null;
+  return text(record(settings).description) || label || stepRules(nodeType, settings)[0] || null;
 }
 
-/** A step's rules in full, one per line; empty for a type whose settings are not told in words. */
+/** A step's rules in full, one per line; core's label for a type with no rules of its own, nothing for code. */
 export function stepRules(
   nodeType: string,
   settings: Record<string, unknown> | null | undefined,
+  label = "",
 ): string[] {
   const fields = record(settings);
   const lines = (): string[] => {
@@ -295,9 +181,6 @@ export function stepRules(
       }
       case "sort":
         return sortRules(fields.sort_input);
-      case "join":
-      case "fuzzy_match":
-        return [labelFrom(nodeType, fields)];
       case "group_by": {
         const { by, named } = groupParts(fields);
         return [by.length > 0 ? `One row per ${by.join(", ")}` : "One row", ...named];
@@ -310,16 +193,6 @@ export function stepRules(
           ...retyped.map((line) => `Changes ${line}`),
         ];
         return changes.length > 0 ? changes : kept.length > 0 ? [`Keeps ${kept.join(", ")}`] : [];
-      }
-      case "unique": {
-        const input = record(fields.unique_input);
-        const keeps: Record<string, string> = {
-          first: "Keeps the first row of each",
-          last: "Keeps the last row of each",
-          any: "Keeps one row of each, whichever comes",
-          none: "Drops every row that repeats",
-        };
-        return [labelFrom(nodeType, fields), keeps[text(input.strategy)] ?? ""];
       }
       case "pivot": {
         const input = record(fields.pivot_input);
@@ -354,8 +227,12 @@ export function stepRules(
         const on = columnsOf(record(fields.cleansing_input));
         return cleansingRules(fields).map((rule) => `${rule} (${on})`);
       }
+      case "polars_code":
+      case "python_script":
+      case "sql_query":
+        return [];
       default:
-        return [labelFrom(nodeType, fields)];
+        return [label];
     }
   };
   return lines().filter(Boolean);

@@ -1,5 +1,5 @@
 """How many characters each AI place sends in its first request and a staged run in its later ones, on a small flow,
-after a long chat and over a wide source, and how few different starts two places have.
+after a long chat and over a wide source.
 
 The real routes and message builders run for one small flow; litellm is a stub, so no model is called and no worker is
 needed. A size is what the provider gets: every message and the tool list, in characters.
@@ -67,11 +67,6 @@ class _Sent:
     @property
     def size(self) -> int:
         return sum(len(json.dumps(part, ensure_ascii=False)) for part in (self.messages, self.tools))
-
-    @property
-    def start(self) -> str:
-        """What a provider can reuse from one request to the next: the system message and the tool list."""
-        return json.dumps([self.messages[0], self.tools], ensure_ascii=False)
 
     @property
     def offered(self) -> list[str]:
@@ -313,24 +308,3 @@ def test_the_request_of_a_place_stays_under_its_ceiling(world: _World, place: st
     size = send(world).size
 
     assert size <= ceiling, f"{place} sends {size:,} characters, over its ceiling of {ceiling:,}"
-
-
-def test_two_places_a_person_uses_most_have_few_fixed_starts(world: _World) -> None:
-    """The system message and the tool list open each request, and a provider reuses them only when they are the same.
-    The quick path has one for an empty canvas and one for this flow, whatever is asked; the fallback has one, whatever
-    steps the hand-over named (``ai/tools/step_menu.py``)."""
-    quick, handed = [_quick_on_an_empty_canvas(world), world.agent("make a table of three regions")], []
-    world.flow()
-    for asked in (_ADD_SHARE, "keep the paid orders", "rename amount to total", "why are there two rows?"):
-        quick.append(world.agent(asked))
-    for asked, *steps in (
-        ("stack last year under it", "union"),
-        ("run it only on Mondays", "gate"),
-        ("match the names that are only similar", "fuzzy_match", "read"),
-        ("clean the names in code", "polars_code", "data_cleansing"),
-    ):
-        handed.append(world.fallback(asked, *steps))
-
-    assert not any(call.tools for call in quick) and all("place_step" in call.offered for call in handed)
-    assert len({call.start for call in quick}) == 2
-    assert len({call.start for call in handed}) == 1

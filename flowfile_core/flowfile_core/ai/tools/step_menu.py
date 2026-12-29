@@ -18,7 +18,7 @@ gets the step's description with the reason (:func:`help_after`), unless the cal
 
 The staged path chooses a step's type in a call of its own, and that call reads one line per type too
 (:func:`pick_lines`): the stage that fills in the settings gets the chosen type's long description. The long
-descriptions of every type were most of its 48,000 characters. :data:`PICK_BY_LINE` turns that off.
+descriptions of every type were most of its 48,000 characters.
 """
 
 from __future__ import annotations
@@ -29,6 +29,7 @@ from collections.abc import Mapping, Sequence
 from typing import Any, Final
 
 from flowfile_core.ai.providers.base import ToolCall, ToolSpec
+from flowfile_core.ai.tools.classification import classify_node_type
 from flowfile_core.ai.tools.schema_ops import DESCRIBE_STEP
 
 PLACE_STEP: Final[str] = "flowfile.graph.place_step"
@@ -69,10 +70,6 @@ _ABOUT: Final[dict[str, str]] = {
     "gate": "Let the data through only while a condition holds, else skip the steps after it.",
 }
 """Lines for the steps whose long description does not start with what they do."""
-
-PICK_BY_LINE: bool = True
-"""Whether the pick-type call of the staged path gets one line per step type, with the long description of the types
-the flow holds or the plan names; off, it gets the long description of every type."""
 
 _PICK_ABOUT: Final[dict[str, str]] = {
     **_ABOUT,
@@ -289,6 +286,11 @@ def custom_inputs(node_type: str | None) -> int | None:
 
     template = node_dict.get(node_type) if node_type and _is_custom(node_type) else None
     return None if template is None or template.multi else template.input
+
+
+def is_source(node_type: str) -> bool:
+    """Whether a step takes no input: a built-in source, or an installed custom node without inputs."""
+    return classify_node_type(node_type) == "source" or custom_inputs(node_type) == 0
 
 
 def _as_object(settings: Any) -> dict[str, Any]:
@@ -579,24 +581,3 @@ def help_after(tool_name: str, told: Sequence[str | None], whole: frozenset[str]
     if _told(node_type, told):
         return None
     return describe(node_type)
-
-
-__all__ = [
-    "DESCRIBE_STEP",
-    "IN_FULL",
-    "PLACE_STEP",
-    "as_add",
-    "custom_inputs",
-    "custom_update",
-    "describe",
-    "form_refusal",
-    "held",
-    "help_after",
-    "inputs_refusal",
-    "is_scoped",
-    "kernel_refusal",
-    "named",
-    "pick_lines",
-    "whole_for",
-    "with_menu",
-]

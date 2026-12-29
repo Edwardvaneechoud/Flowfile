@@ -58,7 +58,7 @@ def test_the_facts_show_ranges_text_dates_spaces_and_repeats(flow, files):
     assert "discount_pct (Int64): 0 to 25; only 0, 5, 25, 10; no value repeats" in text
     assert 'when (String): only "2026-01-02", "03/01/2026", "2026-01-05"' in text and "1 missing" in text
     assert '"  Ann"' in text
-    assert facts.repeats(["customer_id"]) == 1 and facts.repeats(["discount_pct"]) == 0
+    assert facts.repeats("customer_id") == 1 and facts.repeats("discount_pct") == 0
 
 
 def test_without_values_only_names_and_types_are_written(flow, files):
@@ -137,16 +137,6 @@ def _joined(flow: FlowGraph, files, left: int, right: int, left_key: str = "cust
     )
 
 
-def test_a_join_on_a_key_that_repeats_on_both_sides_warns_and_names_the_look_up(flow, files):
-    _read(flow, 1, files["orders"])
-    _read(flow, 2, files["customers"])
-    proposed = _joined(flow, files, 1, 2)
-    diff_checks.add_warnings(proposed, flow, 1)
-    [warning] = proposed.warnings
-    assert warning.kind == "join_repeats" and warning.node_id == 9
-    assert "customers.csv" in warning.message or "orders.csv" in warning.message
-
-
 def test_a_join_whose_look_up_is_made_unique_first_does_not_warn(flow, files):
     _read(flow, 1, files["orders"])
     _read(flow, 2, files["customers"])
@@ -199,7 +189,8 @@ def test_which_joins_warn(flow, tmp_path, left, right, warned):
         _read(flow, node_id, str(tmp_path / f"{name}.csv"))
     proposed = _joined(flow, {}, 1, 2, left_key="id")
     diff_checks.add_warnings(proposed, flow, 1)
-    assert [w.kind for w in proposed.warnings] == (["join_repeats"] if warned else [])
+    assert [(w.kind, w.node_id) for w in proposed.warnings] == ([("join_repeats", 9)] if warned else [])
+    assert all("left.csv" in w.message or "right.csv" in w.message for w in proposed.warnings)
 
 
 def test_a_small_key_that_repeats_is_said_to_repeat(flow, tmp_path):
@@ -247,7 +238,7 @@ def test_a_duration_column_hides_no_fact_of_its_source_and_the_join_still_warns(
     files["customers"] = _with_lead_time(tmp_path / "lead.parquet", hours.cast(pl.Duration("ms")))
     facts = _facts(flow, files["customers"])
     text = "\n".join(source_facts.facts_lines("customers", facts, values=True))
-    assert facts.repeats(["id"]) == 1
+    assert facts.repeats("id") == 1
     assert "odd (Duration): 1h to 3h; only 1h, 2h, 3h; no value repeats; 1 missing" in text
     _read(flow, 1, files["orders"])
     _read(flow, 2, files["customers"])
@@ -259,14 +250,14 @@ def test_a_duration_column_hides_no_fact_of_its_source_and_the_join_still_warns(
 def test_an_extension_column_hides_no_fact_of_its_source(flow, tmp_path):
     points = pl.Series([b"a", b"b", b"c", None]).cast(pl.Extension("test.point", pl.Binary, ""))
     facts = _facts(flow, _with_lead_time(tmp_path / "points.parquet", points))
-    assert facts.repeats(["id"]) == 1 and facts.column("note").missing == 1
+    assert facts.repeats("id") == 1 and facts.column("note").missing == 1
     assert facts.column("odd").missing == 1 and facts.column("odd").values == ()
 
 
 def test_only_counts_are_read_when_a_value_cannot_be_worked_out(flow, files, monkeypatch):
     monkeypatch.setattr(source_facts, "_text", lambda value, dtype: value.str.to_date("%Y", strict=True))
     facts = _facts(flow, files["customers"])
-    assert facts.rows == 3 and facts.repeats(["id"]) == 1
+    assert facts.rows == 3 and facts.repeats("id") == 1
     assert facts.column("id").values == () and facts.column("id").low is None
 
 

@@ -61,12 +61,10 @@ const OTHER_CHART = /\b(line|area|pie|donut|doughnut|scatter|bubble)[ -]?(chart|
 export const chartNote = (
   task: Pick<AssistantTask, "question">,
   chart: AnswerChart | null,
-): string => {
-  const asked = OTHER_CHART.exec(task.question ?? "")?.[1].toLowerCase();
-  if (!asked || (chart?.kind === "line" && asked === "line")) return "";
-  if (chart?.kind !== "bar") return "";
-  return "Only bars are possible here.";
-};
+): string =>
+  OTHER_CHART.test(task.question ?? "") && chart?.kind === "bar"
+    ? "Only bars are possible here."
+    : "";
 
 /** What an ask sent, in the one shape every AI place uses; null for a profile's older shape. */
 export function sentOf(task: AssistantTask): Sent | null {

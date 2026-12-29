@@ -89,10 +89,9 @@ class SourceFacts:
     def column(self, name: str) -> ColumnFacts | None:
         return next((c for c in self.columns if c.name == name), None)
 
-    def repeats(self, keys: Sequence[str]) -> int:
-        """How many rows hold a value of the one key column that another row holds too, at least; 0 when none does or
-        it cannot be told (more than one key, an unknown column)."""
-        found = self.column(keys[0]) if len(keys) == 1 else None
+    def repeats(self, key: str) -> int:
+        """How many rows hold a value of ``key`` that another row holds too, at least; 0 also for an unknown column."""
+        found = self.column(key)
         return max(self.rows - found.missing - found.different, 0) if found else 0
 
 
@@ -549,18 +548,3 @@ def facts_lines(label: str, facts: SourceFacts, *, values: bool) -> list[str]:
         return [f"- {label}", *(f"  - {c.name} ({c.dtype})" for c in facts.columns), *end]
     rows = f"the first {facts.rows:,} rows" if facts.capped else f"{facts.rows:,} rows"
     return [f"- {label}: {rows}", *(_column_line(c, facts) for c in facts.columns), *end]
-
-
-__all__ = [
-    "ColumnFacts",
-    "MAX_COLUMNS",
-    "SourceFacts",
-    "clear_cache",
-    "facts_lines",
-    "facts_of",
-    "file_ending",
-    "file_settings",
-    "names_a_file",
-    "separator_of",
-    "source_plan",
-]

@@ -484,14 +484,6 @@ const keepAsChatTitle = computed<string>(() =>
     : "Stops the agent, takes back what it staged and answers this message in the chat instead.",
 );
 
-// "Build this instead" under an answer or a reply; "Undo" under the app's offer to take a change back.
-const handleBuildInstead = (messageId: number): void => {
-  void aiStore.buildInstead(messageId);
-};
-const handleTakeBack = (messageId: number): void => {
-  void aiStore.takeBack(messageId);
-};
-
 // Unified mode dropdown next to Send. Persisted via the store's
 // sessionStorage `mode` key so refresh keeps the user's choice
 // within the same tab.
@@ -1039,8 +1031,8 @@ const showStandaloneThinking = computed<boolean>(() => {
             @add-build="handleAddBuild"
             @hand-to-agent="handleHandToAgent"
             @hand-to-new-flow="handleHandToNewFlow"
-            @build-instead="handleBuildInstead"
-            @take-back="handleTakeBack"
+            @build-instead="aiStore.buildInstead"
+            @take-back="aiStore.takeBack"
           />
           <AiAgentRun
             v-else

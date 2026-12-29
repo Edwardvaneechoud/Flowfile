@@ -16,6 +16,7 @@ path so the live node inherits the new settings.
 from __future__ import annotations
 
 import copy
+import functools
 import logging
 from typing import Any
 
@@ -268,18 +269,18 @@ def _handle_update_node_settings(
             refusal_detail=_format_settings_validation_refusal(exc=exc, settings_cls=settings_cls, node_type=node_type),
         )
 
+    reject = functools.partial(
+        _reject_and_audit,
+        tool_name=tool_name,
+        tool_args=redacted_args,
+        session_id=session_id,
+        user_id=user_id,
+        flow_id=flow.flow_id,
+    )
     if given_form is not None:
         wrong = step_menu.form_refusal(node_type, new_settings.settings, given=given_form)
         if wrong is not None:
-            return _reject_and_audit(
-                tool_name=tool_name,
-                tool_args=redacted_args,
-                session_id=session_id,
-                user_id=user_id,
-                flow_id=flow.flow_id,
-                refusal_reason="settings_validation",
-                refusal_detail=wrong,
-            )
+            return reject(refusal_reason="settings_validation", refusal_detail=wrong)
 
     if _settings_equal(current_settings, new_settings) and mode == "stage" and node_id in (staged_changes or {}):
         audit_row = _record_event(
@@ -525,15 +526,7 @@ def _handle_update_node_settings(
             hidden_values=bool(marked),
         )
         if weighed.refusal_detail is not None:
-            return _reject_and_audit(
-                tool_name=tool_name,
-                tool_args=redacted_args,
-                session_id=session_id,
-                user_id=user_id,
-                flow_id=flow.flow_id,
-                refusal_reason=weighed.refusal_reason,
-                refusal_detail=weighed.refusal_detail,
-            )
+            return reject(refusal_reason=weighed.refusal_reason, refusal_detail=weighed.refusal_detail)
         if weighed.model_warning is not None:
             warnings.append(weighed.model_warning)
         diff_warnings = _diff_warnings(weighed, budget, node_id)
@@ -668,16 +661,19 @@ def _restage_own_step(
     from .._internal import InsertionContext
     from .add import _handle_add_node
 
+    reject = functools.partial(
+        _reject_and_audit,
+        tool_name=tool_name,
+        tool_args=redacted_args,
+        session_id=session_id,
+        user_id=user_id,
+        flow_id=flow.flow_id,
+    )
     node_type = staged.get("node_type")
     old_settings = staged.get("settings") if isinstance(staged.get("settings"), dict) else {}
     context = dict(staged.get("insertion_context") or {})
     if not isinstance(node_type, str) or not old_settings:
-        return _reject_and_audit(
-            tool_name=tool_name,
-            tool_args=redacted_args,
-            session_id=session_id,
-            user_id=user_id,
-            flow_id=flow.flow_id,
+        return reject(
             refusal_reason=None,
             refusal_detail=f"node {node_id} is staged, but its settings cannot be read; add the step again instead.",
         )
@@ -685,12 +681,7 @@ def _restage_own_step(
         settings_payload = _over_staged_write(settings_payload, old_settings)
     new_settings = keep_unsent_fields({**settings_payload, "flow_id": flow.flow_id, "node_id": node_id}, old_settings)
     if new_settings == old_settings:
-        return _reject_and_audit(
-            tool_name=tool_name,
-            tool_args=redacted_args,
-            session_id=session_id,
-            user_id=user_id,
-            flow_id=flow.flow_id,
+        return reject(
             refusal_reason="no_change",
             refusal_detail=(
                 f"Nothing would change on node {node_id}: the settings equal the ones it was staged with. "
@@ -722,12 +713,7 @@ def _restage_own_step(
         and wanted not in upstream
     ):
         if flow.get_node(wanted) is None and wanted not in staged_steps:
-            return _reject_and_audit(
-                tool_name=tool_name,
-                tool_args=redacted_args,
-                session_id=session_id,
-                user_id=user_id,
-                flow_id=flow.flow_id,
+            return reject(
                 refusal_reason="reconnect_invalid",
                 refusal_detail=(
                     f"depending_on_id {wanted} names no node on the canvas and no node staged in this session; "
@@ -735,12 +721,7 @@ def _restage_own_step(
                 ),
             )
         if node_id in _reads_through(wanted, staged_steps):
-            return _reject_and_audit(
-                tool_name=tool_name,
-                tool_args=redacted_args,
-                session_id=session_id,
-                user_id=user_id,
-                flow_id=flow.flow_id,
+            return reject(
                 refusal_reason="would_create_cycle",
                 refusal_detail=(
                     f"node {wanted} reads from node {node_id}, directly or through other staged steps, so node "

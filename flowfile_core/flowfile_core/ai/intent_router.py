@@ -44,7 +44,7 @@ from typing import Any, Literal
 
 from flowfile_core.ai.call import ModelUnavailable, ask_json
 from flowfile_core.ai.context.page import PAGE_WORDS
-from flowfile_core.ai.context.source_facts import file_ending, names_a_file
+from flowfile_core.ai.context.source_facts import names_a_file
 from flowfile_core.ai.memory import OLD_REPLY_CHARS, Memory, Turn, left_out_line, remember, without_middle
 from flowfile_core.ai.providers.base import Message, Provider
 from flowfile_core.ai.providers.local import is_on_device
@@ -169,56 +169,17 @@ HISTORY_TURN_CHARS: int = 1_000
 APP_NOTE: str = "[App note]"
 
 
-_READS_A_PATH: str = (
-    " asks to read or load that file, with or without something to work out from it, it is 'build': the steps that "
-    "read that file have to be made. The tables and attached files the context line counts are other data, so such a "
-    "message is never a 'data' question about them. It wins over the DATA RULE and over the line about attached files, "
-    "also with no flow open. For example, 'load C:\\reports\\stock.xlsx and total the stock per warehouse' is 'build'."
+FILE_PATH_RULE: str = (
+    "FILE PATH RULE. When the message names a file by its path and asks to read or load that file, with or without "
+    "something to work out from it, it is 'build': the steps that read that file have to be made. The tables and "
+    "attached files the context line counts are other data, so such a message is never a 'data' question about them. "
+    "It wins over the DATA RULE and over the line about attached files, also with no flow open. For example, 'load "
+    "C:\\reports\\stock.xlsx and total the stock per warehouse' is 'build'."
 )
-
-
-FILE_PATH_RULE: str = f"FILE PATH RULE. The message names a file by its path. When it{_READS_A_PATH}"
-"""Sent in the note before a message that names a file by its path (:func:`_names_path`)."""
-
-
-MAYBE_FILE_PATH_RULE: str = (
-    f"FILE PATH RULE. When the message names a file by its path and{_READS_A_PATH}"
-)
-"""The same rule for a message that may name one (:func:`_may_name_path`): it does not say that it does."""
-
-
-_PATH_START: re.Pattern[str] = re.compile(
-    r"(?:^|[\s\"'`(])(?:/(?=[^\s\"'`])|~[/\\]|[A-Za-z]:[/\\]|\\\\)", re.IGNORECASE
-)
+"""Sent in the note before a message that may name a file by its path (:func:`_may_name_path`)."""
 
 
 _MAY_BE_PATH: re.Pattern[str] = re.compile(r"[/\\]\S|\S[/\\]|([\"'`])[^\"'`/\\\n]*[/\\][^\"'`\n]*\1")
-
-
-def _names_path(message: str) -> bool:
-    """Whether ``message`` surely names a data file by where it is. A no sends nothing only when
-    :func:`_may_name_path` says no too.
-
-    Either a line has the start of a path from a root (``/``, ``~``, a drive, a share) and, anywhere after it, the
-    ending of a data file, so a folder or file name may hold spaces. Or one word of it holds a separator and, after
-    that, the ending of a data file: a path from the working folder (``data/orders.csv``, ``./orders.csv``) or an
-    address (``s3://bucket/orders.parquet``, ``https://host/orders.csv``). A bare file name is no path: it can be an
-    attached file. Neither is a ``/`` that stands alone or in a word with no ending, as in ``revenue / orders``.
-
-    Only a line's first path start is looked at: an ending after a later one also comes after the first. The parts are
-    searched for apart, so the time grows with the length of the message and not with its square. The endings are those
-    of the files Flowfile reads (:func:`~flowfile_core.ai.context.source_facts.file_ending`).
-    """
-    ending = file_ending()
-    for line in message.split("\n"):
-        start = _PATH_START.search(line)
-        if start and ending.search(line, start.end()):
-            return True
-        for word in line.split():
-            at = min((i for i in (word.find("/"), word.find("\\")) if i >= 0), default=-1)
-            if at >= 0 and ending.search(word, at + 1):
-                return True
-    return False
 
 
 def _may_name_path(message: str) -> bool:
@@ -1152,8 +1113,8 @@ def system_prompt(
     with no flow open all of it but the conversation rule's own part is. Anything that changes per message (the
     selection, what is attached, whether steps can be added) is in the note before the message instead
     (:func:`_app_note`). So is a rule about one such fact, sent only while the note states that fact:
-    :data:`FILE_PATH_RULE` or :data:`MAYBE_FILE_PATH_RULE`, :data:`STEPS_RULE`, :data:`SELECTED_NODES_RULE` with
-    :data:`SELECTED_STEP_RULE`, and what a cut chat means (:func:`_earlier_chat_line`).
+    :data:`FILE_PATH_RULE`, :data:`STEPS_RULE`, :data:`SELECTED_NODES_RULE` with :data:`SELECTED_STEP_RULE`, and
+    what a cut chat means (:func:`_earlier_chat_line`).
     """
     flow, no_flow = has_flow is not False, has_flow is not True
     holds = {
@@ -1418,9 +1379,9 @@ async def classify_intent(
     (:func:`_chat_before` says to what size it is cut, and the model is told how
     many messages that left out, or that some are cut short, with what
     that means for a message that points at them: :func:`_earlier_chat_line`).
-    A message that names a file by its path gets :data:`FILE_PATH_RULE` in
-    the same note, one that may name one :data:`MAYBE_FILE_PATH_RULE`. Conversation context is decisive for
-    short follow-ups like *"can you implement?"* — the LLM's verdict
+    A message that may name a file by its path gets :data:`FILE_PATH_RULE` in
+    the same note. Conversation context is decisive for short follow-ups
+    like *"can you implement?"* — the LLM's verdict
     flips with the prior assistant turn. For the on-device model a message its window cannot hold goes without its
     middle (:func:`_message_that_fits`).
 
@@ -1462,10 +1423,8 @@ async def classify_intent(
             "A follow-up changing a previous calculation is 'data' with follow true. "
             "Only choose 'build' when the user asks to change the flow."
         )
-    if _names_path(message):
+    if _may_name_path(message):
         lines.append(FILE_PATH_RULE)
-    elif _may_name_path(message):
-        lines.append(MAYBE_FILE_PATH_RULE)
     said = any(turn.role in ("user", "assistant") and (turn.content or "").strip() for turn in history)
     chat = said or chat_before
     system = system_prompt(has_flow, page_name, page_kinds, chat)

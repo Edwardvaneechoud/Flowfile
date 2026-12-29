@@ -252,12 +252,6 @@ def test_a_long_chat_stays_within_the_agents_size_and_keeps_what_the_person_said
     assert "Money columns end in _eur." in prompt and len(prompt) < memory.AGENT_CHARS + 4_000
 
 
-def test_a_decision_line_with_no_change_before_it_stays_a_turn() -> None:
-    assert remember([Turn("user", "[Accepted] 1 step.")], 100, 100).turns == [
-        Turn("user", "I accepted a change: 1 step.")
-    ]
-
-
 def test_the_agents_prompt_frames_the_chat_and_gives_its_parts_back() -> None:
     chat = [Turn("user", "Call the total revenue."), Turn("assistant", "Will do.")]
 
@@ -572,12 +566,3 @@ def test_an_order_put_as_a_question_stays_when_the_questions_go() -> None:
 
     later = later_request("add the revenue", chat).planned
     assert order in later and "what is in column 0 " not in later
-
-
-def test_the_later_calls_are_told_to_ask_only_when_the_persons_words_are_cut() -> None:
-    orders = [Turn("user", f"Keep the filled rows of column {i} and rename it. " + "w" * 60) for i in range(20)]
-
-    fits, cut = (later_request("go on", chat).planned for chat in (orders, orders * 6))
-
-    assert "rows of column 0 " in fits and memory.ASK_WHEN_MISSING not in fits
-    assert "messages are left out.)" in cut and memory.ASK_WHEN_MISSING in cut

@@ -2,56 +2,14 @@ import { describe, expect, it } from "vitest";
 import { changeText, stepLabel, stepRules } from "./stepLabel";
 
 describe("stepLabel", () => {
-  const label = (type: string, settings: Record<string, unknown>) => stepLabel(type, settings);
-
-  it("says what each kind of step does with which columns", () => {
-    expect(label("read", { received_file: { path: "/data/in/orders.csv" } })).toBe("orders.csv");
-    expect(
-      label("join", {
-        join_input: { how: "left", join_mapping: [{ left_col: "sku", right_col: "sku" }] },
-      }),
-    ).toBe("left join on sku");
-    expect(
-      label("sort", {
-        sort_input: [
-          { column: "month", how: "asc" },
-          { column: "revenue", how: "desc" },
-        ],
-      }),
-    ).toBe("by month, revenue (high to low)");
-    expect(
-      label("formula", {
-        functions: [
-          { field: { name: "revenue" }, function: "[quantity] * [unit_price]" },
-          { field: { name: "margin" }, function: "[revenue] - [cost]" },
-        ],
-      }),
-    ).toBe("revenue, margin");
-    expect(
-      label("group_by", {
-        groupby_input: {
-          agg_cols: [
-            { old_name: "month", agg: "groupby", new_name: "month" },
-            { old_name: "revenue", agg: "sum", new_name: "total" },
-          ],
-        },
-      }),
-    ).toBe("by month: sum of revenue");
-    expect(
-      label("select", {
-        select_input: [
-          { old_name: "a", new_name: "b", keep: true },
-          { old_name: "c", new_name: "c", keep: false },
-        ],
-      }),
-    ).toBe("rename a → b; drop c");
-  });
-
-  it("prefers the step's own description and says nothing it does not know", () => {
-    expect(label("filter", { description: "Paid only", filter_input: {} })).toBe("Paid only");
-    expect(label("polars_code", { polars_code_input: { polars_code: "input_df" } })).toBeNull();
+  it("prefers the step's own description, then core's label, then its first rule", () => {
+    const keepsOne = { select_input: [{ old_name: "a", new_name: "a", keep: true }] };
+    expect(stepLabel("filter", { description: "Paid only" }, "[a] > 1")).toBe("Paid only");
+    expect(stepLabel("filter", {}, "[a] > 1")).toBe("[a] > 1");
+    expect(stepLabel("select", keepsOne, "")).toBe("Keeps a");
     expect(stepLabel("read", undefined)).toBeNull();
     expect(stepRules("someones_node", { settings: { a: 1 } })).toEqual([]);
+    expect(stepRules("polars_code", {}, "input_df")).toEqual([]);
   });
 });
 

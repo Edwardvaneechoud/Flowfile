@@ -47,19 +47,21 @@ def default() -> Any:
         db.commit()
 
 
-def _stage(flow: Any, **args: Any) -> Any:
-    wired = InsertionContext(upstream_node_ids=[3])
-    args = {"flow_id": _FLOW_ID, "node_id": 9, **args}
+def _execute(flow: Any, tool: str, args: dict[str, Any], upstream: tuple[int, ...] = (), **more: Any) -> Any:
     return execute_tool_call(
-        tool_name=_ADD,
-        tool_args=args,
+        tool_name=f"flowfile.graph.{tool}",
+        tool_args={"flow_id": _FLOW_ID, **args},
         session_id="s",
         user_id=_USER.id,
         flow_id=_FLOW_ID,
         flow=flow,
-        mode="stage",
-        insertion_context=wired,
+        insertion_context=InsertionContext(upstream_node_ids=list(upstream)),
+        **{"mode": "stage", **more},
     )
+
+
+def _stage(flow: Any, **args: Any) -> Any:
+    return _execute(flow, "add_catalog_writer", {"node_id": 9, **args}, (3,))
 
 
 @pytest.mark.parametrize(
@@ -298,17 +300,7 @@ def test_a_proposed_table_keeps_what_a_later_change_does_not_name(opened, defaul
     if (given.get("catalog_write_settings") or {}).get("namespace_id"):
         given = {"catalog_write_settings": {"namespace_id": default.id}}
 
-    result = execute_tool_call(
-        tool_name="flowfile.graph.update_node_settings",
-        tool_args={"flow_id": _FLOW_ID, "node_id": 9, "settings": given},
-        session_id="s",
-        user_id=_USER.id,
-        flow_id=_FLOW_ID,
-        flow=flow,
-        mode="stage",
-        insertion_context=InsertionContext(),
-        staged_steps={9: staged},
-    )
+    result = _execute(flow, "update_node_settings", {"node_id": 9, "settings": given}, staged_steps={9: staged})
 
     assert result.status == "staged", result.refusal_detail
     made = result.staged_node_payload["settings"]["catalog_write_settings"]
@@ -318,17 +310,7 @@ def test_a_proposed_table_keeps_what_a_later_change_does_not_name(opened, defaul
 
 def _below_the_save(flow: Any, tool: str, args: dict[str, Any], upstream: tuple[int, ...] = ()) -> Any:
     save = _stage(flow, catalog_write_settings={"table_name": "ai_saved"}).staged_node_payload
-    return execute_tool_call(
-        tool_name=f"flowfile.graph.{tool}",
-        tool_args={"flow_id": _FLOW_ID, **args},
-        session_id="s",
-        user_id=_USER.id,
-        flow_id=_FLOW_ID,
-        flow=flow,
-        mode="stage",
-        insertion_context=InsertionContext(upstream_node_ids=list(upstream)),
-        staged_steps={9: save},
-    )
+    return _execute(flow, tool, args, upstream, staged_steps={9: save})
 
 
 def test_nothing_is_staged_below_a_proposed_save(opened, default):
@@ -404,15 +386,7 @@ def test_the_quick_path_tells_the_model_where_to_read_from(client, opened, defau
 @pytest.mark.parametrize("mode", [{}, {"write_mode": "overwrite"}, {"write_mode": "error"}])
 def test_a_save_is_never_applied_at_once_whatever_mode_the_call_wrote(opened, default, mode):
     flow = opened(_plain_canvas())
-    result = execute_tool_call(
-        tool_name=_ADD,
-        tool_args={"flow_id": _FLOW_ID, "node_id": 9, "catalog_write_settings": {"table_name": "ai_saved", **mode}},
-        session_id="s",
-        user_id=_USER.id,
-        flow_id=_FLOW_ID,
-        flow=flow,
-        mode="apply",
-        insertion_context=InsertionContext(upstream_node_ids=[3]),
-    )
+    args = {"node_id": 9, "catalog_write_settings": {"table_name": "ai_saved", **mode}}
+    result = _execute(flow, "add_catalog_writer", args, (3,), mode="apply")
     assert result.status == "rejected" and "Stage it instead" in result.refusal_detail
     assert flow.get_node(9) is None

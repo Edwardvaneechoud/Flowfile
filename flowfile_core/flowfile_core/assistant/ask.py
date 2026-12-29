@@ -2426,8 +2426,9 @@ class _Lineage:
 
     def leaves_out(self, user_id: int) -> list[str]:
         """What the script's filters keep and leave out, one sentence per condition: the rows with no value counted,
-        the others as the code's own comparison in words. With more than one source each names the one its rows come
-        from, so a filter on a side a join only looks up in is not read as one on the answer."""
+        the others as the code's own comparison in words (a negated one also leaves out the rows with no value, and says
+        so). With more than one source each names the one its rows come from, so a filter on a side a join only looks
+        up in is not read as one on the answer."""
         sources = self._sources()
         lines: list[str] = []
         for i, call, frame in sorted(self.filters, key=lambda found: _place(found[1])):
@@ -2449,7 +2450,7 @@ class _Lineage:
                 else:
                     words, negated = _condition_words(condition)
                     if negated:
-                        lines.append(f"Leaves out {rows} where {words}.")
+                        lines.append(f"Leaves out {rows} where {words}{'' if '`' in words else ' or has no value'}.")
                     else:
                         kept.append(words)
             if kept:

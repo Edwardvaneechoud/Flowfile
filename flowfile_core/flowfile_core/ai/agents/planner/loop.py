@@ -24,6 +24,7 @@ from flowfile_core.ai import audit as audit_module
 from flowfile_core.ai import data_rule, diff_checks, node_policy, safety, sessions
 from flowfile_core.ai import diff as diff_module
 from flowfile_core.ai.call import ask_model
+from flowfile_core.ai.context.builder import holds_formula
 from flowfile_core.ai.place_record import source, type_name
 from flowfile_core.ai.providers.base import Message, Provider, ToolCall
 from flowfile_core.ai.tools import availability, step_menu
@@ -81,13 +82,10 @@ from .llm_replies import _payload_node_id, _summarise_result_for_llm
 from .messages import (
     _build_initial_messages,
     _history_for_call,
-    _is_source,
     _refresh_system_prompt_for_stage,
-    _staged_formula,
     _staged_upstream_samples,
     _with_chat_once,
-    catalog_write_help,
-    formula_help,
+    told_with_step,
 )
 from .rationale import _arg_summary, _capture_rationale, _looks_like_question
 from .recovery import _recover_textual_tool_call
@@ -483,7 +481,7 @@ def _note_staged_source(session: sessions.AgentSession, staged: dict[str, Any] |
     rows = int(result.extra.get("sample_rows") or 0)
     if result.status == "rejected" or not (names or rows) or not staged:
         return
-    if staged.get("kind") == "modification" or not _is_source(staged.get("node_type") or ""):
+    if staged.get("kind") == "modification" or not step_menu.is_source(staged.get("node_type") or ""):
         return
     entry = _staged_source_name(staged, session.user_id)
     key = f"{entry['kind']}:{_payload_node_id(staged) if entry['kind'] == 'node' else entry['name']}"
@@ -671,7 +669,8 @@ def _names_node(payload: dict[str, Any], node_id: int) -> bool:
 
 def _withdraw_staged_step(session: sessions.AgentSession, node_id: int) -> None:
     """Take a step the session staged out of what it has staged: the step itself and every staged connection that
-    starts or ends at it."""
+    starts or ends at it. A step cut from it since no longer names it as the input it was added on, and is judged
+    again when the change closes."""
     session.staged_results = [
         entry
         for entry in session.staged_results
@@ -680,6 +679,14 @@ def _withdraw_staged_step(session: sessions.AgentSession, node_id: int) -> None:
             or _names_node(entry.staged_node_payload, node_id)
         )
     ]
+    for payload in _staged_steps(session).values():
+        context = payload.get("insertion_context") or {}
+        if node_id in (*(context.get("upstream_node_ids") or []), context.get("right_input_node_id")):
+            payload["restaged"] = True
+            payload.pop("diff_warnings", None)
+        context["upstream_node_ids"] = [uid for uid in context.get("upstream_node_ids") or [] if uid != node_id]
+        if context.get("right_input_node_id") == node_id:
+            context["right_input_node_id"] = None
     session.staged_node_ids = [nid for nid in session.staged_node_ids if nid != node_id]
     if node_id not in session.withdrawn_node_ids:
         session.withdrawn_node_ids.append(node_id)
@@ -755,7 +762,7 @@ def _wrote_formula(call: ToolCall, result: ToolExecutionResult) -> bool:
     payload = result.staged_node_payload if isinstance(result.staged_node_payload, dict) else {}
     if payload:
         node_type = payload.get("node_type") or result.tool_name.removeprefix(_ADD_PREFIX)
-        return _staged_formula(node_type, payload.get("new_settings") or payload.get("settings") or {})
+        return holds_formula(node_type, payload.get("new_settings") or payload.get("settings") or {})
     settings = (call.arguments or {}).get("settings")
     return call.name == _UPDATE_NAME and isinstance(settings, dict) and not _FORMULA_SETTINGS.isdisjoint(settings)
 
@@ -785,14 +792,14 @@ def _with_step_help(
             said = f"{said}\n{how}"
     wrote = _wrote_formula(call, result) or result.refusal_reason == "formula_validation"
     step = _step_of(call, result) or ("formula" if wrote else None)
-    for more in (catalog_write_help(session, step), formula_help(session, step)):
-        if more and more not in said:
+    for more in told_with_step(session, step):
+        if not any(more in (text or "") for text in (said, *(m.content for m in session.messages))):
             said = f"{said}\n{more}"
     return said
 
 
 def _newly_stranded(session: sessions.AgentSession, flow: FlowGraph, told: set[int]) -> str | None:
-    """One line for the model naming the steps of the canvas its staged work now leaves without an input and that
+    """One line for the model naming the steps its staged work now leaves without an input and that
     it was not told of yet (``told`` is updated), else ``None``."""
     try:
         stranded = diff_module.stranded_steps(flow, diff_module.bundle_staged_results(session.staged_results))

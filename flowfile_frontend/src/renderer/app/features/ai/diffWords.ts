@@ -22,9 +22,6 @@ const handleNumber = (handle: string | undefined, side: "input" | "output"): num
   return index > 0 ? index + 1 : null;
 };
 
-const APP_SUMMARY =
-  /^(?:(?:Adds|Changes|Removes) \d+ steps?: .*|Changes how the steps are connected\.)(?:\n|$)/;
-
 type DiffWords = Pick<
   GraphDiffPayload,
   "rationale" | "summary" | "stopped_early" | "app_note" | "model_note"
@@ -33,8 +30,7 @@ type DiffWords = Pick<
 /**
  * What a change says beside its steps, which the card shows as rows: why the run stopped early, what the
  * app did with the reply, and the model's own words, marked as the model's. Empty when there is nothing
- * more to say. A change without these fields (an older core, or one no agent staged) is read from its
- * rationale: a first line that lists the steps is left out, any other text stays whole.
+ * more to say. A change no agent staged has only its rationale.
  */
 export function besideTheSteps(diff: DiffWords): string {
   const { summary, stopped_early, app_note, model_note } = diff;
@@ -42,7 +38,7 @@ export function besideTheSteps(diff: DiffWords): string {
     const note = model_note ? `The model's note: ${model_note}` : "";
     return [stopped_early, app_note, note].filter(Boolean).join("\n").trim();
   }
-  return (diff.rationale ?? "").trim().replace(APP_SUMMARY, "").trim();
+  return (diff.rationale ?? "").trim();
 }
 
 /** The description core gives the undo step of an accepted diff (`ai/diff.py::_apply_checked`): the app's

@@ -51,6 +51,7 @@ from flowfile_core.ai.context.mentions import (
     resolve_mentions,
 )
 from flowfile_core.ai.feature_flag import send_data_allowed
+from flowfile_core.ai.node_policy import _field
 from flowfile_core.ai.providers.base import Message
 from flowfile_core.ai.safety import FlowSafetyConfig, prepare_samples
 from flowfile_core.ai.tools.classification import is_predictable_via_mirror
@@ -491,7 +492,7 @@ def assemble_system_prompt(
 
     For ``surface="agent_staged"`` the suffix is selected from
     :data:`_STAGE_TO_PROMPT` per the supplied ``stage``. The catalog
-    block also varies by stage: the full catalog at ``"pick_type"``, a
+    block also varies by stage: one line per type at ``"pick_type"``, a
     single-node block at ``"fill_settings"`` (using
     ``picked_node_type``), and an empty catalog at the other stages.
 
@@ -528,8 +529,8 @@ def assemble_system_prompt(
 
     ``reference_for`` names the node types whose entry of the node reference goes whole on a read-only surface; every
     other node type goes as one line (:func:`_render_flow_node_reference`). ``None`` sends every entry whole. At
-    ``pick_type`` it does the same for the tool catalog (:func:`_render_type_menu`), and the prompt's parts marked
-    ``<!-- not at: pick_type_by_line -->`` are left out for those marked ``<!-- not at: pick_type -->``.
+    ``pick_type`` they are the types the tool catalog describes in full below its one line per type
+    (:func:`_render_type_menu`).
 
     Raises ``ValueError`` for unknown surfaces.
     """
@@ -548,12 +549,7 @@ def assemble_system_prompt(
         suffix_name = SURFACE_TO_LEVEL[surface]
     if local and suffix_name == "assist":
         suffix_name = _LOCAL_ASSIST_PROMPT
-    by_line = staged_stage == "pick_type" and reference_for is not None
-    suffix = _load_prompt(
-        suffix_name,
-        picked_node_type if stage == "fill_settings" else None,
-        (_PICK_TYPE_BY_LINE if by_line else stage) if staged_stage == "pick_type" else None,
-    )
+    suffix = _load_prompt(suffix_name, picked_node_type if stage == "fill_settings" else None)
     live_only = _load_prompt(_LIVE_FILL_SETTINGS_PROMPT) if surface == "agent_live" and stage == "fill_settings" else ""
     catalog = _build_catalog_block(
         surface,
@@ -577,8 +573,6 @@ _CATALOG_HEADER = "## Tool catalog"
 _PLANNER_PROMPT = "planner"
 _NODE_REFERENCE_HEADER = "## Flowfile node reference"
 _LOCAL_ASSIST_PROMPT = "local_assist"
-# What a part of ``stage_pick_type.md`` is marked with when it is not for the call that gets one line per type.
-_PICK_TYPE_BY_LINE = "pick_type_by_line"
 # How to read the observation Live appends after a step; a staged run never gets one.
 _LIVE_FILL_SETTINGS_PROMPT = "stage_fill_settings_live"
 
@@ -652,10 +646,6 @@ def _sections_for(planner: str, offered: Sequence[Any], described: bool = True) 
     beside the list (:func:`catalog_table_rules`). The words that open those bullets stay with the rule never to
     make a table up, which speaks of the section they introduce. A heading this does not know always goes."""
     from flowfile_core.ai.tools import step_menu
-    from flowfile_core.ai.tools.classification import classify_node_type
-
-    def is_source(step: str) -> bool:
-        return classify_node_type(step) == "source" or step_menu.custom_inputs(step) == 0
 
     names = {tool.name for tool in offered}
     whole = {name.removeprefix(_NODE_TYPE_TOOL_PREFIX) for name in names if name.startswith(_NODE_TYPE_TOOL_PREFIX)}
@@ -672,7 +662,7 @@ def _sections_for(planner: str, offered: Sequence[Any], described: bool = True) 
         if heading == _TABLES_SECTION:
             lines = section.splitlines(keepends=True)
             section = "".join(x for x in lines if not x.startswith("* ") or x.startswith(_TABLES_GENERAL_RULE))
-        elif heading == SOURCE_SECTION and scoped and not any(map(is_source, whole)):
+        elif heading == SOURCE_SECTION and scoped and not any(map(step_menu.is_source, whole)):
             continue
         kept.append(section)
     return "".join(kept)
@@ -713,9 +703,8 @@ def _build_catalog_block(
 
     ``agent_staged`` is per-stage:
 
-    * ``stage="pick_type"`` — full ``## Tool catalog`` with every node
-      type's narrative grounding so the LLM picks the right one; with
-      ``reference_for`` one line per type and those types' narratives
+    * ``stage="pick_type"`` — ``## Tool catalog`` with one line per node
+      type, and the narratives of the types in ``reference_for``
       (:func:`_render_type_menu`).
     * ``stage="fill_settings"`` — a single-node block scoped to
       ``picked_node_type`` (description + payload example). Other
@@ -743,16 +732,7 @@ def _build_catalog_block(
             # Only what this stage can pick: the node types in the pick_node_type enum of this call.
             picker = offered if offered is not None else build_tool_catalog(surface="staged_pick_type")
             tools = availability.documented(picker, build_tool_catalog(surface="agent_complex"))
-            if reference_for is not None:
-                return _render_type_menu(tools, reference_for)
-            catalog_block = _render_tool_catalog(tools)
-            # Append palette-label vs node_type disambiguation. Only
-            # at pick_type (other stages don't pick types and don't
-            # need the warning).
-            disambig = _build_palette_label_disambiguation_block()
-            if disambig:
-                return f"{catalog_block}\n\n{disambig}"
-            return catalog_block
+            return _render_type_menu(tools, reference_for or ())
         if stage == "classify":
             # Some models bypass classify_intent and emit
             # pick_node_type directly at this stage. Surface the
@@ -818,7 +798,7 @@ def _palette_label_disambiguation_pairs() -> tuple[tuple[str, str], ...]:
 def _build_palette_label_disambiguation_block(leads_with: str = _LEADS_WITH_THE_LABEL) -> str:
     """Render the do/don't section warning the LLM that the
     function-calling enum is the snake_case ``node_type``, not the
-    snake-cased palette label. Rendered at the ``pick_type`` stage of
+    snake-cased palette label. Rendered at the ``classify`` and ``pick_type`` stages of
     ``agent_staged`` (where the LLM is about to pick a node_type).
     ``leads_with`` says what the catalog above it shows first.
     """
@@ -975,18 +955,19 @@ def formula_step(node_type: str | None) -> bool:
     return f"{_NODE_TYPE_TOOL_PREFIX}{node_type}" in _FORMULA_WRITING_TOOLS
 
 
-def writes_formula(node: Any) -> bool:
-    """Whether ``node``'s settings hold text in the formula language: a Formula or Multi-field formula node,
-    a filter in advanced mode, a gate on a formula."""
-    node_type = getattr(node, "node_type", None)
-    if node_type in _FORMULA_TEXT_NODE_TYPES:
-        return True
-    settings = getattr(node, "setting_input", None)
+def holds_formula(node_type: str | None, settings: Any) -> bool:
+    """Whether a step's ``settings``, an object or a dict, hold text in the formula language: a Formula or
+    Multi-field formula node, a filter in advanced mode, a gate on a formula."""
     if node_type == "filter":
-        return getattr(getattr(settings, "filter_input", None), "mode", None) == "advanced"
+        return _field(_field(settings, "filter_input"), "mode") == "advanced"
     if node_type == "gate":
-        return getattr(getattr(settings, "gate_input", None), "condition_source", None) == "formula"
-    return False
+        return _field(_field(settings, "gate_input"), "condition_source") == "formula"
+    return node_type in _FORMULA_TEXT_NODE_TYPES
+
+
+def writes_formula(node: Any) -> bool:
+    """:func:`holds_formula` for a step of the canvas."""
+    return holds_formula(getattr(node, "node_type", None), getattr(node, "setting_input", None))
 
 
 def _wants_formula_reference(surface: str, graph: Any, node_ids: Iterable[int | str]) -> bool:
@@ -1132,7 +1113,7 @@ def _render_tool_entry(tool: Any) -> list[str]:
     """One tool of the catalog: its heading, its long description and its example payload when it has one.
 
     For ``flowfile.graph.add_<type>`` entries the snake_case node_type goes beside the heading, so the LLM sees the
-    enum value at every catalog entry, not only in the trailing disambiguation block. Catches the common confusion
+    enum value at every catalog entry, not only in the warning on palette labels. Catches the common confusion
     where the LLM snake-cases the palette label (*"Sort data"* → ``sort_data``): the heading reads
     ``add_sort  (node_type: `sort`)``.
     """

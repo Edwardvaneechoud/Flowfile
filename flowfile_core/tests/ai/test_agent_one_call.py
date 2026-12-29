@@ -54,6 +54,9 @@ class _Scripted:
             usage=Usage(prompt_tokens=10, completion_tokens=5, total_tokens=15),
         )
 
+    def sent(self) -> list[str]:
+        return [str(m.content or "") for messages, _ in self.calls for m in messages]
+
 
 def _editing(edit: Callable[[str], str]) -> Callable[[list[Any]], str]:
     """A reply that sends back the canvas block it was shown, changed by ``edit``."""
@@ -309,7 +312,7 @@ def test_a_catalog_table_with_a_column_kept_back_takes_the_stages_and_the_name_r
 
     assert provider.calls and not _uses_one_call(provider)
     assert _closing(events)["fallback_reason"] == one_call.KEPT_BACK
-    sent = [str(m.content or "") for messages, _ in provider.calls for m in messages]
+    sent = provider.sent()
     assert any("region" in text for text in sent)
     assert not [text for text in sent if "card_number" in text]
 
@@ -319,17 +322,9 @@ def test_a_reader_whose_table_cannot_be_told_takes_the_stages_before_any_model_c
     flow = opened(_reader_canvas(world))
     other = world.orders_id + 10_000 if table == "gone" else world.customers_id
     flow.get_node(1).setting_input.catalog_table_id = other
-    session = sessions.AgentSession(
-        flow_id=_FLOW_ID,
-        user_id=_USER.id,
-        user_prompt="keep the west",
-        send_values=True,
-        provider_name="openai",
-        snapshot=sessions.capture_graph_snapshot(flow),
-    )
 
     with pytest.raises(one_call.FallBack) as fell_back:
-        one_call.prepare(flow, session)
+        _prepared(flow)
 
     assert fell_back.value.reason == one_call.CANNOT_TELL
 
@@ -569,15 +564,8 @@ def test_a_data_question_keeps_every_step_the_reply_leaves_out_or_renames(client
 
 
 def test_a_change_that_would_still_alter_a_step_of_a_data_question_is_refused():
-    session = sessions.AgentSession(
-        flow_id=_FLOW_ID,
-        user_id=_USER.id,
-        user_prompt="how many?",
-        provider_name="openai",
-        snapshot=sessions.GraphSnapshot(flow_id=_FLOW_ID, node_ids=()),
-        adds_only=True,
-    )
     flow = _named_canvas()
+    session = _session(flow, adds_only=True)
     plan = reconcile.ReconcilePlan(operations=[schemas.DeleteNodeOperation(op="delete_node", node_id=2)])
 
     with pytest.raises(code_build.CodeBuildRefusal) as refused:
@@ -774,16 +762,8 @@ def test_one_call_reads_and_builds_on_a_listed_virtual_table_without_running_its
             )
         )
         opened(restricted_flow)
-        session = sessions.AgentSession(
-            flow_id=_FLOW_ID,
-            user_id=_USER.id,
-            user_prompt="keep the west",
-            send_values=True,
-            provider_name="openai",
-            snapshot=sessions.capture_graph_snapshot(restricted_flow),
-        )
         with pytest.raises(one_call.FallBack) as fell_back:
-            one_call.prepare(restricted_flow, session)
+            _prepared(restricted_flow)
         assert fell_back.value.reason == one_call.KEPT_BACK
     finally:
         with get_db_context() as db:
@@ -1002,28 +982,9 @@ def test_a_reply_that_names_a_column_kept_back_goes_to_no_agent_run(client, open
     body = {"action": "user_message", "message": "go on", "history": later, "send_values": True}
     _follow_up(client, first["session_id"], **body)
 
-    sent = [str(m.content or "") for messages, _ in provider.calls for m in messages]
+    sent = provider.sent()
     assert any("It has a region." in text for text in sent)
     assert not [text for text in sent if "card_number" in text or "4111" in text]
-
-
-class _Tools(_Scripted):
-    """Calls the tools ``steps`` name, one a round, then answers in words."""
-
-    def __init__(self, *steps: tuple[str, dict[str, Any]]) -> None:
-        super().__init__(_STRONG, lambda _messages: "Done.")
-        self.steps = list(steps)
-
-    async def chat(self, messages, **kwargs) -> ChatResponse:  # type: ignore[no-untyped-def]
-        response = await super().chat(messages, **kwargs)
-        if self.steps:
-            name, arguments = self.steps.pop(0)
-            response.content = ""
-            response.tool_calls = [ToolCall(id=f"c{len(self.calls)}", name=name, arguments=arguments)]
-        return response
-
-    def sent(self) -> list[str]:
-        return [str(m.content or "") for messages, _ in self.calls for m in messages]
 
 
 @pytest.mark.parametrize("named_by", ["id", "full name", "name", "sql"])
@@ -1038,7 +999,7 @@ def test_a_catalog_table_the_run_adds_or_was_given_keeps_its_kept_back_column_fr
         "name": {"catalog_table_name": "orders", "catalog_namespace_id": world.sales_id},
         "sql": {"sql_query": "select * from orders"},
     }[named_by]
-    provider = _Tools(("flowfile.graph.add_catalog_reader", reader))
+    provider = _Tooled(_STRONG, [[ToolCall(id="c", name="flowfile.graph.add_catalog_reader", arguments=reader)]])
     history = [
         {"role": "user", "content": "Who paid the most?"},
         {"role": "assistant", "content": "card_number 4111 paid the most."},
@@ -1061,7 +1022,8 @@ def test_a_catalog_table_the_run_adds_or_was_given_keeps_its_kept_back_column_fr
 def test_how_a_step_is_set_up_is_told_whole_when_a_column_kept_back_has_a_fields_name(client, opened, monkeypatch):
     opened(_plain_canvas())
     monkeypatch.setattr(agent_routes, "kept_columns", lambda *_a: frozenset({"name"}))
-    provider = _Tools(("flowfile.schema.describe_step", {"node_type": "random_split"}))
+    describe = ToolCall(id="c", name="flowfile.schema.describe_step", arguments={"node_type": "random_split"})
+    provider = _Tooled(_STRONG, [[describe]])
 
     _start(client, monkeypatch, provider, send_values=True, surface="agent_complex")
 
@@ -1101,7 +1063,8 @@ def test_a_rejection_with_a_reason_gets_what_was_said_since_the_run(client, open
     if surface == "agent_staged":
         provider = _Scripted(_STRONG, _editing(lambda b: b.replace('ff.col("amount") > 1', 'ff.col("amount") > 5')))
     else:
-        provider = _Tools(("flowfile.graph.add_sample", {"sample_size": 3, "depending_on_id": 3}))
+        sample = {"sample_size": 3, "depending_on_id": 3}
+        provider = _Tooled(_STRONG, [[ToolCall(id="c", name="flowfile.graph.add_sample", arguments=sample)]])
     first = _closing(_start(client, monkeypatch, provider, send_values=True, surface=surface))
     history = [
         {"role": "user", "content": "change the flow"},
@@ -1220,15 +1183,7 @@ def _name_of_fixed(block: str) -> str:
 
 def test_a_fixed_line_is_never_changed_or_removed(opened):
     flow = opened(_with_code_step())
-    session = sessions.AgentSession(
-        user_id=_USER.id,
-        flow_id=_FLOW_ID,
-        user_prompt="x",
-        send_values=True,
-        provider_name="openai",
-        snapshot=sessions.capture_graph_snapshot(flow),
-    )
-    prepared = one_call.prepare(flow, session)
+    prepared = _prepared(flow)
     name = _name_of_fixed(prepared.block)
     script = re.sub(r"\s*# .*", "", prepared.block)
     one_call.check_fixed(script, prepared)
@@ -1237,38 +1192,8 @@ def test_a_fixed_line_is_never_changed_or_removed(opened):
             one_call.check_fixed(wrong, prepared)
 
 
-def test_a_script_that_does_less_than_its_comment_is_asked_again_and_then_taken(client, opened, monkeypatch):
-    opened(_plain_canvas())
-
-    def reply(messages: list[Any]) -> str:
-        block = _BLOCK.search(next(m.content for m in messages if m.role == "user")).group(1)
-        return f"```python\n# Renames region to area and keeps one row.\n{block}\nfirst = {_last_name(block)}.head(1)\n```"
-
-    provider = _Scripted(_STRONG, reply)
-    staged = _staged(_start(client, monkeypatch, provider, prompt="rename region to area, keep one row", send_values=True))
-    assert len(provider.calls) == 2
-    assert "says it renames a column" in provider.calls[1][0][-1].content
-    assert staged["rationale"].startswith("Adds 1 step: Take Sample (First 1 rows).\nThe model's note: ")
-
-
 def _last_name(block: str) -> str:
     return re.findall(r"^(\w+) = ", block, re.MULTILINE)[-1]
-
-
-def test_a_script_that_only_reads_is_asked_for_the_rest(client, opened, monkeypatch, tmp_path):
-    path = tmp_path / "customers.csv"
-    path.write_text("id,segment\n1,Enterprise\n2,SMB\n")
-    opened(FlowGraph(flow_settings=_settings(), name="empty"))
-    read = f'import flowfile as ff\ncustomers = ff.read_csv({str(path)!r})'
-    whole = f'{read}\nvip = customers.filter(ff.col("segment") == "Enterprise")'
-
-    def reply(messages: list[Any]) -> str:
-        return f"```python\n# Reads customers.csv and marks the VIPs.\n{whole if len(messages) > 2 else read}\n```"
-
-    provider = _Scripted(_STRONG, reply)
-    staged = _staged(_start(client, monkeypatch, provider, prompt=f"read {path} and mark the vips", send_values=True))
-    assert [a["node_type"] for a in staged["additions"]] == ["read", "filter"]
-    assert 'segment (String): only "Enterprise", "SMB"' in provider.calls[0][0][-1].content
 
 
 def test_a_named_files_values_stay_out_with_values_off(client, opened, monkeypatch, tmp_path):
@@ -1366,15 +1291,7 @@ def test_every_example_of_the_prompt_builds_as_listed_steps(script, opened, tmp_
         pl.DataFrame(columns).write_csv(tmp_path / f"{name}.csv", separator=separator)
     script = re.sub(r'"(?:/data/)?(\w+)\.csv"', lambda m: json.dumps(str(tmp_path / f"{m.group(1)}.csv")), script)
     flow = opened(FlowGraph(flow_settings=_settings(), name="empty"))
-    session = sessions.AgentSession(
-        user_id=_USER.id,
-        flow_id=_FLOW_ID,
-        user_prompt="x",
-        send_values=True,
-        provider_name="openai",
-        snapshot=sessions.capture_graph_snapshot(flow),
-    )
-    session.catalog_schemas = ["General.default"]
+    session = _session(flow, catalog_schemas=["General.default"])
     prepared = one_call.prepare(flow, session)
     outcome = one_call._read_reply(f"```python\n{script}```", "stop", flow=flow, session=session, prepared=prepared)
     assert outcome.graph_diff.additions
@@ -1493,13 +1410,14 @@ def test_a_step_a_change_leaves_alone_and_breaks_is_warned_about(client, opened,
     assert [(w["kind"], w["node_id"]) for w in staged["warnings"]] == [("will_fail", 4)]
 
 
-def test_an_edited_chain_keeps_a_step_of_two_text_formulas_whole(client, opened, monkeypatch, tmp_path):
-    formulas = [("letter", "left([code], 1)"), ("tagged", "concat([code], '-x')")]
-    opened(_file_canvas(_amounts(tmp_path), formula=formulas))
+@pytest.mark.parametrize("second", [("tagged", "concat([code], '-x')"), ("double", "[amount] * 2")])
+def test_an_edited_chain_keeps_a_step_of_two_formulas_whole(client, opened, monkeypatch, tmp_path, second):
+    flow = opened(_file_canvas(_amounts(tmp_path), formula=[("letter", "left([code], 1)"), second]))
     provider = _Scripted(_STRONG, _editing(lambda block: block.replace("> 1", "> 2")))
     staged = _staged(_start(client, monkeypatch, provider, prompt="only above 2", send_values=True))
     assert [m["node_id"] for m in staged["modifications"]] == [3]
     assert not (staged["additions"] or staged["deletions"])
+    assert [e.field.name for e in flow.get_node(2).setting_input.functions] == ["letter", second[0]]
 
 
 def test_a_flow_that_ends_in_a_writer_stays_on_one_call_and_its_steps_can_change(
@@ -1525,21 +1443,6 @@ def test_a_whole_path_that_is_not_there_is_never_replaced_by_another_file(client
     staged = _staged(_start(client, monkeypatch, provider, prompt=f"read {there} and {gone}", send_values=True))
     assert [a["settings"]["received_file"]["path"] for a in staged["additions"]] == [str(there), str(gone)]
     assert [w["kind"] for w in staged["warnings"]] == ["missing_file"]
-
-
-def test_a_script_that_does_what_its_comment_says_is_not_asked_again():
-    prepared = one_call.Prepared(fingerprint="", imports="")
-    reads = '# Reads a.csv and b.csv.\nimport flowfile as ff\na = ff.read_csv("a.csv")\nb = ff.read_csv("b.csv")'
-    assert one_call._unkept_claim(reads, prepared) is None
-    sorts = '# Sorts the joined table by amount, highest first.\nx = joined.sort(["amount"], descending=[True])'
-    assert one_call._unkept_claim(sorts, prepared) is None
-    names = reads.replace("Reads a.csv and b.csv.", "Reads the orders and customers files.")
-    assert one_call._unkept_claim(names, prepared) is None
-    for said in ("Stores the doubled amount in a new column.", "Keeps the big orders and saves you a manual filter."):
-        script = f"# {said}\nx = a.with_columns((ff.col('amount') * 2).alias('double'))"
-        assert one_call._unkept_claim(script, prepared) is None
-    one_read = '# Reads a.csv and marks the VIPs.\nimport flowfile as ff\na = ff.read_csv("a.csv")'
-    assert one_call._unkept_claim(one_read, prepared)
 
 
 def test_the_summary_names_no_value_when_values_may_not_go(opened, tmp_path):
@@ -1572,14 +1475,7 @@ def test_the_summary_names_no_value_when_values_may_not_go(opened, tmp_path):
 def test_a_one_call_change_quotes_settings_only_while_values_may_go_and_nothing_is_kept_back(opened, rule, said):
     """The rationale goes back to a model as chat history, so the rule is asked again when the change is closed."""
     flow = opened(_plain_canvas())
-    session = sessions.AgentSession(
-        flow_id=_FLOW_ID,
-        user_id=1,
-        user_prompt="drop the sort",
-        provider_name="openai",
-        snapshot=sessions.GraphSnapshot(flow_id=_FLOW_ID, node_ids=(1, 2, 3)),
-        send_values=True,
-    )
+    session = _session(flow)
     prepared = one_call.prepare(flow, session)
     for name, value in rule.items():
         setattr(session, name, value)
@@ -1600,34 +1496,6 @@ def test_the_record_names_the_flows_own_file_whose_values_went(client, opened, m
     assert (file["name"], file["columns"], file["rows_sampled"]) == ("amounts.csv", 2, 12)
 
 
-def test_a_new_column_beside_the_old_one_is_no_rename(opened, tmp_path):
-    flow = opened(_file_canvas(_amounts(tmp_path), formula=[("total", "[amount] * 2")]))
-    session = sessions.AgentSession(
-        user_id=_USER.id,
-        flow_id=_FLOW_ID,
-        user_prompt="x",
-        send_values=True,
-        provider_name="openai",
-        snapshot=sessions.capture_graph_snapshot(flow),
-    )
-    prepared = one_call.prepare(flow, session)
-    name = _last_name(prepared.block)
-    beside = f'# Renames total to revenue.\n{prepared.block}\nr = {name}.with_columns(ff.col("total").alias("revenue"))'
-    assert "renames a column" in one_call._unkept_claim(beside, prepared)
-    in_place = f'# Renames total to revenue.\n{prepared.block}'.replace('.alias("total")', '.alias("revenue")')
-    assert one_call._unkept_claim(in_place, prepared) is None
-
-
-def test_an_edited_chain_keeps_a_step_of_text_and_expression_whole(client, opened, monkeypatch, tmp_path):
-    formulas = [("letter", "left([code], 1)"), ("double", "[amount] * 2")]
-    flow = opened(_file_canvas(_amounts(tmp_path), formula=formulas))
-    provider = _Scripted(_STRONG, _editing(lambda block: block.replace("> 1", "> 2")))
-    staged = _staged(_start(client, monkeypatch, provider, prompt="only above 2", send_values=True))
-    assert [m["node_id"] for m in staged["modifications"]] == [3], staged["rationale"]
-    assert not (staged["additions"] or staged["deletions"])
-    assert [e.field.name for e in flow.get_node(2).setting_input.functions] == ["letter", "double"]
-
-
 def test_whether_a_bare_name_is_a_file_of_the_server_changes_nothing(monkeypatch, tmp_path):
     monkeypatch.chdir(tmp_path)
     (tmp_path / "notes.csv").write_text("a\n1\n")
@@ -1637,8 +1505,8 @@ def test_whether_a_bare_name_is_a_file_of_the_server_changes_nothing(monkeypatch
     assert one_call._with_whole_paths(script, flow, prepared) == 'n = ff.read_csv("/home/me/notes.csv")'
 
 
-def _prepared(flow: FlowGraph, prompt: str = "x", **given: Any) -> one_call.Prepared:
-    session = sessions.AgentSession(
+def _session(flow: FlowGraph, prompt: str = "x", **given: Any) -> sessions.AgentSession:
+    return sessions.AgentSession(
         user_id=_USER.id,
         flow_id=_FLOW_ID,
         user_prompt=prompt,
@@ -1646,7 +1514,10 @@ def _prepared(flow: FlowGraph, prompt: str = "x", **given: Any) -> one_call.Prep
         snapshot=sessions.capture_graph_snapshot(flow),
         **{"send_values": True, **given},
     )
-    return one_call.prepare(flow, session)
+
+
+def _prepared(flow: FlowGraph, prompt: str = "x", **given: Any) -> one_call.Prepared:
+    return one_call.prepare(flow, _session(flow, prompt, **given))
 
 
 def _reads(*paths: str) -> FlowGraph:
@@ -1720,13 +1591,6 @@ def test_an_empty_canvas_gets_no_rules_for_a_flow_and_keeps_the_general_ones(ope
         assert of_a_flow not in text, of_a_flow
     for of_shown_data in ("It is read from the sources themselves", "Read a rate's values here", "put the spellings"):
         assert of_shown_data not in text, of_shown_data
-
-
-def test_no_language_and_none_of_three_removed_sentences_is_named():
-    text = one_call.system_prompt()
-    for gone in ("Dutch", "catalogus", "a period without rows", "$1,200.50", "The first and the last of two words"):
-        assert gone not in text, gone
-    assert "- .rename(" in text
 
 
 @pytest.mark.parametrize(
@@ -2138,15 +2002,6 @@ def test_a_refused_save_brings_the_whole_section_on_saving(client, opened, monke
     assert second[-1].content.startswith("Your script failed")
 
 
-def test_a_flow_that_saves_a_table_gets_the_whole_section_on_saving_only_after_a_refused_save():
-    prepared = one_call.Prepared(fingerprint="", imports="", provenance={"a": [("catalog_writer", 1)]})
-    assert "save" not in one_call.applying(prepared)
-    system = one_call.system_prompt(prepared)
-    assert _SAVE_HEADING not in system and "## Saving a result in the catalog" in system
-    assert _SAVE_HEADING in one_call._save_rules('saved = a.write_catalog_table("x")')
-    assert one_call._save_rules('saved = a.write_csv("x.csv")') == ""
-
-
 @pytest.fixture
 def custom() -> Iterator[str]:
     from flowfile_core.configs import node_store
@@ -2240,15 +2095,15 @@ def test_a_hand_over_takes_what_was_read_of_the_sources_named_by_their_step(clie
     closing = _closing(_start(client, monkeypatch, provider, **body))
 
     assert closing["path"] == "staged" and [f.reason for f in raised] == [one_call.OTHER_STEPS]
-    handed = raised[0].facts
+    session = sessions.get_session(closing["session_id"])
+    handed = session.source_facts_text
     assert handed.splitlines()[:2] == [one_call.FACTS_HEADING, one_call._FACTS_INTRO]
     assert f'- the file `{names}`, separator=";": 2 rows' in handed and "- amounts.csv (id=1): 3 rows" in handed
     assert '  - code (String): only "ab", "cd", "ef"; no value repeats' in handed and "ff.read_csv" not in handed
     asked = provider.calls[0][0][-1].content
     name = '  - name (String): only "Utrecht", "Delft"; no value repeats'
     assert name in asked and name in handed and "(id=1)" not in asked
-    session = sessions.get_session(closing["session_id"])
-    assert session.source_facts_text == handed and session.needed_steps == ["union", "read"]
+    assert session.needed_steps == ["union", "read"]
 
     _follow_up(client, closing["session_id"], action="user_message", message="and now?", send_values=False)
     assert sessions.get_session(closing["session_id"]).source_facts_text == ""

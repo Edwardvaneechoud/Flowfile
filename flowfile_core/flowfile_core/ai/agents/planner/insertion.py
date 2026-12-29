@@ -15,7 +15,6 @@ from typing import TYPE_CHECKING, Any
 from flowfile_core.ai import sessions
 from flowfile_core.ai.providers.base import ToolCall
 from flowfile_core.ai.tools import step_menu
-from flowfile_core.ai.tools.classification import classify_node_type
 from flowfile_core.ai.tools.executor import InsertionContext
 from flowfile_core.ai.tools.executor.refusals import has_no_output
 from flowfile_core.ai.tools.meta_ops import JOIN_SHAPED_NODE_TYPES
@@ -178,7 +177,7 @@ def _resolve_insertion_context(
     if tc.name and tc.name.startswith(_ADD_PREFIX):
         node_type = tc.name.removeprefix(_ADD_PREFIX)
     custom_inputs = step_menu.custom_inputs(node_type)
-    is_source_only = custom_inputs == 0 or (bool(node_type) and classify_node_type(node_type) == "source")
+    is_source_only = bool(node_type) and step_menu.is_source(node_type)
     joined = _join_inputs(node_type, args)
 
     # Tier 0 — staged stage 3: session state is canonical. The LLM at

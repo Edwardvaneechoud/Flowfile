@@ -777,20 +777,6 @@ def test_the_read_only_places_get_the_pointer_form_and_a_place_that_writes_setti
         assert "same columns" not in user and user.count("  - region: String") == 8
 
 
-def test_a_caller_may_ask_a_read_only_place_for_every_list_whole() -> None:
-    from flowfile_core.ai.context.builder import SAME_COLUMNS_NOTE
-
-    flow = _add_filter(_add_orders_input(_basic_flow()))
-    for node_id in range(3, 9):
-        flow = _add_filter(flow, node_id=node_id, parent_id=node_id - 1)
-
-    for surface in ("explain", "docgen", "lineage"):
-        short = render_prompt_context(flow, [8], surface=surface)
-        whole = render_prompt_context(flow, [8], surface=surface, whole_lists=True)
-        assert SAME_COLUMNS_NOTE in short.user and "same columns" not in whole.user
-        assert whole.user.count("  - region: String") == 8 and whole.system == short.system
-
-
 @pytest.mark.parametrize(
     ("place", "whole"), [("docgen", True), ("node_code", True), ("regenerate_code", True), ("explain", False)]
 )
@@ -1734,11 +1720,9 @@ def test_pick_node_type_spec_description_carries_disambiguation() -> None:
 
 def test_catalog_headers_inline_node_type_for_add_tools() -> None:
     """every ``flowfile.graph.add_<type>`` catalog entry
-    renders its snake_case node_type beside the heading so the LLM
-    sees the enum value at every entry, not only in the trailing
-    disambiguation block.
+    renders its snake_case node_type beside the heading.
     """
-    text = assemble_system_prompt("agent_staged", stage="pick_type")
+    text = assemble_system_prompt("agent_complex")
     # Spot-check four common confusions: sort, select, unique, sample.
     for nt in ("sort", "select", "unique", "sample"):
         marker = f"### flowfile.graph.add_{nt}  (node_type: `{nt}`)"

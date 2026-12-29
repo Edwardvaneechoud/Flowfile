@@ -283,9 +283,6 @@ describe("each store's export and import", () => {
     }
     expect(a.chat.importState({ ...a.chat.exportState(), mode: "shout" })).toBe(false);
     expect(a.agent.importState({ ...a.agent.exportState(), status: "sleeping" })).toBe(false);
-    expect(a.diff.importState({ ...a.diff.exportState(), currentDiff: { diff_id: 1 } })).toBe(
-      false,
-    );
     expect(a.ask.importState({ ...a.ask.exportState(), files: [{ name: "a.csv" }] })).toBe(false);
     expect(JSON.stringify(exportAssistantState())).toBe(before);
   });

@@ -8,6 +8,7 @@ the diff layer.
 
 from __future__ import annotations
 
+import functools
 import logging
 from typing import Any
 
@@ -392,6 +393,14 @@ def _handle_add_node(
     # AiAuditEvent ORM has no ``extra`` column.)
     if audit_meta is not None:
         redacted_args = {**redacted_args, "__planner_meta__": audit_meta}
+    reject = functools.partial(
+        _reject_and_audit,
+        tool_name=tool_name,
+        tool_args=redacted_args,
+        session_id=session_id,
+        user_id=user_id,
+        flow_id=flow.flow_id,
+    )
 
     # Auto-layout: when the caller didn't supply pos_x/pos_y (both
     # ``None``), derive them from the upstream's canvas position so
@@ -447,12 +456,7 @@ def _handle_add_node(
         )
 
     if node_type == "user_defined":
-        return _reject_and_audit(
-            tool_name=tool_name,
-            tool_args=redacted_args,
-            session_id=session_id,
-            user_id=user_id,
-            flow_id=flow.flow_id,
+        return reject(
             refusal_reason="settings_validation",
             refusal_detail="user_defined is no step of its own: add an installed custom node by its own node_type.",
         )
@@ -548,33 +552,9 @@ def _handle_add_node(
             refusal_detail=_format_settings_validation_refusal(exc=exc, settings_cls=settings_cls, node_type=node_type),
         )
 
-    # A step whose one settings object is left out validates to an empty step that breaks when it is placed.
-    # explore_data is complete without: its charts are made in the app.
-    from flowfile_core.ai.tools.registry import get_staged_fill_inner_field_name
-
-    inner = "pivot_input" if node_type == "pivot" else get_staged_fill_inner_field_name(node_type)
-    if inner is not None and node_type != "explore_data" and getattr(settings, inner, None) is None:
-        return _reject_and_audit(
-            tool_name=tool_name,
-            tool_args=redacted_args,
-            session_id=session_id,
-            user_id=user_id,
-            flow_id=flow.flow_id,
-            refusal_reason="settings_validation",
-            refusal_detail=f"add_{node_type} needs its settings under `{inner}`, and none were given.",
-        )
-
     unconfigured = nothing_configured(node_type, settings)
     if unconfigured is not None:
-        return _reject_and_audit(
-            tool_name=tool_name,
-            tool_args=redacted_args,
-            session_id=session_id,
-            user_id=user_id,
-            flow_id=flow.flow_id,
-            refusal_reason="settings_validation",
-            refusal_detail=unconfigured,
-        )
+        return reject(refusal_reason="settings_validation", refusal_detail=unconfigured)
 
     if isinstance(settings, input_schema.UserDefinedNode):
         from flowfile_core.ai.tools import step_menu
@@ -586,15 +566,7 @@ def _handle_add_node(
             or step_menu.form_refusal(node_type, settings.settings)
         )
         if wrong is not None:
-            return _reject_and_audit(
-                tool_name=tool_name,
-                tool_args=redacted_args,
-                session_id=session_id,
-                user_id=user_id,
-                flow_id=flow.flow_id,
-                refusal_reason="settings_validation",
-                refusal_detail=wrong,
-            )
+            return reject(refusal_reason="settings_validation", refusal_detail=wrong)
 
     # An add applied at once never lands on a live node, whatever shape its id arrived in.
     if mode == "apply" and flow.get_node(settings.node_id) is not None:
@@ -614,15 +586,7 @@ def _handle_add_node(
         try:
             settings = catalog_targets.new_table(settings, user_id)
         except catalog_targets.NotWritable as refusal:
-            return _reject_and_audit(
-                tool_name=tool_name,
-                tool_args=redacted_args,
-                session_id=session_id,
-                user_id=user_id,
-                flow_id=flow.flow_id,
-                refusal_reason="settings_validation",
-                refusal_detail=refusal.for_model,
-            )
+            return reject(refusal_reason="settings_validation", refusal_detail=refusal.for_model)
 
     # A reader added by its table's id alone gets the table's names; nothing is refused here.
     if node_type == "catalog_reader":
@@ -873,15 +837,7 @@ def _handle_add_node(
             settings=settings,
         )
         if weighed.refusal_detail is not None:
-            return _reject_and_audit(
-                tool_name=tool_name,
-                tool_args=redacted_args,
-                session_id=session_id,
-                user_id=user_id,
-                flow_id=flow.flow_id,
-                refusal_reason=weighed.refusal_reason,
-                refusal_detail=weighed.refusal_detail,
-            )
+            return reject(refusal_reason=weighed.refusal_reason, refusal_detail=weighed.refusal_detail)
         if weighed.model_warning is not None:
             warnings.append(weighed.model_warning)
         diff_warnings = _diff_warnings(weighed, budget, settings.node_id)

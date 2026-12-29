@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import logging
 import os
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
@@ -24,10 +24,10 @@ from flowfile_core.ai.diff import (
     DiffWarning,
     GraphDiff,
     StagedSchemaColumn,
-    main_after,
     stranded_steps,
     stranded_warnings,
 )
+from flowfile_core.ai.tools.executor.handlers.update import _new_primary_input
 from flowfile_core.ai.tools.predictor import TYPES_NOT_CHECKED
 
 if TYPE_CHECKING:
@@ -130,47 +130,57 @@ def summary(graph_diff: GraphDiff, flow: Any, *, values: bool = True) -> str:
 
 def _proposed(flow: Any, graph_diff: GraphDiff) -> _Proposed:
     """The flow once ``graph_diff`` is accepted. A changed step reads from the step its new ``depending_on_id`` names
-    when the accept re-connects it (:func:`~flowfile_core.ai.diff.main_after`), and none reads from a deleted step."""
+    when the accept re-connects it (``handlers.update._new_primary_input``), and none reads from a deleted step. One
+    cut takes one connection, also where a step feeds the same input twice (``FlowNode.delete_input_node``)."""
     from flowfile_core.schemas.input_schema import NodeConnection
 
     out = _Proposed()
     gone = {d.delete_node_id for d in graph_diff.deletions}
-    cut = set()
+    cut: Counter[tuple[int, int, str]] = Counter()
     for removed in graph_diff.connections_removed:
         c = NodeConnection.model_validate(removed.connection)
-        cut.add((c.output_connection.node_id, c.input_connection.node_id, c.input_connection.connection_class))
+        cut[c.output_connection.node_id, c.input_connection.node_id, c.input_connection.connection_class] += 1
+
+    def is_cut(*edge: Any) -> bool:
+        found = cut[edge] > 0
+        if found:
+            cut[edge] -= 1
+        return found
+
     for node in getattr(flow, "nodes", None) or []:
         if node.node_id in gone:
             continue
         out.steps[node.node_id] = _Step(node.node_id, node.node_type, node.setting_input)
         inputs = node.node_inputs
-        for handle, sources in ((_MAIN, inputs.main_inputs or []), (_RIGHT, [inputs.right_input])):
-            for source in sources:
-                if source is None:
-                    continue
-                if source.node_id in gone:
-                    out.steps[node.node_id].lost_input = True
-                    continue
-                if (source.node_id, node.node_id, handle) not in cut:
-                    out.inputs[node.node_id][handle].append(source.node_id)
+        wired = inputs.slot_items() or [(_MAIN, source) for source in inputs.main_inputs or []]
+        for handle, source in (*wired, (_RIGHT, inputs.right_input), ("input-2", inputs.left_input)):
+            if source is None:
+                continue
+            if source.node_id in gone:
+                out.steps[node.node_id].lost_input = True
+            elif not is_cut(source.node_id, node.node_id, handle):
+                out.inputs[node.node_id][_MAIN if inputs.keyed_inputs else handle].append(source.node_id)
     for change in graph_diff.modifications:
-        if (new := _settings(change.node_type, change.new_settings)) is not None and change.node_id in out.steps:
-            out.steps[change.node_id] = _Step(change.node_id, change.node_type, new, changed=True)
-            main_ids = [source.node_id for source in flow.get_node(change.node_id).node_inputs.main_inputs or []]
-            out.inputs[change.node_id][_MAIN] = [
-                source
-                for source in main_after(change, change.node_id, main_ids)
-                if source not in gone and (source, change.node_id, _MAIN) not in cut
-            ]
+        node_id = change.node_id
+        if node_id not in out.steps:
+            continue
+        ids = {"flow_id": graph_diff.flow_id, "node_id": node_id}
+        if (new := _settings(change.node_type, {**ids, **change.new_settings})) is not None:
+            out.steps[node_id] = _Step(node_id, change.node_type, new, changed=True)
+        main_ids = [source.node_id for source in flow.get_node(node_id).node_inputs.main_inputs or []]
+        old, named = (given.get("depending_on_id") for given in (change.old_settings, change.new_settings))
+        if (wanted := _new_primary_input(old, named, main_ids, node_id)) is not None:
+            kept = wanted not in gone and not is_cut(wanted, node_id, _MAIN)
+            out.inputs[node_id][_MAIN] = [wanted] if kept else []
     for add in graph_diff.additions:
         node_id = add.settings.get("node_id")
         if not isinstance(node_id, int):
             continue
         out.steps[node_id] = _Step(node_id, add.node_type, _settings(add.node_type, add.settings), changed=True)
         context = add.insertion_context
-        out.inputs[node_id][_MAIN] = [s for s in context.upstream_node_ids if (s, node_id, _MAIN) not in cut]
+        out.inputs[node_id][_MAIN] = [s for s in context.upstream_node_ids if not is_cut(s, node_id, _MAIN)]
         right = context.right_input_node_id
-        if right is not None and (right, node_id, _RIGHT) not in cut:
+        if right is not None and not is_cut(right, node_id, _RIGHT):
             out.inputs[node_id][_RIGHT] = [right]
     for _, target, _ in cut:
         if target in out.steps:
@@ -271,7 +281,7 @@ def _join_warnings(proposed: _Proposed, flow: Any, user_id: int) -> list[DiffWar
 
 def _repeats(facts: dict[Any, SourceFacts], side: tuple[int, str]) -> int:
     found = facts.get(side[0])
-    return found.repeats([side[1]]) if found is not None else 0
+    return found.repeats(side[1]) if found is not None else 0
 
 
 def _missing_file(step: _Step, user_id: int) -> str | None:
@@ -338,9 +348,10 @@ def _code_problem(step: _Step, inputs: int) -> PredictionProblem | None:
     from flowfile_core.ai.tools.predictor import PredictionProblem
     from flowfile_core.flowfile.flow_data_engine.polars_code_parser import polars_code_parser
 
-    if step.node_type != "polars_code" or step.setting_input is None:
+    given = getattr(step.setting_input, "polars_code_input", None)
+    if step.node_type != "polars_code" or given is None:
         return None
-    error = polars_code_parser.contract_error(step.setting_input.polars_code_input.polars_code, inputs)
+    error = polars_code_parser.contract_error(given.polars_code, inputs)
     return PredictionProblem("code", error) if error is not None else None
 
 
@@ -421,33 +432,41 @@ def _put_columns(graph_diff: GraphDiff, flow: Any, predicted: dict[int, Any]) ->
     """Put the predicted columns on the change, and none on a step it leaves short of an input."""
     from flowfile_core.ai.tools.predictor import schema_to_dict_list
 
+    stranded = stranded_steps(flow, graph_diff)
     for change in (*graph_diff.additions, *graph_diff.modifications):
         node_id = getattr(change, "node_id", None) or getattr(change, "settings", {}).get("node_id")
-        if node_id in predicted:
+        if node_id in stranded:
+            change.predicted_output_schema = None
+        elif node_id in predicted:
             listed = schema_to_dict_list(predicted[node_id]) or []
             change.predicted_output_schema = [StagedSchemaColumn.model_validate(column) for column in listed]
-    stranded = stranded_steps(flow, graph_diff)
-    for change in graph_diff.modifications:
-        if change.node_id in stranded:
-            change.predicted_output_schema = None
 
 
 def warn_broken_steps(graph_diff: GraphDiff, flow: Any, budget: ZeroRowBudget) -> None:
     """What :func:`first_failure` finds, put on a change whose steps were each checked as they were staged: a
     ``will_fail`` for every step that no longer runs, also one of the canvas the change leaves as it is. A step it
     adds or changes keeps the warning it was staged with, and loses it once the step runs over the columns it gets
-    now. A step left short of an input has its own warning (:func:`~flowfile_core.ai.diff.stranded_steps`).
+    now. One staged on a step the run changed afterwards (``restaged_node_ids``) is judged as if it carried none. A step
+    left short of an input has its own warning (:func:`~flowfile_core.ai.diff.stranded_steps`).
 
-    Nothing on the canvas moves when a change only adds steps, so such a change is not looked at again."""
+    A change that only adds steps, each staged once, moves nothing on the canvas and is not looked at again."""
     rewired = graph_diff.connections_added or graph_diff.connections_removed or graph_diff.deletions
-    if not (graph_diff.modifications or rewired):
+    restaged = set(graph_diff.restaged_node_ids)
+    if not (graph_diff.modifications or rewired or restaged):
         _note_unanswered(graph_diff, budget)
         return
+    proposed = _proposed(flow, graph_diff)
+    below, old = set(restaged), set()
+    for step in _in_order(proposed):
+        if any(below.intersection(sources) for sources in proposed.inputs[step.node_id].values()):
+            below.add(step.node_id)
+            old.add(step.node_id)
+    graph_diff.warnings = [w for w in graph_diff.warnings if w.kind != "will_fail" or w.node_id not in old]
     told = {w.node_id for w in graph_diff.warnings if w.kind == "will_fail"} | set(stranded_steps(flow, graph_diff))
     predicted: dict[int, Any] = {}
     runs: set[int] = set()
     broken: list[DiffWarning] = []
-    for step, problem in _judged(_proposed(flow, graph_diff), flow, predicted, budget):
+    for step, problem in _judged(proposed, flow, predicted, budget):
         if problem is None:
             if budget.all_answered:
                 runs.add(step.node_id)
@@ -574,7 +593,6 @@ def _look_again(graph_diff: GraphDiff, flow: Any, run_budget: ZeroRowBudget | No
 
     budget = (run_budget or ZeroRowBudget()).for_step()
     try:
-        recheck_readers(graph_diff, flow, budget)
         warn_broken_steps(graph_diff, flow, budget)
     except Exception:  # noqa: BLE001
         logger.warning("diff checks: the steps of %s were not looked at again", graph_diff.diff_id, exc_info=True)
@@ -600,73 +618,8 @@ def _put_words(graph_diff: GraphDiff, done: str, stopped: str, app_note: str, mo
     graph_diff.rationale = "\n".join(lines) or None
 
 
-def recheck_readers(graph_diff: GraphDiff, flow: Any, budget: ZeroRowBudget) -> None:
-    """Predict again every added step that reads, directly or through other added steps, from a step the run
-    changed after staging it (``restaged`` on its settings' payload, kept by the bundler as ``restaged_node_ids``).
-
-    Such a step was checked against the columns the changed step had before. Its predicted columns are replaced,
-    a ``will_fail`` it carried is dropped, and one is added when it cannot run over the columns it gets now. A step
-    whose inputs are not all known is left with no predicted columns and no warning.
-    """
-    from flowfile_core.ai.agents.planner.staged_schemas import _staged_dict_to_flowfile_column
-    from flowfile_core.ai.tools.predictor import _resolve_upstream_schemas, predict_schema_checked, schema_to_dict_list
-    from flowfile_core.schemas.schemas import get_settings_class_for_node_type
-
-    changed = set(graph_diff.restaged_node_ids)
-    if not changed:
-        return
-    predicted: dict[int, list[Any]] = {}
-    for add in graph_diff.additions:
-        node_id = add.settings.get("node_id")
-        context = add.insertion_context
-        ids = [*context.upstream_node_ids, *([context.right_input_node_id] if context.right_input_node_id else [])]
-        if not any(uid in changed for uid in ids):
-            columns = [_staged_dict_to_flowfile_column(c.model_dump()) for c in add.predicted_output_schema or []]
-            if columns and isinstance(node_id, int):
-                predicted[node_id] = columns
-            continue
-        changed.add(node_id)
-        graph_diff.warnings = [w for w in graph_diff.warnings if not (w.node_id == node_id and w.kind == "will_fail")]
-        add.predicted_output_schema = None
-        settings_cls = get_settings_class_for_node_type(add.node_type)
-        schemas, _ = _resolve_upstream_schemas(flow, ids, staged_schemas=predicted)
-        if settings_cls is None or len(schemas) != len(set(ids)) or not all(schemas.values()):
-            continue
-        columns, problem = predict_schema_checked(
-            add.node_type,
-            settings_cls.model_validate(add.settings),
-            schemas,
-            right_input_node_id=context.right_input_node_id,
-            flow=flow,
-            check_types=True,
-            budget=budget,
-        )
-        if columns:
-            predicted[node_id] = columns
-            listed = schema_to_dict_list(columns) or []
-            add.predicted_output_schema = [StagedSchemaColumn.model_validate(column) for column in listed]
-        if problem is not None and problem.kind != "unknown":
-            message = f"This step will fail: {problem.text}"
-            graph_diff.warnings.append(DiffWarning(kind="will_fail", node_id=node_id, message=message))
-
-
 def _touches_a_join(graph_diff: GraphDiff, flow: Any) -> bool:
     if any(step.node_type == "join" for step in (*graph_diff.additions, *graph_diff.modifications)):
         return True
     targets = (c.connection.get("input_connection", {}).get("node_id") for c in graph_diff.connections_added)
     return any((node := flow.get_node(t)) is not None and node.node_type == "join" for t in targets if t)
-
-
-__all__ = [
-    "MODEL_NOTE",
-    "RATIONALE_MAX_LEN",
-    "add_warnings",
-    "finish",
-    "first_failure",
-    "missing_files",
-    "recheck_readers",
-    "shown_name",
-    "source_name",
-    "summary",
-    "warn_broken_steps",
-]

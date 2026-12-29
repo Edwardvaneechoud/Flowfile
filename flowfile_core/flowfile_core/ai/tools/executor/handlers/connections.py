@@ -30,6 +30,7 @@ from .._internal import (
 )
 from ..coercions import _coerce_connection_id_to_flat, _coerce_to_int_or_none
 from ..refusals import _detect_sink_upstreams, _format_sink_upstream_refusal
+from .update import _inputs_of
 
 _CONNECTION_FIELD_REWRITES: Final[tuple[tuple[str, str], ...]] = (
     ("input_connection.connection_class", "input_class"),
@@ -403,6 +404,7 @@ def _withdraw_own_step(
     node_id: int,
     staged_steps: dict[int, dict[str, Any]],
     staged_changes: dict[int, dict[str, Any]] | None,
+    staged_inputs: dict[int, dict[str, list[int]]] | None,
     tool_name: str,
     redacted_args: dict[str, Any],
     flow,
@@ -412,19 +414,17 @@ def _withdraw_own_step(
     """Take a step the session staged itself out of the change it is building: nothing is deleted, since the step
     was never on the canvas. Refused while another staged step still reads from it, or a staged change points a
     step of the canvas at it (``staged_changes``: the latest staged settings change per node).
+    A step whose staged connections (``staged_inputs``) now give it other inputs no longer reads from it.
 
     The result carries ``extra["withdrawn_node_id"]``; the caller drops the step's staged entries and the staged
     connections that name it.
     """
     readers = sorted(
         other
-        for other, payload in staged_steps.items()
+        for other in staged_steps
         if other != node_id
-        and node_id
-        in (
-            *((payload.get("insertion_context") or {}).get("upstream_node_ids") or []),
-            (payload.get("insertion_context") or {}).get("right_input_node_id"),
-        )
+        and node_id in _inputs_of(other, staged_steps)
+        and any(node_id in sources for sources in (staged_inputs or {}).get(other, {"": [node_id]}).values())
     )
     readers += sorted(
         changed
@@ -479,6 +479,7 @@ def _handle_delete_node(
     mode: ExecutionMode,
     staged_steps: dict[int, dict[str, Any]] | None = None,
     staged_changes: dict[int, dict[str, Any]] | None = None,
+    staged_inputs: dict[int, dict[str, list[int]]] | None = None,
 ) -> ToolExecutionResult:
     node_id_raw = tool_args.get("node_id")
     node_id = _coerce_to_int_or_none(node_id_raw)
@@ -501,7 +502,7 @@ def _handle_delete_node(
     target = flow.get_node(node_id)
     if target is None and node_id in (staged_steps or {}):
         return _withdraw_own_step(
-            node_id, staged_steps, staged_changes, tool_name, redacted_args, flow, session_id, user_id
+            node_id, staged_steps, staged_changes, staged_inputs, tool_name, redacted_args, flow, session_id, user_id
         )
     if target is None and staged_steps is not None:
         # A deletion of a step that is neither on the canvas nor staged would show as a removal of nothing.

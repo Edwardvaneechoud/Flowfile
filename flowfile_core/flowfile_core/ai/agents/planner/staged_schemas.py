@@ -247,11 +247,10 @@ def _predict_below(
 
 def _step_id(entry: Any) -> int | None:
     """The step a staged add or settings change is about, ``None`` for any other staged result."""
-    payload = entry.staged_node_payload if isinstance(entry.staged_node_payload, dict) else {}
     if entry.tool_name == _UPDATE_SETTINGS:
-        node_id = payload.get("node_id")
+        node_id = entry.staged_node_payload.get("node_id")
     elif entry.tool_name.startswith(_ADD_PREFIX):
-        node_id = (payload.get("settings") or {}).get("node_id")
+        node_id = (entry.staged_node_payload.get("settings") or {}).get("node_id")
     else:
         return None
     return node_id if isinstance(node_id, int) else None

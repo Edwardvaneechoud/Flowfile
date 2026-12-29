@@ -244,7 +244,7 @@ class _Run:
     """The path a run took (``one_call`` or ``staged``, once chosen), why it fell back from the one-call path, that
     path's model calls before it did, whether its message listed the catalog tables the run may read, and what it told
     of the files the request names (``one_call_files``, by path) and of the flow's own sources (``one_call_sources``),
-    with values when ``one_call_values``."""
+    with values when ``one_call_values``. ``one_call_facts`` is what it read of them (``Prepared.facts_by_step``)."""
 
     path: str | None = None
     reason: str | None = None
@@ -254,6 +254,7 @@ class _Run:
     one_call_values: bool = False
     one_call_files: dict[str, Any] = field(default_factory=dict)
     one_call_sources: list[tuple[str, int | None, int]] = field(default_factory=list)
+    one_call_facts: str = ""
 
 
 def _takes_one_call(session: sessions.AgentSession, provider: Provider) -> bool:
@@ -298,6 +299,7 @@ async def _agent_events(
             run.one_call_values = prepared.values_shown
             run.one_call_files = prepared.files
             run.one_call_sources = prepared.sources
+            run.one_call_facts = prepared.facts_by_step
             async for event in one_call.run(
                 session=session, flow=flow, provider=provider, prepared=prepared, max_tokens=max_tokens, usage=usage
             ):
@@ -311,8 +313,8 @@ async def _agent_events(
             if fallback.reason not in (one_call.VALUES_OFF, one_call.KEPT_BACK, one_call.CANNOT_TELL):
                 session.surface = "agent_complex"
                 session.needed_steps = _needed_steps(fallback, run)
-                session.source_facts_text = fallback.facts
-                if fallback.facts and run.one_call_values:
+                session.source_facts_text = run.one_call_facts
+                if run.one_call_facts and run.one_call_values:
                     session.shown_sources, session.shown_files = run.one_call_sources, _files_told(run)
     run.path = session.path = "staged" if session.surface == "agent_staged" or run.reason is not None else None
     async for event in run_planner_session(

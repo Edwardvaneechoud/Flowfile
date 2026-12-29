@@ -183,7 +183,7 @@ describe("the assistant's undo", () => {
     });
     mocks.undo.mockResolvedValue({ success: true, action_description: "AI diff: Adds a filter" });
 
-    await expect(pressHistory("undo", { flowId: 7, fresh: true })).resolves.toBe("done");
+    await expect(pressHistory("undo", 7)).resolves.toBe("done");
     expect(mocks.undo).toHaveBeenCalledWith(7);
     expect(mocks.noteHistoryStep).toHaveBeenCalledWith(7, "undo", "AI diff: Adds a filter");
     expect(mocks.flow.requestReload).toHaveBeenCalledTimes(1);
@@ -205,13 +205,13 @@ describe("the assistant's undo", () => {
   });
 
   it("does nothing on another flow than the one asked for, or with nothing to undo", async () => {
-    await expect(pressHistory("undo", { flowId: 8 })).resolves.toBe("failed");
+    await expect(pressHistory("undo", 8)).resolves.toBe("failed");
     mocks.flow.canUndo = false;
-    await expect(pressHistory("undo", { flowId: 7 })).resolves.toBe("nothing");
+    await expect(pressHistory("undo", 7)).resolves.toBe("nothing");
     // a refused drawer save stops a press that had something to undo
     mocks.flow.canUndo = true;
     mocks.editor.executeDrawCloseFunctionOnce.mockResolvedValue(false);
-    await expect(pressHistory("undo", { flowId: 7 })).resolves.toBe("failed");
+    await expect(pressHistory("undo", 7)).resolves.toBe("failed");
     expect(mocks.undo).not.toHaveBeenCalled();
     expect(mocks.noteHistoryStep).not.toHaveBeenCalled();
   });
