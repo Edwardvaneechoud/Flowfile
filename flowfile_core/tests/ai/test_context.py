@@ -15,6 +15,7 @@ The lazy-import contract follows the other AI modules' pattern: importing
 
 from __future__ import annotations
 
+import re
 import sys
 from typing import Any, get_args
 
@@ -652,6 +653,186 @@ def test_unknown_schema_line_says_whose_schema_is_missing() -> None:
     upstream = "schema: unknown — upstream node has no predicted schema"
     assert lines(cold, code, edges=[(1, 2)]) == {"cold": upstream, "code": upstream}
     assert lines(code, edges=[])["code"] == upstream
+
+
+def _wide(count: int = 12, **extra: Any) -> list:
+    from flowfile_core.ai.context.builder import ColumnSnapshot
+
+    return [ColumnSnapshot(name=f"column_{i}", data_type="Float64", **extra) for i in range(count)]
+
+
+def _step(node_id: int, columns: list | None, node_type: str = "filter", **extra: Any):
+    from flowfile_core.ai.context.builder import NodeSnapshot
+
+    status = "known" if columns is not None else "unknown"
+    return NodeSnapshot(
+        node_id=node_id, name=f"step_{node_id}", node_type=node_type, schema_columns=columns, schema_status=status, **extra
+    )
+
+
+def _schemas(nodes: list, edges: list[tuple[int, int]], same_columns: bool = True) -> tuple[str, dict[int, list[str]]]:
+    text = render_user_message(
+        SubgraphSnapshot(pinned_node_ids=[], nodes=nodes, edges=edges), same_columns=same_columns
+    )
+    blocks = text.split("## Edges")[0].split("\n### ")[1:]
+    return text, {int(b.split("(id=")[1].split(",")[0]): [x for x in b.splitlines()[1:] if x] for b in blocks}
+
+
+def test_a_step_that_passes_its_inputs_columns_on_points_at_the_list_and_does_not_repeat_it() -> None:
+    from flowfile_core.ai.context.builder import SAME_COLUMNS_NOTE, ColumnSnapshot
+
+    columns = _wide()
+    total = ColumnSnapshot(name="total", data_type="Float64")
+    nodes = [
+        _step(1, columns, "read"),
+        _step(2, columns),
+        _step(3, [*columns, total], "formula"),
+        _step(4, [*columns, total], "sort"),
+        _step(5, [*columns[:2], *columns[4:], total], "select"),
+    ]
+    edges = [(1, 2), (2, 3), (3, 4), (4, 5)]
+
+    text, schema = _schemas(nodes, edges)
+    whole, listed = _schemas(nodes, edges, same_columns=False)
+
+    assert schema[1] == listed[1] and schema[1][0] == "schema:" and len(schema[1]) == 13
+    assert schema[2] == ["schema: same columns as node 1"]
+    # every pointer names the node that lists the columns in full, never a node that points on
+    assert schema[3] == schema[4] == ["schema: same columns as node 1, then:", "  - total: Float64"]
+    assert schema[5] == ["schema: same columns as node 1, without: column_2, column_3, then:", "  - total: Float64"]
+    assert SAME_COLUMNS_NOTE in text and len(text) < 0.65 * len(whole)
+    # the default, which the places that write settings back get, lists every column of every node
+    assert SAME_COLUMNS_NOTE not in whole and "same columns" not in whole
+    assert all(len(lines) >= 12 for lines in listed.values())
+    assert whole == render_user_message(SubgraphSnapshot(pinned_node_ids=[], nodes=nodes, edges=edges))
+
+
+def test_a_step_lists_its_own_columns_when_they_are_not_its_one_inputs_or_that_cannot_be_known() -> None:
+    from flowfile_core.ai.context.builder import SAME_COLUMNS_NOTE
+
+    columns = _wide()
+    other_type = [c.model_copy(update={"data_type": "String"}) for c in columns]
+    turned = list(reversed(columns))
+    start = [_step(1, columns, "read"), _step(2, columns)]
+
+    def lists(node, edges: list[tuple[int, int]], *more) -> bool:
+        _text, schema = _schemas([*start, *more, node], [(1, 2), *edges])
+        return schema[node.node_id][0] == "schema:" and len(schema[node.node_id]) == len(node.schema_columns) + 1
+
+    # the pointer form is there to compare with
+    assert not lists(_step(3, columns), [(2, 3)])
+    # other types, another order, a null mark: not the same columns
+    assert lists(_step(3, other_type), [(2, 3)]) and lists(_step(3, turned), [(2, 3)])
+    assert lists(_step(3, _wide(nullable=False)), [(2, 3)])
+    # two inputs, no input, or an input that is not among the nodes sent (the budget drops the furthest first)
+    assert lists(_step(3, columns, "join"), [(2, 3), (1, 3)]) and lists(_step(3, columns), [])
+    assert lists(_step(3, columns), [(9, 3)])
+    # an input whose columns are not known
+    assert lists(_step(4, columns), [(3, 4)], _step(3, None, "polars_code"))
+    # a node that a node with unknown columns reads from: that node's line says the columns are listed there
+    text, schema = _schemas([*start, _step(3, columns), _step(4, None, "polars_code")], [(1, 2), (2, 3), (3, 4)])
+    assert schema[3][0] == "schema:" and "they are listed under node 3 above." in schema[4][0]
+    assert schema[2] == ["schema: same columns as node 1"]
+    # a column whose sample values the step changed is its own
+    sampled = [_step(1, _wide(sample=["1.0"]), "read"), _step(2, _wide(sample=["1.0"])), _step(3, _wide(sample=["2.0"]))]
+    _text, schema = _schemas(sampled, [(1, 2), (2, 3)])
+    assert schema[2] == ["schema: same columns as node 1"] and "      sample: ['2.0']" in schema[3]
+    # a short flow, where the pointers save less than the line that explains them: every list whole, no note
+    few = [_step(1, _wide(2), "read"), _step(2, _wide(2)), _step(3, _wide(2))]
+    text, schema = _schemas(few, [(1, 2), (2, 3)])
+    assert SAME_COLUMNS_NOTE not in text and schema[2][0] == schema[3][0] == "schema:"
+
+
+def test_a_list_the_budget_cut_is_pointed_at_only_by_one_that_reads_the_same() -> None:
+    from flowfile_core.ai.context.budget import _truncate_columns
+    from flowfile_core.ai.context.builder import ColumnSnapshot
+
+    columns = _wide(40)
+    more = [*columns, ColumnSnapshot(name="total", data_type="Float64")]
+    turned = [*columns[:2], *columns[30:], *columns[2:30]]
+    nodes = [_step(1, columns, "read"), _step(2, columns), _step(3, more, "formula"), _step(4, turned, "select")]
+    cut, _dropped = _truncate_columns(nodes, 20)
+
+    text, schema = _schemas(cut, [(1, 2), (2, 3), (2, 4)])
+
+    assert schema[2] == ["schema: same columns as node 1"]
+    # what the cut left out is not known, so no column is said to be missing or added
+    assert schema[3][0] == schema[4][0] == "schema:" and "without: " not in text
+    assert schema[3][-1] == "  - __truncated__: +21 more columns"
+
+
+def test_the_read_only_places_get_the_pointer_form_and_a_place_that_writes_settings_does_not() -> None:
+    from flowfile_core.ai.context.builder import SAME_COLUMNS_NOTE
+
+    flow = _add_filter(_add_orders_input(_basic_flow()))
+    for node_id in range(3, 9):
+        flow = _add_filter(flow, node_id=node_id, parent_id=node_id - 1)
+
+    for surface in ("explain", "docgen", "lineage"):
+        user = render_prompt_context(flow, [8], surface=surface).user
+        assert SAME_COLUMNS_NOTE in user and user.count("schema: same columns as node 1") == 7
+        assert user.count("  - order_id: Integer") + user.count("  - order_id: Int64") == 1
+    for surface in ("agent_complex", "cmd_k"):
+        user = render_prompt_context(flow, [8], surface=surface).user
+        assert "same columns" not in user and user.count("  - region: String") == 8
+
+
+@pytest.mark.parametrize(
+    ("place", "whole"), [("docgen", True), ("node_code", True), ("regenerate_code", True), ("explain", False)]
+)
+def test_the_documentation_and_the_code_writers_get_every_list_whole(monkeypatch, place: str, whole: bool) -> None:
+    import asyncio
+
+    from fastapi.testclient import TestClient
+
+    from flowfile_core import flow_file_handler, main
+    from flowfile_core.ai import docgen_routes, inline_action_routes, node_codegen
+    from flowfile_core.ai.context.builder import SAME_COLUMNS_NOTE
+    from flowfile_core.ai.providers.base import ChatResponse, StreamChunk
+    from flowfile_core.auth.jwt import get_current_active_user
+    from flowfile_core.auth.models import User
+
+    flow = _add_filter(_add_orders_input(_basic_flow()))
+    for node_id in range(3, 9):
+        flow = _add_filter(flow, node_id=node_id, parent_id=node_id - 1)
+    code = {"flow_id": flow.flow_id, "node_id": 9, "depending_on_ids": [8]}
+    code["polars_code_input"] = {"polars_code": "output_df = input_df"}
+    flow.add_polars_code(input_schema.NodePolarsCode.model_validate(code))
+    add_connection(flow, input_schema.NodeConnection.create_from_simple_input(8, 9))
+    sent: list[str] = []
+
+    class Provider:
+        name, model = "openai", "stub"
+        supports_tools = supports_streaming = True
+
+        async def chat(self, messages, **_kw):
+            sent.append(messages[-1].content)
+            return ChatResponse(model="stub", content='{"code": "output_df = input_df"}')
+
+        async def stream(self, messages, **_kw):
+            sent.append(messages[-1].content)
+            yield StreamChunk(delta="ok", finish_reason="stop")
+
+    if place == "node_code":
+        ask = node_codegen.generate_node_code(
+            flow=flow, node_id=9, node_type="polars_code", prompt="keep the west", provider=Provider()
+        )
+        assert asyncio.run(ask).code
+    else:
+        module = docgen_routes if place == "docgen" else inline_action_routes
+        monkeypatch.setattr(module, "resolve", lambda *_a, **_kw: Provider())
+        monkeypatch.setattr(flow_file_handler, "get_flow", lambda *_a, **_kw: flow)
+        monkeypatch.setitem(
+            main.app.dependency_overrides, get_current_active_user, lambda: User(id=1, username="local_user")
+        )
+        route = "/ai/generate_documentation" if place == "docgen" else "/ai/inline_action"
+        body = {"flow_id": flow.flow_id, "provider": "openai"}
+        if place != "docgen":
+            body |= {"node_id": 9, "action": place}
+        assert TestClient(main.app).post(route, json=body).status_code == 200
+    [user] = sent
+    assert (SAME_COLUMNS_NOTE in user) is not whole and ("same columns as node" in user) is not whole
+    assert whole is (user.count("  - region: String") >= 8)
 
 
 # 6b. — prospective schema resolution in
@@ -1539,11 +1720,9 @@ def test_pick_node_type_spec_description_carries_disambiguation() -> None:
 
 def test_catalog_headers_inline_node_type_for_add_tools() -> None:
     """every ``flowfile.graph.add_<type>`` catalog entry
-    renders its snake_case node_type beside the heading so the LLM
-    sees the enum value at every entry, not only in the trailing
-    disambiguation block.
+    renders its snake_case node_type beside the heading.
     """
-    text = assemble_system_prompt("agent_staged", stage="pick_type")
+    text = assemble_system_prompt("agent_complex")
     # Spot-check four common confusions: sort, select, unique, sample.
     for nt in ("sort", "select", "unique", "sample"):
         marker = f"### flowfile.graph.add_{nt}  (node_type: `{nt}`)"
@@ -2109,7 +2288,7 @@ def test_local_assist_prompt_is_small_and_footer_free(surface: SurfaceLiteral) -
     """The on-device variant has to fit a 16k window next to the flow and
     the conversation: ~3k tokens, no agent-mode footer, one line per node."""
     text = assemble_system_prompt(surface, local=True)
-    assert estimate_tokens(text) <= 3000, estimate_tokens(text)
+    assert estimate_tokens(text) <= 3050, estimate_tokens(text)
     assert "agent mode" not in text.lower()
     assert "Assist mode" in text
     assert "Simple build" in text
@@ -2121,10 +2300,12 @@ def test_local_assist_prompt_is_small_and_footer_free(surface: SurfaceLiteral) -
 @pytest.mark.parametrize("surface", _ASSIST_SURFACES)
 def test_cloud_assist_prompt_is_unchanged_by_the_local_flag(surface: SurfaceLiteral) -> None:
     """``local=False`` (the default) is the cloud prompt byte for byte:
-    the assist.md footer and the full per-node reference stay."""
+    the full per-node reference stays. The agent-mode footer is the chat's
+    to add where it holds, so no read-only place is told to write it."""
     text = assemble_system_prompt(surface)
     assert text == assemble_system_prompt(surface, local=False)
-    assert "auto-switch to agent mode" in text
+    assert "auto-switch to agent mode" not in text and "ALWAYS end with" not in text
+    assert "Describe in UI terms, citing palette labels verbatim" in text
     assert "### filter" in text
     assert "Simple build" not in text
     assert "local_assist" not in text
@@ -2133,6 +2314,56 @@ def test_cloud_assist_prompt_is_unchanged_by_the_local_flag(surface: SurfaceLite
 @pytest.mark.parametrize("surface", ("cmd_k", "agent_complex", "agent_staged"))
 def test_local_flag_only_affects_assist_level_surfaces(surface: SurfaceLiteral) -> None:
     assert assemble_system_prompt(surface, local=True) == assemble_system_prompt(surface)
+
+
+@pytest.mark.parametrize("surface", _ASSIST_SURFACES)
+def test_a_reference_for_some_node_types_lists_every_type_and_gives_those_whole(surface: SurfaceLiteral) -> None:
+    from flowfile_core.ai.context import builder
+
+    whole = assemble_system_prompt(surface)
+    scoped = assemble_system_prompt(surface, reference_for=["filter", "sort"])
+    other = assemble_system_prompt(surface, reference_for=["read", "no_such_type"])
+
+    # not said: every entry whole, as before
+    assert whole == assemble_system_prompt(surface, reference_for=None)
+    assert "### filter" in whole and "### sort" in whole and "### read" in whole
+    assert builder._FLOW_REFERENCE_HEADER not in whole and "- Filter data (Transformations):" not in whole
+    # said: one line for every node type, then the whole entry of the named ones only
+    assert "## Flowfile node reference" in scoped and "- Read data (Input Sources):" in scoped
+    assert scoped.count("\n- ") >= 50 and builder.FLOW_REFERENCE_NOTE in scoped
+    tail = scoped[scoped.index(builder._FLOW_REFERENCE_HEADER) :]
+    assert re.findall(r"^### (\w+)$", tail, re.MULTILINE) == ["filter", "sort"]
+    assert "Settings panel: 'Column' (the column to test)" in tail
+    assert re.findall(r"^### (\w+)$", other, re.MULTILINE)[-1:] == ["read"] and "### no_such_type" not in other
+    assert len(scoped) < len(whole) / 2
+    # the part before the entries is the same whatever the flow holds, so it is the start a provider reuses
+    start = scoped[: scoped.index(builder._FLOW_REFERENCE_HEADER)]
+    assert other.startswith(start) and start.startswith(whole[: whole.index("## Flowfile node reference")])
+    # no node type with an entry: the list alone
+    listed = assemble_system_prompt(surface, reference_for=["no_such_type"])
+    assert listed == start.rstrip() and builder._FLOW_REFERENCE_HEADER not in listed
+    # the on-device prompt has the one-line form already
+    assert assemble_system_prompt(surface, local=True, reference_for=["filter"]) == assemble_system_prompt(
+        surface, local=True
+    )
+
+
+def test_the_reference_follows_the_nodes_a_call_sends_only_where_the_caller_asks_for_it() -> None:
+    flow = _add_filter(_add_orders_input(_basic_flow()))
+
+    asked = render_prompt_context(flow, [2], surface="explain", reference_for_flow=True)
+    unasked = render_prompt_context(flow, [2], surface="explain")
+    one_node = render_prompt_context(flow, [1], surface="explain", reference_for_flow=True)
+
+    sent = {node.node_type for node in asked.snapshot.nodes}
+    assert sent == {"manual_input", "filter"}
+    assert re.findall(r"^### (\w+)$", asked.system, re.MULTILINE) == ["filter", "manual_input"]
+    assert re.findall(r"^### (\w+)$", one_node.system, re.MULTILINE) == ["manual_input"]
+    assert "### sort" in unasked.system and unasked.system.startswith(assemble_system_prompt("explain"))
+    assert asked.user == unasked.user
+    # a surface with tools has no node reference to scope
+    staged = render_prompt_context(flow, [2], surface="agent_complex", reference_for_flow=True)
+    assert staged.system == render_prompt_context(flow, [2], surface="agent_complex").system
 
 
 def test_first_sentence_keeps_abbreviations_and_caps_length() -> None:

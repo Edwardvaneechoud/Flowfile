@@ -26,6 +26,7 @@ import {
   type StateVariant,
   type StorageOwner,
 } from "./ai-store-persistence";
+import { isGraphDiff, type GraphDiffPayload } from "../features/ai/aiDiffTypes";
 import { isPlainObject, isPositiveInteger } from "./stateGuards";
 
 /** Versioned prefix for the conversation's agent events in sessionStorage. */
@@ -51,6 +52,9 @@ export interface PersistedAgentState {
   error: string | null;
   /** The flow the current / most recent agent run worked on. */
   runFlowId?: number | null;
+  /** Every flow's proposal waiting for review, in `stored` only: another window gets them with the
+   * diff store's state. Absent from a state kept before they were. */
+  waitingDiffs?: GraphDiffPayload[];
 }
 
 const EMPTY_STATE: PersistedAgentState = {
@@ -245,7 +249,7 @@ export const serializeAgentState = (
     error: state.error,
     runFlowId: state.runFlowId ?? null,
   };
-  if (variant === "stored") return stored;
+  if (variant === "stored") return { ...stored, waitingDiffs: state.waitingDiffs ?? [] };
   return {
     ...stored,
     stage: state.stage ?? "classify",
@@ -288,7 +292,10 @@ export const parseAgentState = (
       (raw.runFlowId === undefined || nullOr(raw.runFlowId, state.runFlowId !== null));
     if (!valid) return null;
   }
-  if (variant === "stored") return state;
+  if (variant === "stored") {
+    if (Array.isArray(raw.waitingDiffs)) state.waitingDiffs = raw.waitingDiffs.filter(isGraphDiff);
+    return state;
+  }
   const extras = readAgentLive(raw);
   if (extras === null) return strict ? null : state;
   return { ...state, ...extras };

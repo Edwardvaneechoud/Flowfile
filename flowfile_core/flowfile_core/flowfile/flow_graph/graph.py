@@ -594,7 +594,8 @@ class FlowGraph(
                     renew_schema=renew_schema,
                     setting_input=setting_input,
                     node_type=node_type,
-                    name=function.__name__,
+                    # A builder's own function ("_func") says nothing to a reader of the run's results.
+                    name=node_type if function.__name__.startswith("_") else function.__name__,
                     schema_callback=schema_callback,
                     parent_uuid=self.uuid,
                 )

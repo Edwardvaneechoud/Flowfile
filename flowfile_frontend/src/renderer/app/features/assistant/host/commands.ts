@@ -26,6 +26,7 @@ export const parseAssistantCommand = (value: unknown): AssistantCommand | null =
     case "openFlow":
     case "reloadFlow":
     case "resetLayout":
+    case "undoLastChange":
       return hasOnly(v, ["flowId"]) && isId(v.flowId) ? { type: v.type, flowId: v.flowId } : null;
     case "showAnswerStep":
       return hasOnly(v, ["flowId", "nodeId"]) && isId(v.flowId) && isId(v.nodeId)

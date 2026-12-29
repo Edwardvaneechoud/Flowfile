@@ -42,13 +42,17 @@ held a number they do not, so none of it is shown. ``virtual_table``: a source i
 assistant never reads, since reading one runs its producer flow or its query."""
 
 NOTE_KINDS: frozenset[str] = frozenset(
-    {"rows", "join", "fan_out", "retry", "period", "sheet", "ties", "metric_reading", "empty", "assumption", "shown"}
-)
+    {
+        "rows", "join", "fan_out", "retry", "period", "sheet", "ties", "metric_reading", "empty", "assumption",
+        "shown", "filter",
+    }
+)  # fmt: skip
 """What a line code writes beside an answer says: the rows the answer covers, a join and whether it was approved, a
 join that returns more rows than its left side before a sum, what a second try changed, the period read, the sheet of
 a workbook read, groups that share a value, how a metric answer read the question, the step that left no rows for a
 count of 0, an assumption the model stated that is not shown, and how many rows of how many an answer read from a
-``head`` shows (not a warning: those rows are the answer)."""
+``head`` shows (not a warning: those rows are the answer). ``filter``: what one of the code's filters keeps or leaves
+out."""
 
 ERROR_CODES: frozenset[str] = frozenset({"internal", "interrupted"})
 """Why a task failed: something nobody expected went wrong, or the process running it stopped before it finished."""

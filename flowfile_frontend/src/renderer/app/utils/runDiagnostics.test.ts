@@ -144,12 +144,12 @@ describe("words and durations", () => {
       ok(4),
     ];
     expect(rows.map((r) => nodeLabel(r, rows))).toEqual([
-      "formula (#1)",
-      "formula (#2)",
+      "Formula (#1)",
+      "Formula (#2)",
       "Clean names",
       "Node 4",
     ]);
-    expect(nodeLabel(rows[0])).toBe("formula");
+    expect(nodeLabel(rows[0])).toBe("Formula");
   });
 
   it("names a node by its type for sentences, with the id only when two types match", () => {

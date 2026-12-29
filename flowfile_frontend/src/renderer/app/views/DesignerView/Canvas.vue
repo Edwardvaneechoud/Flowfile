@@ -57,6 +57,7 @@ import { useStaleModifierGuard } from "../../composables/useStaleModifierGuard";
 import { isMultiSelectClick } from "./multiSelect";
 import { viewportStorageKey } from "./flowSessionState";
 import { bottomDockOpen, readBottomDockState } from "./bottomDockState";
+import { nodesAddedByAi } from "./revealNode";
 import { useRevealNode } from "./useRevealNode";
 import { useRunInspection } from "../../features/designer/editor/useRunInspection";
 import NodeList from "./NodeList.vue";
@@ -328,7 +329,7 @@ const nodes = ref<Node[]>([]);
 const edges = ref([]);
 const instance = useVueFlow();
 const mainContainerRef = ref<HTMLElement | null>(null);
-const revealNode = useRevealNode(mainContainerRef, instance, () => flowStore.flowId);
+const { revealNode, showNodes } = useRevealNode(mainContainerRef, instance, () => flowStore.flowId);
 const {
   onDrop,
   onDragOver,
@@ -513,6 +514,8 @@ function onEdgeUpdate({ edge, connection }: { edge: any; connection: any }) {
 
 // The flow the canvas last rendered: a reload of the same flow keeps viewport and selection.
 let loadedFlowId: number | null = null;
+// The nodes shown before the reload under way, kept when a newer reload takes over from it.
+let idsBeforeLoad: Set<string> | null = null;
 
 /**
  * A window's Return, or a toast clicked on another page, asked for the dock on a tab. Only the loaded flow's request applies: a flow
@@ -549,6 +552,8 @@ const loadFlow = async () => {
 
     const flowIdAtStart = flowStore.flowId;
     const sameFlow = loadedFlowId === flowIdAtStart;
+    if (!sameFlow) idsBeforeLoad = null;
+    idsBeforeLoad ??= new Set(instance.getNodes.value.map((node) => node.id));
     const selectedIds = sameFlow ? instance.getSelectedNodes.value.map((node) => node.id) : [];
     let historyState: Awaited<ReturnType<typeof FlowApi.getHistoryStatus>> | null;
     // Once: a nudge burst that starts mid-reload is waited for (its reserved slot), not split.
@@ -590,6 +595,10 @@ const loadFlow = async () => {
       restoreViewport(flowIdAtStart);
     }
     if (historyState) flowStore.updateHistoryState(historyState);
+    const idsNow = instance.getNodes.value.map((node) => node.id);
+    const added = nodesAddedByAi(idsBeforeLoad, idsNow, historyState?.undo_description);
+    idsBeforeLoad = null;
+    if (sameFlow && added.length > 0) void showNodes(added);
     // Fire-and-forget; fetchArtifacts re-checks flowId before writing.
     flowStore.fetchArtifacts(flowIdAtStart);
     flowStore.fetchSettingsValidation(flowIdAtStart);

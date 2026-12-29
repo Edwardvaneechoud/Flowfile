@@ -63,6 +63,9 @@ _PROMPT_PATH = Path(__file__).resolve().parent.parent / "prompts" / "code_build.
 _THINK_RE = re.compile(r"<think>.*?</think>", re.DOTALL)
 _FENCE_RE = re.compile(r"```[ \t]*([A-Za-z0-9_+-]*)[^\n]*\n(.*?)```", re.DOTALL)
 _OPEN_FENCE_RE = re.compile(r"```[ \t]*([A-Za-z0-9_+-]*)[^\n]*\n([^`]*)\Z", re.DOTALL)
+_DAMAGED_FENCE_RE = re.compile(
+    r"```[ \t]*([A-Za-z0-9_+-]*)[^\n]*\n((?:(?!```).)*?)\n[ \t]*`{1,2}(?!`)[^\n]*\s*\Z", re.DOTALL
+)
 _IMPORT_RE = re.compile(r"^\s*import flowfile\b", re.MULTILINE)
 _FLOWFILE_IMPORT = "import flowfile as ff"
 _NEEDS_KERNEL = "; this needs a kernel"
@@ -172,7 +175,9 @@ _FRAME_SIGNATURES: dict[str, str] = {
     "unpivot": 'unpivot(on=["jan", "feb"], index=["region"])',
     "text_to_rows": 'text_to_rows("col", delimiter=",")',
     "with_row_index": 'with_row_index("id")',
-    "data_cleansing": 'data_cleansing(["a"], trim_whitespace=True)',
+    "data_cleansing": (
+        'data_cleansing(["a"], trim_whitespace=True, replace_nulls_with_blank=False, replace_nulls_with_zero=False)'
+    ),
 }
 _ADVERTISED_EXPR = (
     "alias", "cast", "is_in", "is_null", "is_not_null", "fill_null", "round", "sum", "mean", "min", "max", "count",
@@ -286,6 +291,11 @@ def extract_code(text: str) -> str | None:
         return text
     # A fence the reply never closed (the output was cut off): the script so far, so the gates report the
     # broken line and the repair round rewrites it, instead of the half script passing for an answer.
+    # A closing fence written with too few backticks closes the block all the same.
+    if (damaged := _DAMAGED_FENCE_RE.search(text)) is not None and text.count("```") % 2 == 1:
+        lang, body = damaged.group(1), damaged.group(2).strip()
+        if lang.lower() in ("python", "py") or (not lang and _IMPORT_RE.search(body)):
+            return body or None
     unclosed = _OPEN_FENCE_RE.search(text)
     if unclosed and text.count("```") % 2 == 1:
         lang, body = unclosed.group(1), unclosed.group(2).strip()
@@ -294,17 +304,84 @@ def extract_code(text: str) -> str | None:
     return None
 
 
+def is_cut_off(text: str) -> bool:
+    """Whether a reply ended inside its block: a fence it never closed, not even with too few backticks."""
+    return text.count("```") % 2 == 1 and _DAMAGED_FENCE_RE.search(text.strip()) is None
+
+
 def ensure_import(code: str) -> str:
     """The script with ``import flowfile as ff`` on its first line when the model left it out."""
     return code if _IMPORT_RE.search(code) else f"{_FLOWFILE_IMPORT}\n{code}"
 
 
+class _InDialect(ast.NodeTransformer):
+    """Rewrites two forms the interpreter takes only one way: a chained ``.when(...)`` becomes a ``ff.when`` inside the
+    ``otherwise`` before it, and a formula with no output type gets ``"Auto"``."""
+
+    @staticmethod
+    def _links(node: ast.expr) -> list[ast.Call] | None:
+        """The calls of a ``ff.when(...).then(...)...`` chain, first to last, else ``None``."""
+        links: list[ast.Call] = []
+        while isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+            if node.func.attr not in ("when", "then", "otherwise") or len(node.args) != 1 or node.keywords:
+                return None
+            links.append(node)
+            if isinstance(node.func.value, ast.Name):
+                return links[::-1] if node.func.value.id == "ff" and node.func.attr == "when" else None
+            node = node.func.value
+        return None
+
+    def visit_Call(self, node: ast.Call) -> ast.AST:
+        links = self._links(node)
+        names = [link.func.attr for link in links or []]
+        last = names[-1:] == ["otherwise"]
+        pairs = names[:-1] if last else names
+        if links and len(pairs) > 2 and pairs == ["when", "then"] * (len(pairs) // 2):
+            out = self.visit(links[-1].args[0]) if last else None
+            for i in range(len(pairs) - 2, -1, -2):
+                when = ast.Call(ast.Attribute(ast.Name("ff"), "when"), [self.visit(links[i].args[0])], [])
+                then = ast.Call(ast.Attribute(when, "then"), [self.visit(links[i + 1].args[0])], [])
+                out = then if out is None else ast.Call(ast.Attribute(then, "otherwise"), [out], [])
+            return out
+        self.generic_visit(node)
+        given = {keyword.arg: keyword.value for keyword in node.keywords}
+        formulas = given.get("flowfile_formulas")
+        if isinstance(formulas, ast.List) and "output_column_datatypes" not in given:
+            types = ast.List([ast.Constant("Auto") for _ in formulas.elts], ast.Load())
+            node.keywords.append(ast.keyword("output_column_datatypes", types))
+        return node
+
+
+def in_dialect(code: str) -> str:
+    """The script with each statement that holds a form of :class:`_InDialect` rewritten on its first line, and every
+    other line, comment and line number as it was. A script that does not parse comes back as it is."""
+    try:
+        body = ast.parse(code).body
+    except SyntaxError:
+        return code
+    lines = code.split("\n")
+    starts = [statement.lineno for statement in body]
+    for statement in reversed(body):
+        first, last = statement.lineno, statement.end_lineno or statement.lineno
+        if starts.count(first) > 1 or any(first < other <= last for other in starts):
+            continue
+        before = ast.dump(statement)
+        written = _InDialect().visit(copy.deepcopy(statement))
+        if ast.dump(written) != before:
+            lines[first - 1 : last] = [ast.unparse(written), *[""] * (last - first)]
+    return "\n".join(lines)
+
+
 def prescan(
-    code: str, refused_ff: dict[str, str] = REFUSED_FF_NAMES, refused_methods: dict[str, str] = REFUSED_METHODS
+    code: str,
+    refused_ff: dict[str, str] = REFUSED_FF_NAMES,
+    refused_methods: dict[str, str] = REFUSED_METHODS,
+    allowed: frozenset[str] = frozenset(),
 ) -> None:
     """Refuse, with :class:`CodeBuildRefusal`, anything outside plain assignments in the dialect (see the module
     docstring); reads the ``ast`` only and runs nothing. ``refused_ff`` is the ``ff.<name>`` set refused and
-    ``refused_methods`` the method names, each with the reason it is told (Simple build's by default)."""
+    ``refused_methods`` the method names, each with the reason it is told (Simple build's by default); ``allowed``
+    names the methods taken all the same, whose calls the caller has checked itself."""
     try:
         tree = ast.parse(code)
     except SyntaxError as exc:
@@ -338,6 +415,8 @@ def prescan(
                 raise CodeBuildRefusal(f"`.{attr}` is not allowed", line)
             if isinstance(node.value, ast.Name) and node.value.id == "ff" and attr in refused_ff:
                 raise CodeBuildRefusal(f"`ff.{attr}` {refused_ff[attr]}", line)
+            if attr in allowed and not (isinstance(node.value, ast.Name) and node.value.id == "ff"):
+                continue
             if attr in refused_methods:
                 raise CodeBuildRefusal(f"`.{attr}` {refused_methods[attr]}", line)
             if attr.startswith(("write_", "sink_")):
@@ -846,7 +925,7 @@ async def _generate_with(
                 }
             refusal = CodeBuildRefusal(NO_BLOCK)
         else:
-            code = ensure_import(strip_echoed(code, context))
+            code = ensure_import(strip_echoed(in_dialect(code), context))
             try:
                 return await asyncio.to_thread(
                     build_script, code, flow=flow, flow_id=flow_id, user_id=user_id, context=context

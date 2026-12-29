@@ -7,6 +7,7 @@ import type { ChartRequest } from "../views/CatalogView/chartRequest";
 import type { DesignerState } from "../pages/nodeDesigner/designerState";
 import { isSent, type Sent } from "../features/ai/frame/sentLine";
 import { isAiOff } from "../features/ai/frame/aiError";
+import type { AgentChatTurn } from "../services/aiStreamClient";
 import {
   routeMessage,
   streamChat,
@@ -1187,7 +1188,7 @@ export interface NodeDesignTurnBody {
   answers: { question: string; choices: string[]; text: string | null }[];
   decisions: string[];
   selection: { section: string | null; control: string | null } | null;
-  turns: { role: "user" | "assistant"; content: string }[];
+  turns: AgentChatTurn[];
   pending: { candidate: DesignerState; base_fingerprint: string; summary: string } | null;
   /** The first node turn for the draft on screen: only then may core offer nodes that exist. */
   offer_matches: boolean;
@@ -1203,6 +1204,8 @@ export interface NodeDesignTurnBody {
   /** The controls (`section.control`) whose test value is still the default or the AI's own untouched one,
    * which a proposal may set with `set_test_settings`; every other control keeps the person's value. */
   replaceable_test_settings: string[];
+  /** What the last Run test of this draft failed with, at most 4,000 characters. */
+  test_error?: string | null;
   provider: string | null;
   model: string | null;
   send_values: boolean;

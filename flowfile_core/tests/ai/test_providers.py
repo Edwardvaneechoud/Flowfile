@@ -53,6 +53,7 @@ from flowfile_core.ai.providers import (
     list_supported_providers,
     provider_factory,
 )
+from flowfile_core.ai.providers.local import LocalProvider
 from flowfile_core.ai.providers._litellm_base import (
     _chunks_from_litellm,
     _message_to_litellm,
@@ -1018,3 +1019,14 @@ async def test_chat_surface_defaults_to_unknown_in_counter(
 
     counts = get_provider_call_counts()
     assert counts.get(("anthropic", "unknown", p.model, "success")) == 1
+
+
+def test_a_stream_asks_for_its_token_counts_but_not_from_an_address_of_the_persons_own() -> None:
+    asked = [Message(role="user", content="hi")]
+
+    def options(provider: Any) -> Any:
+        return provider._build_kwargs(asked, None, None, stream=True).get("stream_options")
+
+    assert options(OpenAIProvider(api_key="k")) == {"include_usage": True}
+    assert options(OpenAIProvider(api_key="k", api_base="http://gateway.local/v1")) is None
+    assert options(LocalProvider(api_base="http://127.0.0.1:1/v1")) == {"include_usage": True}

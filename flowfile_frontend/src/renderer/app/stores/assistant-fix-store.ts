@@ -43,6 +43,7 @@ export const useAssistantFixStore = defineStore("assistant-fix", () => {
       error: null,
     };
     const run = runs.value[flowId];
+    const { history, files, heldValues } = aiStore.fixContext(flowId);
     let result;
     try {
       result = await AssistantApi.fixRun({
@@ -51,6 +52,8 @@ export const useAssistantFixStore = defineStore("assistant-fix", () => {
         provider,
         model,
         send_values,
+        ...(history.length ? { history } : {}),
+        ...(files.length ? { files } : {}),
       });
     } catch (err) {
       run.phase = "failed";
@@ -80,17 +83,22 @@ export const useAssistantFixStore = defineStore("assistant-fix", () => {
     );
     run.phase = "fixing";
     const agentStore = useAiAgentStore();
-    await agentStore.start({
-      ...result.agent,
-      asked,
-      flow_id: flowId,
-      provider,
-      model,
-      send_values,
-      verify_plan_completion: settings.verifyPlanCompletion,
-    });
-    run.staged =
-      agentStore.status === "completed" && useAiDiffStore().currentDiff?.flow_id === flowId;
+    const before = useAiDiffStore().diffOf(flowId)?.diff_id;
+    await agentStore.start(
+      {
+        ...result.agent,
+        asked,
+        flow_id: flowId,
+        provider,
+        model,
+        send_values,
+        verify_plan_completion: settings.verifyPlanCompletion,
+      },
+      { heldValues },
+    );
+    // a proposal that waited in this flow already is not the fix
+    const staged = useAiDiffStore().diffOf(flowId);
+    run.staged = agentStore.status === "completed" && staged !== null && staged.diff_id !== before;
     run.phase = "done";
   };
 

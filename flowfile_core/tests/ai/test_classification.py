@@ -20,7 +20,7 @@ def test_dynamic_set_matches_design() -> None:
     expected_dynamic = {
         "dynamic_rename",
         "pivot",
-        "unpivot",
+        # unpivot is static: its columns are the index columns plus variable and value.
         "text_to_rows",
         "graph_solver",
         "python_script",

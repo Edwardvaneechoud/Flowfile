@@ -191,6 +191,7 @@ async def generate_node_code(
         samples_mode=samples_mode,
         send_values=send_values,
         kept_columns=kept_columns,
+        whole_lists=True,
     )
 
     try:

@@ -1,7 +1,7 @@
 // The assistant's routes under /ai/assistant (core's assistant/*routes.py).
 import type { GraphDiffPayload } from "../features/ai/aiDiffTypes";
 import axios from "../services/axios.config";
-import type { AgentStartRequest } from "../services/aiStreamClient";
+import type { AgentChatTurn, AgentStartRequest } from "../services/aiStreamClient";
 import type { SentFacts } from "../features/ai/frame/sentLine";
 import { AiDisabledError, isAiDisabledError, type AiVerdict } from "./ai.api";
 
@@ -29,6 +29,8 @@ export interface ResultTable {
   types: string[];
   rows: unknown[][];
   truncated: boolean;
+  /** How many rows the whole result has, when core counted them; absent from an older core. */
+  total_rows?: number | null;
 }
 
 export interface SentSource {
@@ -278,17 +280,21 @@ export interface AskBody {
   // Where it looks first: the schema or the dashboard on the page, or the flow open in the Designer.
   near?: { namespace_id: number | null; dashboard_id: number | null; flow_id?: number | null };
   // The chat's earlier turns, oldest first, as the chat would send that model; never the question.
-  turns?: { role: "user" | "assistant"; content: string }[];
+  turns?: AgentChatTurn[];
 }
 
-/** One file or one catalog table to profile. */
+/** One file or one catalog table to profile; `table_name` as an ask's `table_names`. */
 export interface ProfileBody {
   file: string | null;
   table_id: number | null;
+  table_name?: string;
   send_values: boolean;
   provider: string;
   model: string | null;
 }
+
+/** What a profile reads, without the settings it is sent with. */
+export type ProfileSource = Pick<ProfileBody, "file" | "table_id" | "table_name">;
 
 export interface FixRunBody {
   flow_id: number;
@@ -297,10 +303,16 @@ export interface FixRunBody {
   model: string | null;
   /** The person's data switch: without it the error's text, which can quote values, is not sent. */
   send_values: boolean;
+  /** The chat so far, oldest first, and the absolute paths of the files added to it. */
+  history?: AgentChatTurn[];
+  files?: string[];
 }
 
 /** What `POST /ai/agent/start` takes for the fix, besides the flow and the provider. */
-export type FixRunAgent = Pick<AgentStartRequest, "prompt" | "selected_node_ids" | "skip_plan"> & {
+export type FixRunAgent = Pick<
+  AgentStartRequest,
+  "prompt" | "history" | "selected_node_ids" | "skip_plan"
+> & {
   surface: "agent_staged";
 };
 

@@ -104,6 +104,7 @@ class LiteLLMKwargs(TypedDict, total=False):
     api_key: str
     api_base: str
     stream: bool
+    stream_options: dict[str, Any]
     response_format: dict[str, Any]
 
 
@@ -157,6 +158,10 @@ class LiteLLMProvider:
             return cls.surface_models[surface]
         return cls.default_model
 
+    def _stream_tells_usage(self) -> bool:
+        """Whether to ask a stream for its token counts. A person's own address may refuse the unknown field."""
+        return self.api_base == self.default_api_base
+
     def _build_kwargs(
         self,
         messages: list[Message],
@@ -180,6 +185,8 @@ class LiteLLMProvider:
             kwargs["api_base"] = self.api_base
         if stream:
             kwargs["stream"] = True
+            if self._stream_tells_usage():
+                kwargs["stream_options"] = {"include_usage": True}
         if response_format is not None:
             kwargs["response_format"] = response_format
         for key, value in self.extra_params.items():
@@ -368,19 +375,12 @@ def _response_from_litellm(response: Any, *, model: str, names: dict[str, str] |
             )
         )
 
-    usage_obj = getattr(response, "usage", None)
-    usage = Usage(
-        prompt_tokens=getattr(usage_obj, "prompt_tokens", 0) or 0,
-        completion_tokens=getattr(usage_obj, "completion_tokens", 0) or 0,
-        total_tokens=getattr(usage_obj, "total_tokens", 0) or 0,
-    )
-
     return ChatResponse(
         model=model,
         content=content,
         tool_calls=tool_calls,
         finish_reason=finish_reason,
-        usage=usage,
+        usage=_usage(getattr(response, "usage", None)) or Usage(),
     )
 
 
@@ -434,9 +434,13 @@ def _chunks_from_litellm(
 ) -> list[StreamChunk]:
     """Translate a single litellm streaming chunk into ``StreamChunk`` deltas.
 
-    May produce 0, 1, or 2 chunks (a content delta + a finish marker, etc.).
+    May produce 0, 1, or 2 chunks (a content delta + a finish marker, etc.). The tokens come on a chunk of their own
+    after the finish chunk, since the call asks for them (``stream_options``).
     """
     out: list[StreamChunk] = []
+    usage = _usage(getattr(raw_chunk, "usage", None))
+    if usage is not None and usage.total_tokens:
+        out.append(StreamChunk(usage=usage))
     if not getattr(raw_chunk, "choices", None):
         return out
 
@@ -459,26 +463,28 @@ def _chunks_from_litellm(
             if partial.is_complete():
                 out.append(StreamChunk(tool_call_delta=partial.to_tool_call(names or {})))
         tool_buffer.clear()
-        out.append(StreamChunk(finish_reason=finish_reason, usage=_stream_usage(raw_chunk)))
+        out.append(StreamChunk(finish_reason=finish_reason))
 
     return out
 
 
-def _stream_usage(raw_chunk: Any) -> Usage | None:
-    """The tokens litellm puts on a stream's last chunk (in its hidden params), or ``None``."""
-    hidden = getattr(raw_chunk, "_hidden_params", None)
-    found = hidden.get("usage") if isinstance(hidden, dict) else None
+def _usage(found: Any) -> Usage | None:
+    """The tokens a provider reported, or ``None`` when it reported none."""
     if found is None:
         return None
 
-    def count(key: str) -> int:
-        value = found.get(key) if isinstance(found, dict) else getattr(found, key, None)
-        return int(value or 0) if isinstance(value, int | float) else 0
+    def count(source: Any, key: str) -> int:
+        value = source.get(key) if isinstance(source, dict) else getattr(source, key, None)
+        return int(value) if isinstance(value, int | float) else 0
 
+    details = found.get("prompt_tokens_details") if isinstance(found, dict) else None
+    if details is None:
+        details = getattr(found, "prompt_tokens_details", None)
     return Usage(
-        prompt_tokens=count("prompt_tokens"),
-        completion_tokens=count("completion_tokens"),
-        total_tokens=count("total_tokens"),
+        prompt_tokens=count(found, "prompt_tokens"),
+        completion_tokens=count(found, "completion_tokens"),
+        total_tokens=count(found, "total_tokens"),
+        cached_tokens=count(details, "cached_tokens"),
     )
 
 

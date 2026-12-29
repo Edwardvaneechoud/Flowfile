@@ -76,9 +76,13 @@ class ToolSpec(BaseModel):
 
 
 class Usage(BaseModel):
+    """A call's tokens. ``cached_tokens`` is the part of ``prompt_tokens`` the provider read from its prompt cache, 0
+    where it does not say."""
+
     prompt_tokens: int = 0
     completion_tokens: int = 0
     total_tokens: int = 0
+    cached_tokens: int = 0
 
 
 class ChatResponse(BaseModel):
@@ -98,7 +102,7 @@ class StreamChunk(BaseModel):
     ``tool_call_delta`` only once the call is structurally complete (id +
     name + parsable arguments) so downstream consumers don't have to
     re-implement the buffering. ``content_delta`` is plain-text streaming.
-    ``usage`` rides on the finish chunk when the provider reports it.
+    ``usage`` comes alone on a chunk after the finish chunk when the provider reports it.
     """
 
     model_config = ConfigDict(extra="forbid")

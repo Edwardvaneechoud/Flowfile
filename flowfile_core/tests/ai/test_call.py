@@ -103,7 +103,7 @@ async def test_ask_model_waits_for_the_scheduler_and_names_the_surface_and_the_u
         await ask_model(provider, [Message(role="user", content="hi")], surface="cron", user_id=7, usage=usage)
     assert waits == [60.0]
     assert [(c["surface"], c["user_id"]) for c in provider.calls] == [("cron", 7), ("cron", 7)]
-    assert usage == {"calls": 2, "prompt_tokens": 6, "completion_tokens": 4, "total_tokens": 10}
+    assert usage == {"calls": 2, "prompt_tokens": 6, "completion_tokens": 4, "total_tokens": 10, "cached_tokens": 0}
 
 
 @pytest.mark.asyncio

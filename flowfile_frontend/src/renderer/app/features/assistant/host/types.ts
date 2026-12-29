@@ -1,4 +1,5 @@
 // What the app's window tells and does for the assistant, as plain JSON another window can read.
+import type { HistoryStep } from "../../../views/DesignerView/historyStep";
 import type { DesignerState } from "../../../pages/nodeDesigner/designerState";
 import type { AiSettingsTabKey } from "../../../views/AiSettingsView/aiSettingsTabs";
 
@@ -76,6 +77,8 @@ export interface AssistantContext {
   lastRun: AssistantRunState | null;
   /** Moves each time a flow is closed elsewhere. */
   closedFlows: number;
+  /** The undo or redo that ran last in the app window, on whichever flow; null before one. */
+  historyStep: HistoryStep | null;
   /** The Node Designer's draft, whatever the page; null in code-only mode. */
   nodeDraft: AssistantNodeDraft | null;
 }
@@ -90,6 +93,9 @@ export type AssistantCommand =
   | { type: "reloadFlow"; flowId: number }
   /** Lays the canvas out again when it shows `flowId`. */
   | { type: "resetLayout"; flowId: number }
+  /** Takes back the last change of `flowId` while it is the open flow; rejects with `NOTHING_TO_UNDO`
+   * when there is none, and with another sentence when it failed. */
+  | { type: "undoLastChange"; flowId: number }
   /** Writes a node's description on `flowId`, whichever flow the window shows by then. */
   | { type: "setNodeDescription"; flowId: number; nodeId: number; description: string }
   | { type: "openAiSettings"; tab: AiSettingsTabKey }
@@ -127,6 +133,8 @@ export interface NodeDraftTurnInput {
   handEdits: string[];
   replaceableInputs: number[];
   replaceableSettings: string[];
+  /** What the last Run test of this very draft failed with; null when it passed or the draft moved. */
+  testError: string | null;
 }
 
 /** Which draft is open and what its form and code are now. */

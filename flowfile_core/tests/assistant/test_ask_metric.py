@@ -224,7 +224,10 @@ def test_a_metric_count_of_nothing_under_a_filter_falls_through_and_counts_0_nam
     assert len(recorder.calls) == 2 and task["metric"] is None and task["sent"]["calls"] == ["metric", "ask"]
     assert (task["outcome"], task["reason"], task["sentence"]) == ("answer", None, "orders is 0.")
     step = "No rows left after `big = orders.filter(ff.col('amount') > 1000)`, so the count is 0."
-    assert task["notes"] == [{"kind": "empty", "text": step}]
+    assert task["notes"] == [
+        {"kind": "empty", "text": step},
+        {"kind": "filter", "text": "Only rows where amount is more than 1000."},
+    ]
 
 
 def test_a_metric_by_month_reads_each_period_as_a_month_and_so_does_run_again(client, monkeypatch, world):

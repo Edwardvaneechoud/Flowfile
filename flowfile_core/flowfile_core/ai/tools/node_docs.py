@@ -94,6 +94,17 @@ def sidebar_section_for(node_type: str) -> str:
     return NODE_GROUP_TO_SIDEBAR_LABEL.get(template.node_group, template.node_group)
 
 
+POLARS_CODE_FACTS: Final[str] = (
+    '``.str.replace_all`` takes a regular expression: ``.str.replace_all(".", "")`` removes every '
+    "character, because ``.`` matches any character; for plain text pass ``literal=True``. A value with a "
+    "leading space splits into an empty first part (``.str.strip_chars()`` takes the space off). "
+    "A previous-row comparison is ``.shift(1)``, with the sort in the same code: ``shift`` takes the row "
+    "before, whatever it holds, and a period with no rows is not there: the row before March is January "
+    "when February has none."
+)
+"""How Polars code behaves where a mistake gives a wrong result and no error; part of the ``polars_code``
+description, and sent on its own where such a step may be changed and is not described."""
+
 NODE_LONG_DESCRIPTIONS: Final[dict[str, str]] = {
     "manual_input": (
         "Inline literal data — type a small table directly into the flow with no "
@@ -293,12 +304,14 @@ NODE_LONG_DESCRIPTIONS: Final[dict[str, str]] = {
         "'group_by'; window functions keep every input row and add columns. "
         "Rolling and tile functions REQUIRE at least one order_by column; "
         "rolling needs window_size; each op needs a unique new_column_name. "
+        "The step puts the rows in order itself, by its order_by: add no 'sort' step "
+        "before it for that. It has no previous-row function. "
         "Example: "
         '{"window_input": {"partition_by": ["region"], '
         '"order_by": [{"column": "date", "how": "asc"}], '
         '"window_functions": [{"column": "amount", "function": "rolling_mean", '
         '"new_column_name": "amount_7d_avg", "window_size": 7}]}}. '
-        "Often paired downstream of 'sort'/'filter' and upstream of 'select'."
+        "Often paired downstream of 'filter' and upstream of 'select'."
     ),
     "pivot": (
         "Long-to-wide reshape: turn distinct values of one column into new columns "
@@ -387,7 +400,7 @@ NODE_LONG_DESCRIPTIONS: Final[dict[str, str]] = {
         "1-row dry-run discovers the prospective output schema. "
         "Often paired with 'flowfile.codegen.generate_polars_code' to author the body. "
         "``pl`` is already available — do NOT write ``import polars as pl``; "
-        "imports are rejected by the sandbox."
+        "imports are rejected by the sandbox. " + POLARS_CODE_FACTS
     ),
     "sql_query": (
         "Run a SQL SELECT against upstream inputs via Polars' embedded SQL "
@@ -400,7 +413,10 @@ NODE_LONG_DESCRIPTIONS: Final[dict[str, str]] = {
         "(multiple upstreams, in connect order).** Don't use for write "
         "operations — Polars SQL is read-only. Don't use for window/CTE-heavy "
         "queries that aren't supported by Polars SQL; fall back to "
-        "'polars_code'. Often paired with "
+        "'polars_code'. ``LAG(x) OVER (ORDER BY d)`` takes the row before by "
+        "its own ORDER BY, whatever it holds, and a period with no rows is "
+        "not there: the row before March is January when February has none. "
+        "Often paired with "
         "'flowfile.codegen.generate_sql_query' to author the SELECT."
     ),
     "join": (
@@ -579,7 +595,8 @@ NODE_LONG_DESCRIPTIONS: Final[dict[str, str]] = {
     ),
     "catalog_writer": (
         "Write the upstream output to a catalog table. Use as a terminal step "
-        "for governed datasets. Append / overwrite / merge semantics depending "
+        "for governed datasets. An AI agent only makes a new table with it (write mode 'error'), when the user "
+        "asks to save the result. Append / overwrite / merge semantics depending "
         "on the catalog binding. Don't use 'cloud_storage_writer' when the target "
         "is a catalog table — the catalog writer maintains the metadata correctly. "
         "An 'scd2' mode keeps a slowly-changing dimension: it end-dates the rows "

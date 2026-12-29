@@ -27,16 +27,22 @@ const diffs = vi.hoisted(() => ({
   accepted: [] as string[],
   staged: null as { diff_id: string } | null,
   applied: {} as Record<string, number[]>,
+  replaced: [] as string[],
+  undone: [] as string[],
 }));
 vi.mock("../../stores/ai-diff-store", () => ({
   useAiDiffStore: () => ({
     acceptedDiffIds: diffs.accepted,
     currentDiff: diffs.staged,
     appliedNodeIds: diffs.applied,
+    waitingDiffs: diffs.staged ? [diffs.staged] : [],
+    replacedDiffIds: diffs.replaced,
+    undoneDiffIds: diffs.undone,
   }),
 }));
 
 import AiAgentRun from "./AiAgentRun.vue";
+import { useAiAgentStore } from "../../stores/ai-agent-store";
 import { agentEndingLine } from "../../stores/ai-store";
 
 const WORDS = "Here is the **code**: `df = flowfile_ctx.read_input()`.";
@@ -581,5 +587,49 @@ describe("AiAgentRun for a question about the data", () => {
         "This flow is no longer open.",
       );
     }
+  });
+});
+
+describe("AiAgentRun on what became of its change", () => {
+  const events = (): AgentEvent[] => [
+    { kind: "complete", payload: { op_count: 6, diff_id: "d-1" }, at: 300 },
+  ];
+  const card = () => mountIn(AiAgentRun, { props: { events: events() }, pinia: createPinia() });
+
+  it("offers it for review only while it waits", async () => {
+    diffs.staged = { diff_id: "d-1" };
+    expect(closing(await card())).toBe("6 changes ready for review");
+    diffs.staged = { diff_id: "d-2" };
+    diffs.replaced = ["d-1"];
+    expect(closing(await card())).toBe("Replaced by a newer change");
+    diffs.replaced = [];
+    expect(closing(await card())).toBe("6 changes, no longer waiting for review");
+    diffs.accepted = ["d-1"];
+    expect(closing(await card())).toBe("6 changes accepted");
+    diffs.undone = ["d-1"];
+    const undone = await card();
+    expect(closing(undone)).toBe("6 changes undone");
+    expect(undone.querySelector('[data-testid="agent-run-accepted"]')).toBeNull();
+    Object.assign(diffs, { staged: null, accepted: [], undone: [] });
+  });
+});
+
+describe("AiAgentRun of a stopped run", () => {
+  it("says Stopped for a stop, and not for a failed run once a newer one began", async () => {
+    const at = (kind: AgentEvent["kind"], when: number, payload = {}) => ({
+      kind,
+      payload,
+      at: when,
+    });
+    const boundary = (when: number) => at("info", when, { message: "── new agent run ──" });
+    const mine = [boundary(1), at("started", 2)];
+    const show = async (events: AgentEvent[]) => {
+      const pinia = createPinia();
+      useAiAgentStore(pinia).events = [...events, boundary(3), at("started", 4)];
+      return text(await mountIn(AiAgentRun, { props: { events }, pinia }));
+    };
+
+    expect(await show(mine)).not.toMatch(/Stopped|new agent run/);
+    expect(await show([...mine, at("abort", 2)])).toContain("Stopped");
   });
 });

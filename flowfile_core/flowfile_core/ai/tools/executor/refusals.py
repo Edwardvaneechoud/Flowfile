@@ -177,9 +177,20 @@ def _example_from_payload(node_type: str, loc_parts: list[str]) -> Any:
     return node
 
 
-def _detect_sink_upstreams(flow, upstream_ids: list[int]) -> list[tuple[int, str]]:
+def has_no_output(node_type: str | None) -> bool:
+    """Whether steps of this kind have no output port, so that nothing can read from one."""
+    from flowfile_core.configs import node_store
+
+    template = node_store.node_dict.get(node_type)
+    return template is not None and getattr(template, "output", 1) == 0
+
+
+def _detect_sink_upstreams(
+    flow, upstream_ids: list[int], staged_steps: dict[int, dict[str, Any]] | None = None
+) -> list[tuple[int, str]]:
     """Return ``(node_id, node_type)`` for any upstream id that resolves to a
-    sink in ``flow.nodes`` (i.e. ``NodeTemplate.output == 0``).
+    sink in ``flow.nodes`` (i.e. ``NodeTemplate.output == 0``) or among
+    ``staged_steps``, the payloads of the steps the session staged by node id.
 
     Sinks (``explore_data`` / ``output`` / ``database_writer`` /
     ``cloud_storage_writer`` / ``catalog_writer``) consume data and have
@@ -189,14 +200,16 @@ def _detect_sink_upstreams(flow, upstream_ids: list[int]) -> list[tuple[int, str
     the explicit-Tier-1 case where the LLM names a sink in
     ``upstream_node_ids`` directly.
 
-    Ids absent from ``flow.nodes`` (i.e. staged-this-session or invalid)
-    are silently skipped here; the missing-id case is handled by downstream
+    Ids found in neither are silently skipped here; the missing-id case is handled by downstream
     refusal stages, not this guard.
     """
     sinks: list[tuple[int, str]] = []
     for uid in upstream_ids:
         upstream_node = flow.get_node(uid)
         if upstream_node is None:
+            staged_type = ((staged_steps or {}).get(uid) or {}).get("node_type")
+            if has_no_output(staged_type):
+                sinks.append((uid, staged_type))
             continue
         template = getattr(upstream_node, "node_template", None)
         if template is not None and getattr(template, "output", 1) == 0:
@@ -204,15 +217,17 @@ def _detect_sink_upstreams(flow, upstream_ids: list[int]) -> list[tuple[int, str
     return sinks
 
 
-def _format_sink_upstream_refusal(flow, sink_upstreams: list[tuple[int, str]]) -> str:
+def _format_sink_upstream_refusal(
+    flow, sink_upstreams: list[tuple[int, str]], staged_steps: dict[int, dict[str, Any]] | None = None
+) -> str:
     """Build the refusal detail string for a sink-upstream rejection.
 
-    Lists each offending id + its node type and proposes the live non-sink
+    Lists each offending id + its node type and proposes the live and staged non-sink
     candidates so the LLM can retry with a corrected ``upstream_node_ids``
     on the next turn (planner re-feeds refusal_detail back as a tool message).
     """
     sink_str = ", ".join(f"{nid} ({nt})" for nid, nt in sink_upstreams)
-    non_sinks: list[int] = []
+    non_sinks = [nid for nid, step in (staged_steps or {}).items() if not has_no_output(step.get("node_type"))]
     for live in flow.nodes:
         live_template = getattr(live, "node_template", None)
         if live_template is not None and getattr(live_template, "output", 1) > 0:
@@ -271,11 +286,7 @@ def _format_settings_validation_refusal(
     # + received str) and emit a rewritten refusal that names the OUTER
     # vs INNER ``function`` references explicitly, dropping the
     # misread-prone *"not as a JSON-encoded string"* clause.
-    if (
-        node_type == "formula"
-        and isinstance(received, str)
-        and "FunctionInput" in expected_summary
-    ):
+    if node_type == "formula" and isinstance(received, str) and "FunctionInput" in expected_summary:
         truncated = received if len(received) <= 80 else received[:77] + "..."
         return (
             "formula's `function` parameter is an OBJECT with two keys:\n"
@@ -311,3 +322,86 @@ HIDDEN_VALUE_FOR_PERSON: Final[str] = (
 )
 
 COLUMNS_KNOWN_ONCE_RUN: Final[str] = "Its columns are known once it runs."
+
+#: Steps that are complete with no settings of their own.
+_COMPLETE_WITHOUT_SETTINGS: Final[frozenset[str]] = frozenset(
+    {
+        "explore_data",
+        "record_count",
+        "union",
+        "sample",
+        "random_split",
+        "wait_for",
+        "flow_output",
+        "flow_input",
+        "api_response",
+    }
+)
+_WHAT_TO_FILL_IN: Final[dict[str, str]] = {
+    "formula": (
+        "`functions`: one entry per new column, each with the column's name in `field.name` and its formula in "
+        '`function`, for example {"field": {"name": "total"}, "function": "[price] * [quantity]"}'
+    ),
+    "multi_field_formula": (
+        "`multi_field_formula_input.formula`: the formula applied to each selected column, with `[_CurrentField_]` "
+        "standing for the column, for example `trim([_CurrentField_])`, and the columns in `selected_columns` with "
+        '`selection_mode` "list"'
+    ),
+    "select": "`select_input`: one entry per column to rename, retype or drop, each with its `old_name`",
+    "group_by": '`groupby_input.agg_cols`: each column with its `old_name` and its `agg`, "groupby" for a key',
+    "pivot": "`pivot_input`: the `index_columns`, the `pivot_column`, the `value_col` and the `aggregations`",
+    "unpivot": "`unpivot_input`: the `index_columns` to keep and the `value_columns` to turn into rows",
+    "sort": '`sort_input`: the columns to sort by, each with `column` and `how` ("asc" or "desc")',
+    "window_functions": "`window_input.window_functions`: the columns to add, each with its `function`",
+    "dynamic_rename": '`dynamic_rename_input`: a `prefix`, a `suffix`, or `rename_mode` "formula" with a `formula`',
+    "data_cleansing": (
+        '`cleansing_input`: say what to clean and in which columns, for example {"selection_mode": "list", '
+        '"selected_columns": ["name"], "trim_whitespace": true, "replace_nulls_with_blank": false, '
+        '"replace_nulls_with_zero": false}'
+    ),
+    "manual_input": "`raw_data_format`: the `columns` and their `data`",
+    "gate": "`gate_input`: the condition that lets the data through",
+    "list_files": "`path`: the folder to list",
+    "catalog_reader": "`catalog_table_id`: the table to read",
+}
+_NOT_SETTINGS: Final[frozenset[str]] = frozenset(
+    {
+        "flow_id", "node_id", "pos_x", "pos_y", "cache_results", "is_setup", "description", "user_id",
+        "is_flow_output", "is_user_defined", "depending_on_id", "depending_on_ids", "node_reference", "group_id",
+        "execution_location", "output_field_config", "output_fields",
+    }
+)  # fmt: skip
+
+
+def nothing_configured(node_type: str, settings: BaseModel) -> str | None:
+    """What to fill in for a new step whose settings are all still the defaults, so that it would do nothing or do
+    something nobody asked for; ``None`` for a step with a setting of its own, one that is complete without
+    (``_COMPLETE_WITHOUT_SETTINGS``) and a custom node, whose form has its own check."""
+    from flowfile_core.schemas import input_schema
+
+    if node_type in _COMPLETE_WITHOUT_SETTINGS or isinstance(settings, input_schema.UserDefinedNode):
+        return None
+    if node_type == "data_cleansing":
+        return None if _cleans_as_asked(settings.cleansing_input) else _nothing_configured_text(node_type)
+    try:
+        untouched = type(settings).model_validate({"flow_id": settings.flow_id, "node_id": settings.node_id})
+    except ValidationError:
+        return None
+    exclude = set(_NOT_SETTINGS)
+    if settings.model_dump(mode="json", exclude=exclude) != untouched.model_dump(mode="json", exclude=exclude):
+        return None
+    return _nothing_configured_text(node_type)
+
+
+def _cleans_as_asked(cleansing: Any) -> bool:
+    """Whether a Data Cleansing step has a rule on and the call said something of what it does: a rule it turned on
+    itself, or any setting other than the default. Three rules are on by default, so settings that equal the defaults
+    can be just what was asked, and only what the call gave tells them from an empty one."""
+    rules = set(type(cleansing).model_fields) - {"selection_mode", "selected_columns"}
+    on = {rule for rule in rules if getattr(cleansing, rule) not in (False, "none")}
+    return bool(on) and bool(on & cleansing.model_fields_set or cleansing != type(cleansing)())
+
+
+def _nothing_configured_text(node_type: str) -> str:
+    what = _WHAT_TO_FILL_IN.get(node_type) or "its settings"
+    return f"This {node_type} step has nothing configured, so it would not do what was asked. Fill in {what}."

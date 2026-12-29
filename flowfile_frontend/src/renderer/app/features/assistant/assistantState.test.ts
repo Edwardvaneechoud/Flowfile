@@ -36,6 +36,10 @@ vi.mock("../../api/assistant.api", async (original) => ({
   ...(await original<typeof import("../../api/assistant.api")>()),
   AssistantApi: { task: api.task },
 }));
+vi.mock("../../services/aiDiffClient", async (original) => ({
+  ...(await original<typeof import("../../services/aiDiffClient")>()),
+  rejectDiff: vi.fn(async (id: string) => ({ status: "rejected", diff_id: id })),
+}));
 vi.mock("../../services/auth.service", () => {
   const stub = { isInDesktopMode: () => true, getToken: vi.fn(async () => null) };
   return { default: stub, authService: stub };
@@ -235,9 +239,14 @@ describe("each store's export and import", () => {
       status: "idle",
     });
 
-    const withDiff = { ...live, lastResult: { ...live.lastResult!, diff_payload: diff("d2") } };
+    // a state stored before the waiting changes were kept has only its last run's
+    const withDiff = {
+      ...a.agent.exportState("stored"),
+      waitingDiffs: undefined,
+      lastResult: { ...live.lastResult!, diff_payload: diff("d2") },
+    };
     const d = newWindow();
-    expect(d.agent.importState(withDiff)).toBe(true);
+    expect(d.agent.importState(withDiff, "stored")).toBe(true);
     expect(d.diff.currentDiff?.diff_id).toBe("d2");
   });
 
@@ -274,9 +283,6 @@ describe("each store's export and import", () => {
     }
     expect(a.chat.importState({ ...a.chat.exportState(), mode: "shout" })).toBe(false);
     expect(a.agent.importState({ ...a.agent.exportState(), status: "sleeping" })).toBe(false);
-    expect(a.diff.importState({ ...a.diff.exportState(), currentDiff: { diff_id: 1 } })).toBe(
-      false,
-    );
     expect(a.ask.importState({ ...a.ask.exportState(), files: [{ name: "a.csv" }] })).toBe(false);
     expect(JSON.stringify(exportAssistantState())).toBe(before);
   });
@@ -305,6 +311,25 @@ describe("the whole assistant as one blob", () => {
       "",
       "One more",
     ]);
+  });
+
+  it("does not bring back a run's change that another one replaced", async () => {
+    const a = busyWindow();
+    a.agent.lastResult = { ...a.agent.lastResult!, diff_payload: { ...diff("d1") } };
+    a.diff.setCurrentDiff({ ...diff("pasted"), session_id: "paste" });
+    await a.diff.reject();
+    expect(a.diff.waitingDiffs).toEqual([]);
+
+    const blob = exportAssistantState();
+    const b = newWindow();
+    expect(importAssistantState(blob)).toBe(true);
+    expect(b.diff.waitingDiffs).toEqual([]);
+    expect(b.diff.replacedDiffIds).toEqual(["d1"]);
+
+    const back = exportAssistantState();
+    setActivePinia(a.pinia);
+    expect(importAssistantState(back)).toBe(true);
+    expect(a.diff.waitingDiffs).toEqual([]);
   });
 
   it("refuses another version or any malformed part as a whole", () => {
@@ -421,5 +446,57 @@ describe("rehydrate", () => {
     expect(a.agent.events.map((e) => e.at)).toEqual([9]);
     expect(JSON.stringify([...kept.local, ...kept.session])).toBe(written);
     expect(kept.session.get(MODE_STORAGE_KEY)).toBe("chat");
+  });
+});
+
+describe("a reload", () => {
+  const proposal = (diff_id: string, flow_id: number) =>
+    ({
+      diff_id,
+      session_id: `s-${diff_id}`,
+      flow_id,
+      rationale: "Adds a filter",
+      additions: [],
+      modifications: [],
+      connections_added: [],
+      deletions: [],
+      connections_removed: [],
+    }) as GraphDiffPayload;
+  const reload = () => {
+    vi.runAllTimers();
+    return newWindow();
+  };
+
+  it("keeps every flow's waiting proposal, also after a new chat, until it is dropped or reset", () => {
+    const a = newWindow();
+    a.diff.setCurrentDiff(proposal("a", 1));
+    a.diff.setCurrentDiff(proposal("b", 2));
+    const b = reload();
+    expect(b.diff.waitingDiffs.map((d) => d.diff_id)).toEqual(["a", "b"]);
+
+    b.agent.clear();
+    const c = reload();
+    expect(c.diff.waitingDiffs.map((d) => d.diff_id)).toEqual(["a", "b"]);
+    c.diff.dropFlow(1);
+    const d = reload();
+    expect(d.diff.waitingDiffs.map((diff) => diff.diff_id)).toEqual(["b"]);
+
+    d.diff.reset();
+    expect(d.diff.waitingDiffs).toEqual([]);
+  });
+
+  it("still tells which run an undo and a redo are about", () => {
+    const a = newWindow();
+    a.chat.keepAgentEnding(1, 100, { diff_id: "a", op_count: 1 }, "Sales");
+    a.chat.noteRunChange("a", "accepted", 4, "AI diff: Adds a filter");
+
+    const b = reload();
+    b.diff.noteHistoryStep(1, "undo", "AI diff: Adds a filter");
+    const ending = () => reload().chat.messages.find((m) => m.agentDiffId === "a");
+    expect(ending()?.agentChange).toBe("undone");
+
+    const c = reload();
+    c.diff.noteHistoryStep(1, "redo", "AI diff: Adds a filter");
+    expect(ending()).toMatchObject({ agentChange: "accepted", agentAnswerStep: 4 });
   });
 });

@@ -134,6 +134,7 @@ const isTurnInput = (value: unknown): boolean =>
     "handEdits",
     "replaceableInputs",
     "replaceableSettings",
+    "testError",
   ]) &&
     isCount(value.draftId) &&
     isCount(value.revision) &&
@@ -144,7 +145,8 @@ const isTurnInput = (value: unknown): boolean =>
     isSelection(value.selection) &&
     isStringList(value.handEdits) &&
     isCountList(value.replaceableInputs) &&
-    isStringList(value.replaceableSettings));
+    isStringList(value.replaceableSettings) &&
+    isNullableString(value.testError));
 
 const isStamp = (value: unknown): boolean =>
   value === null ||

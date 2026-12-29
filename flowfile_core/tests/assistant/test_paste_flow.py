@@ -142,7 +142,7 @@ def test_a_pastes_model_calls_wait_for_the_providers_budget_and_are_counted(clie
     assert answered.status_code == 200, answered.text
     body = answered.json()
     assert (body["task"]["outcome"], body["task"]["reason"], body["flow_id"]) == ("abstain", "no_code", None)
-    assert body["task"]["usage"] == {"calls": 2, "prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
+    assert body["task"]["usage"] == {"calls": 2, "prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0, "cached_tokens": 0}
     assert waited == [pytest.approx(60.0)]
     assert model.surfaces == ["assistant_paste", "assistant_paste"]
     assert _held_flows() == before

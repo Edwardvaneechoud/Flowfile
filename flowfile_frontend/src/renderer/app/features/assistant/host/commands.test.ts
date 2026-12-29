@@ -7,6 +7,7 @@ const VALID: AssistantCommand[] = [
   { type: "showAnswerStep", flowId: 3, nodeId: 7 },
   { type: "reloadFlow", flowId: 3 },
   { type: "resetLayout", flowId: 3 },
+  { type: "undoLastChange", flowId: 3 },
   { type: "setNodeDescription", flowId: 3, nodeId: 7, description: "Keeps the open orders." },
   { type: "setNodeDescription", flowId: 3, nodeId: 7, description: "" },
   { type: "openAiSettings", tab: "history" },
