@@ -3455,6 +3455,25 @@ def test_get_node_column_stats():
     assert body["is_unique"] is True
 
 
+def test_get_node_map_rows_answers_why_there_is_no_map():
+    flow_id = create_flow_with_manual_input_and_select()
+    flow = flow_file_handler.get_flow(flow_id)
+    flow.flow_settings.execution_mode = "Development"
+    params = {"flow_id": flow_id, "node_id": 2}
+    response = client.get("/node/map_rows", params=params)
+    assert response.status_code == 409, "No rows to draw before the node has run"
+
+    client.post("/node/trigger_fetch_data", params=params)
+    response = client.get("/node/map_rows", params=params)
+    assert response.status_code == 422, response.text
+    assert response.json()["detail"] == "This result has no geometry column to draw."
+
+    flow.flow_settings.execution_mode = "Performance"
+    response = client.get("/node/map_rows", params=params)
+    assert (response.status_code, response.json()["detail"]) == (409, "The map is not drawn in Performance mode.")
+    assert client.get("/node/map_rows", params={"flow_id": flow_id, "node_id": 99}).status_code == 404
+
+
 def test_get_node_column_stats_offload_decision(monkeypatch):
     """With the protocol flag off the stats aggregate runs on the default compute
     backend whatever the flow's execution location: on the worker whenever

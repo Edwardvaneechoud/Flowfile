@@ -189,7 +189,7 @@
     {
       "name": "GateOperator",
       "kind": "class",
-      "signature": "(value, names=None, *, module=None, qualname=None, type=None, start=1, boundary=None)",
+      "signature": "(*values)",
       "doc_first_line": "Operators of a parameter-mode gate condition."
     },
     {
@@ -255,7 +255,7 @@
     {
       "name": "NodeType",
       "kind": "class",
-      "signature": "(value, names=None, *, module=None, qualname=None, type=None, start=1, boundary=None)",
+      "signature": "(*values)",
       "doc_first_line": "Every built-in node type the canvas can place."
     },
     {
@@ -273,7 +273,7 @@
     {
       "name": "ParamType",
       "kind": "class",
-      "signature": "(value, names=None, *, module=None, qualname=None, type=None, start=1, boundary=None)",
+      "signature": "(*values)",
       "doc_first_line": "Types of a flow parameter."
     },
     {
@@ -1075,6 +1075,42 @@
       "kind": "method",
       "signature": "(n, offset=0)",
       "doc_first_line": "Take every nth row in the LazyFrame and return as a new LazyFrame."
+    },
+    {
+      "name": "geo_buffer",
+      "kind": "method",
+      "signature": "(geometry, distance, *, calculation_crs=None, output_column='buffer', description=None)",
+      "doc_first_line": "Draw a polygon around every geometry, ``distance`` away from it."
+    },
+    {
+      "name": "geo_create_points",
+      "kind": "method",
+      "signature": "(x, y, *, crs='EPSG:4326', output_column='point', description=None)",
+      "doc_first_line": "Make a point geometry per row from an x (longitude) and a y (latitude) column."
+    },
+    {
+      "name": "geo_distance",
+      "kind": "method",
+      "signature": "(from_geometry, to_geometry, *, output_column='distance', description=None)",
+      "doc_first_line": "Measure the distance between two geometry columns, row by row."
+    },
+    {
+      "name": "geo_find_nearest",
+      "kind": "method",
+      "signature": "(universe, target_geometry, universe_geometry, *, number_of_matches=1, max_distance=None, distance_column='distance', rank_column='nearest_rank', description=None)",
+      "doc_first_line": "Find the nearest rows of ``universe`` for every row of this frame (the target)."
+    },
+    {
+      "name": "geo_spatial_info",
+      "kind": "method",
+      "signature": "(geometry, measures=('area', 'length', 'centroid'), *, description=None)",
+      "doc_first_line": "Measure a geometry column: one new column per measure, named ``<geometry>_<measure>``."
+    },
+    {
+      "name": "geo_spatial_match",
+      "kind": "method",
+      "signature": "(universe, target_geometry, universe_geometry, *, relation='intersects', description=None)",
+      "doc_first_line": "Match this frame (the target) to ``universe`` on how their geometries relate."
     },
     {
       "name": "get_node_settings",

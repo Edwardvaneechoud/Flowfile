@@ -30,6 +30,7 @@
   "sample_random_rows_operation": [],
   "simple_csv_read_and_filter": [],
   "sort_and_unique_operations": [],
+  "spatial_nodes_flowframe_export_calls_the_native_methods": [],
   "sql_query_flow_parameter_becomes_a_pipeline_argument": [],
   "sql_query_multiple_inputs_keep_their_order": [],
   "text_to_rows_operation": [],

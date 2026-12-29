@@ -3,6 +3,7 @@ import { withExpectation } from "./settingsExpectation";
 import type {
   NodeData,
   FileColumn,
+  NodeMapRows,
   TableExample,
   NodeDescriptionResponse,
   FormulaInput,
@@ -78,6 +79,24 @@ export class NodeApi {
     };
     if (outputHandle) params.output_handle = outputHandle;
     const response = await axios.get<FileColumn>("/node/column_stats", {
+      params,
+      headers: { accept: "application/json" },
+    });
+    return response.data;
+  }
+
+  /**
+   * The first rows of a node's cached result for the preview's map. 409 means there is no current
+   * result to read, 422 that it holds nothing to draw; both carry the sentence to show.
+   */
+  static async getMapRows(
+    flowId: number,
+    nodeId: number,
+    outputHandle?: string,
+  ): Promise<NodeMapRows> {
+    const params: Record<string, string | number> = { flow_id: flowId, node_id: nodeId };
+    if (outputHandle) params.output_handle = outputHandle;
+    const response = await axios.get<NodeMapRows>("/node/map_rows", {
       params,
       headers: { accept: "application/json" },
     });

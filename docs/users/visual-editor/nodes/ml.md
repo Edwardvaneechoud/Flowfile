@@ -149,4 +149,4 @@ The same actions are `FlowFrame` methods, wired identically: `train_model` retur
 
 ---
 
-[← Aggregations](aggregate.md) | [Next: Output Operations →](output.md)
+[← Spatial](spatial.md) | [Next: Output Operations →](output.md)

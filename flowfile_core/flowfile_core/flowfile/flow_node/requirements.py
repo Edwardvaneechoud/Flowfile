@@ -31,6 +31,14 @@ _FILE = frozenset({"file"})
 _FORMULA_PLUGINS = frozenset({"polars_ds", "polars_expr_transformer"})
 _POLARS_GROUPER = frozenset({"polars_grouper"})
 _GEOPOLARS = frozenset({"geopolars"})
+_SPATIAL_NODES = (
+    "geo_create_points",
+    "geo_buffer",
+    "geo_spatial_info",
+    "geo_distance",
+    "geo_spatial_match",
+    "geo_find_nearest",
+)
 
 
 @dataclass(frozen=True)
@@ -331,6 +339,7 @@ _BY_TEMPLATE: dict[str, NodeRequirements] = {
     "explore_data": NodeRequirements(operation=OperationKind.viz_session),
     "graph_solver": NodeRequirements(plugins=_POLARS_GROUPER),
     "explode_hierarchy": NodeRequirements(plugins=_POLARS_GROUPER),
+    **dict.fromkeys(_SPATIAL_NODES, NodeRequirements(plugins=_GEOPOLARS)),
     "formula": _FORMULA,
     "multi_field_formula": _FORMULA,
 }

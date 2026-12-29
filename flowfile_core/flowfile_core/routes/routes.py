@@ -112,6 +112,7 @@ from flowfile_core.flowfile.flow_data_engine.bounded import head_rows
 from flowfile_core.flowfile.flow_data_engine.column_stats import ColumnStatsUnavailable
 from flowfile_core.flowfile.flow_data_engine.flow_data_engine import FlowDataEngine
 from flowfile_core.flowfile.flow_data_engine.flow_file_column.utils import cast_str_to_polars_type
+from flowfile_core.flowfile.flow_data_engine.map_rows import MAP_ROW_LIMIT, MAX_MAP_ROWS, MapRowsUnavailable
 from flowfile_core.flowfile.flow_data_engine.subprocess_operations.subprocess_operations import (
     ExternalRestApiFetcher,
 )
@@ -2744,6 +2745,40 @@ def get_node_column_stats(
             if node.result_is_gone():
                 raise HTTPException(409, RESULT_GONE) from None
             raise HTTPException(422, "Could not compute column statistics") from e
+
+
+@router.get("/node/map_rows", response_model=output_model.NodeMapRows, tags=["editor"])
+def get_node_map_rows(
+    flow_id: int,
+    node_id: int,
+    output_handle: str = DEFAULT_OUTPUT_HANDLE,
+    limit: int = Query(MAP_ROW_LIMIT, ge=1, le=MAX_MAP_ROWS),
+    current_user=Depends(get_current_active_user),
+):
+    """The first rows of a node's cached result for the preview's map, every geometry as longitude and latitude text.
+
+    One bounded read over the result the last run left behind, on the backend that holds it: the node is
+    never executed and core reads back only the capped rows. A node with no current result, or a flow in
+    Performance mode, answers 409; a result with nothing to draw answers 422 with the sentence that says why.
+    """
+    flow = get_flow_or_404(flow_id, current_user, detail="Could not find the flow")
+    node = flow.get_node(node_id)
+    if node is None:
+        raise HTTPException(404, "Could not find the node")
+    if flow.flow_settings.execution_mode == "Performance":
+        raise HTTPException(409, "The map is not drawn in Performance mode.")
+    with _editor_call_for(current_user.id):
+        try:
+            return node.get_map_rows(output_handle=output_handle, limit=limit)
+        except ColumnStatsUnavailable as e:
+            raise HTTPException(409, RESULT_GONE if node.result_is_gone() else str(e)) from None
+        except MapRowsUnavailable as e:
+            raise HTTPException(422, str(e)) from None
+        except Exception as e:
+            logger.error(f"Failed to read the map rows of node {node_id}: {e}")
+            if node.result_is_gone():
+                raise HTTPException(409, RESULT_GONE) from None
+            raise HTTPException(422, "Could not read this result for the map") from e
 
 
 @router.get("/node/data/export", tags=["editor"])

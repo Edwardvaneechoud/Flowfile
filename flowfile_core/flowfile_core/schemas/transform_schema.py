@@ -1328,6 +1328,144 @@ class ExplodeHierarchyInput(BaseModel):
             )
 
 
+SpatialMeasure = Literal["area", "length", "centroid", "bounding_box", "point_count"]
+SpatialRelation = Literal["intersects", "contains", "within", "touches"]
+DEFAULT_CRS = "EPSG:4326"
+
+
+def _require(node: str, **settings: str | None) -> None:
+    """Raise ``ValueError`` naming the first of *settings* (its label to its value) that is not set."""
+    for label, value in settings.items():
+        if not value:
+            raise ValueError(f"{node} needs {label.replace('_', ' ')}")
+
+
+class GeoCreatePointsInput(BaseModel):
+    """Settings for making a point geometry per row from an x (longitude) and a y (latitude) column.
+
+    ``crs`` names the coordinate system the two columns are in; ``None`` makes points that name none.
+    """
+
+    x_column: str
+    y_column: str
+    crs: str | None = DEFAULT_CRS
+    output_column_name: str = "point"
+
+    def check(self) -> None:
+        """Raise ``ValueError`` unless both coordinate columns and the output name are set.
+
+        Not a model validator: a freshly dropped node is saved with empty columns and must still load.
+        """
+        _require(
+            "Create points",
+            an_x_column=self.x_column,
+            a_y_column=self.y_column,
+            an_output_column=self.output_column_name,
+        )
+
+
+class GeoBufferInput(BaseModel):
+    """Settings for drawing a polygon around every geometry, ``distance`` away from it.
+
+    The distance is in the units of the geometry's coordinate system, degrees for longitude and latitude. With
+    ``calculation_crs`` set, the geometry is moved to that system, buffered there in its units, and moved back.
+    """
+
+    geometry_column: str
+    distance: float = 1.0
+    calculation_crs: str | None = None
+    output_column_name: str = "buffer"
+
+    def check(self) -> None:
+        """Raise ``ValueError`` unless the geometry column and the output name are set."""
+        _require("Buffer", a_geometry_column=self.geometry_column, an_output_column=self.output_column_name)
+
+
+class GeoSpatialInfoInput(BaseModel):
+    """Settings for measuring a geometry column: one new column per entry of ``measures``.
+
+    Every new column is named after the geometry column: ``<geometry>_area``, ``<geometry>_centroid``.
+    """
+
+    geometry_column: str
+    measures: list[SpatialMeasure] = Field(default_factory=lambda: ["area", "length", "centroid"])
+
+    def check(self) -> None:
+        """Raise ``ValueError`` unless the geometry column is set and something is measured."""
+        _require("Spatial info", a_geometry_column=self.geometry_column)
+        if not self.measures:
+            raise ValueError("Spatial info needs at least one thing to measure")
+
+
+class GeoDistanceInput(BaseModel):
+    """Settings for the distance between two geometry columns of the same row."""
+
+    from_column: str
+    to_column: str
+    output_column_name: str = "distance"
+
+    def check(self) -> None:
+        """Raise ``ValueError`` unless both geometry columns and the output name are set."""
+        _require(
+            "Distance",
+            a_from_column=self.from_column,
+            a_to_column=self.to_column,
+            an_output_column=self.output_column_name,
+        )
+
+
+class GeoSpatialMatchInput(BaseModel):
+    """Settings for matching two inputs on how their geometries relate.
+
+    The first input is the target and the second the universe: ``relation`` reads "target <relation> universe".
+    Each matching pair comes out of the first output, the target's columns followed by the universe's; a target
+    row that matches nothing comes out of the second output unchanged.
+    """
+
+    target_column: str
+    universe_column: str
+    relation: SpatialRelation = "intersects"
+
+    def check(self) -> None:
+        """Raise ``ValueError`` unless both geometry columns are set."""
+        _require(
+            "Spatial match",
+            a_target_geometry_column=self.target_column,
+            a_universe_geometry_column=self.universe_column,
+        )
+
+
+class GeoFindNearestInput(BaseModel):
+    """Settings for finding, per row of the first input (target), the nearest rows of the second (universe).
+
+    Each target row comes out once per universe row among its ``number_of_matches`` nearest, with the distance and
+    its rank (1 is the nearest). ``max_distance`` drops the pairs further apart, so a target with nothing in reach
+    leaves no row.
+    """
+
+    target_column: str
+    universe_column: str
+    number_of_matches: int = Field(default=1, ge=1)
+    max_distance: float | None = Field(default=None, ge=0)
+    distance_column_name: str = "distance"
+    rank_column_name: str = "nearest_rank"
+
+    def check(self) -> None:
+        """Raise ``ValueError`` unless both geometry columns and two different output names are set."""
+        _require(
+            "Find nearest",
+            a_target_geometry_column=self.target_column,
+            a_universe_geometry_column=self.universe_column,
+            a_distance_column_name=self.distance_column_name,
+            a_rank_column_name=self.rank_column_name,
+        )
+        if self.distance_column_name == self.rank_column_name:
+            raise ValueError(
+                "Find nearest needs two different names for the distance and the rank column, "
+                f'got "{self.distance_column_name}" twice'
+            )
+
+
 RenameMode = Literal["prefix", "suffix", "formula", "first_row"]
 ColumnSelectionMode = Literal["all", "list", "data_type"]
 ReadableDataTypeGroup = Literal["Numeric", "String", "Date", "Other", "Boolean", "Binary", "Complex"]
