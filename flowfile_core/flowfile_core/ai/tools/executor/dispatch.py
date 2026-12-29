@@ -70,7 +70,8 @@ def execute_tool_call(
     step it was connected away from.
 
     ``send_values`` and ``kept_columns`` are the caller's data rule for this run
-    (:mod:`flowfile_core.ai.data_rule`); only ``read_node_preview`` reads them, and without them it answers no rows.
+    (:mod:`flowfile_core.ai.data_rule`): without them ``read_node_preview`` answers no rows, and a step added or
+    changed gives the model no error text that may quote a cell.
 
     ``flow`` is optional — if not provided, looked up via
     ``flow_file_handler.get_flow(flow_id, user_id)``. Tests can pass an explicit flow
@@ -169,7 +170,7 @@ def execute_tool_call(
             staged_offset_index=staged_offset_index,
             extra_upstream_positions=extra_upstream_positions,
             extra_upstream_schemas=extra_upstream_schemas,
-            send_values=send_values,
+            send_values=send_values and not kept_columns,
             staged_steps=staged_steps,
             staged_changes=staged_changes,
             staged_inputs=staged_inputs,
@@ -337,6 +338,7 @@ def _handle_graph(
             staged_offset_index=staged_offset_index,
             extra_upstream_positions=extra_upstream_positions,
             extra_upstream_schemas=extra_upstream_schemas,
+            send_values=send_values,
             staged_steps=staged_steps,
             run_budget=run_budget,
         )

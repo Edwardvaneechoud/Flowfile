@@ -112,6 +112,7 @@ def _validate_formula_entries_or_reject(
     session_id: str,
     user_id: int,
     flow_id: int,
+    hidden_values: bool = False,
 ) -> ToolExecutionResult | None:
     """Refuse a node whose formula text cannot run: a Formula node, every failing entry named in one
     message, an advanced filter, a gate on a formula, a Multi-field formula, a Dynamic rename in
@@ -122,7 +123,8 @@ def _validate_formula_entries_or_reject(
     code and an unclosed bracket are found whatever is known of the input; a missing column needs
     the input's names, and a type error its types, which a step staged in this session
     (``staged_ids``) only predicts. A gate's formula may read its control input, so only its syntax
-    is read. Returns ``None`` for any other node.
+    is read. Returns ``None`` for any other node. With ``hidden_values`` the formula holds values the model was
+    not shown, and the model is told only that it cannot run, since the error may quote them.
     """
     columns = upstream_schemas.get(main_input_id) if main_input_id is not None else None
     trust = "none" if not columns else "names" if main_input_id in (staged_ids or ()) else "full"
@@ -159,6 +161,7 @@ def _validate_formula_entries_or_reject(
         flow_id=flow_id,
         refusal_reason="formula_validation",
         refusal_detail=detail,
+        refusal_detail_short=f"This step's formula cannot run; {_KIND_ONLY['unknown']}." if hidden_values else None,
     )
 
 
@@ -286,6 +289,7 @@ def _weigh_problem(
     staged_ids: Any,
     settings: BaseModel | None = None,
     hidden_values: bool = False,
+    values_may_go: bool = True,
 ) -> StepProblem:
     """Decide what the error a step's prediction raised means (:func:`predict_schema_checked`).
 
@@ -298,7 +302,9 @@ def _weigh_problem(
 
     Settings that still hold a ``${param}`` are not what runs, so an error in how they read is a ``note``, never a
     refusal. With ``hidden_values`` the settings hold values the model was not shown (marks put back from the
-    canvas), and the error is named by its kind only, since its text may quote them.
+    canvas), and the error is named by its kind only, since its text may quote them. A source's error may quote a
+    cell of what it reads, so without ``values_may_go`` the model is told only that the file is not there or that
+    the text is left out, and the card gets the text.
     """
     out = StepProblem()
     if problem is None:
@@ -308,8 +314,10 @@ def _weigh_problem(
         problem = PredictionProblem("unknown", problem.text)
     if not input_ids:
         # A source reads something outside the flow; a file that is not there has its own warning on the card.
-        out.model_warning = f"This step's columns could not be read: {text}"
-        if not (node_type == "read" and any(mark in text.lower() for mark in _FILE_NOT_THERE)):
+        no_file = node_type == "read" and any(mark in text.lower() for mark in _FILE_NOT_THERE)
+        shown = text if values_may_go else "the file is not there" if no_file else _KIND_ONLY["unknown"]
+        out.model_warning = f"This step's columns could not be read: {shown}"
+        if not no_file:
             out.diff_warning = {
                 "kind": "note",
                 "node_id": node_id,
@@ -382,6 +390,7 @@ def _handle_add_node(
     staged_offset_index: int = 0,
     extra_upstream_positions: dict[int, tuple[float, float]] | None = None,
     extra_upstream_schemas: dict[int, Any] | None = None,
+    send_values: bool = False,
     staged_steps: dict[int, dict[str, Any]] | None = None,
     run_budget: ZeroRowBudget | None = None,
 ) -> ToolExecutionResult:
@@ -835,6 +844,7 @@ def _handle_add_node(
             upstream_schemas=upstream_schemas,
             staged_ids=extra_upstream_schemas,
             settings=settings,
+            values_may_go=problem is None or (send_values and not data_rule.flow_kept_columns(flow, user_id)),
         )
         if weighed.refusal_detail is not None:
             return reject(refusal_reason=weighed.refusal_reason, refusal_detail=weighed.refusal_detail)

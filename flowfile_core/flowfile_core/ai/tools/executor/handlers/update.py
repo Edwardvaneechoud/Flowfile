@@ -148,6 +148,7 @@ def _handle_update_node_settings(
             staged_steps=staged_steps,
             extra_upstream_schemas=extra_upstream_schemas,
             inputs=(staged_inputs or {}).get(node_id),
+            send_values=send_values,
             run_budget=run_budget,
         )
     if target_node is None:
@@ -438,6 +439,7 @@ def _handle_update_node_settings(
         session_id=session_id,
         user_id=user_id,
         flow_id=flow.flow_id,
+        hidden_values=bool(marked),
     )
     if formula_rejection is not None:
         return formula_rejection
@@ -524,6 +526,7 @@ def _handle_update_node_settings(
             staged_ids=extra_upstream_schemas,
             settings=new_settings,
             hidden_values=bool(marked),
+            values_may_go=problem is None or (send_values and not data_rule.flow_kept_columns(flow, user_id)),
         )
         if weighed.refusal_detail is not None:
             return reject(refusal_reason=weighed.refusal_reason, refusal_detail=weighed.refusal_detail)
@@ -646,6 +649,7 @@ def _restage_own_step(
     staged_steps: dict[int, dict[str, Any]],
     extra_upstream_schemas: dict[int, Any] | None,
     inputs: dict[str, list[int]] | None = None,
+    send_values: bool = False,
     run_budget: ZeroRowBudget | None = None,
 ) -> ToolExecutionResult:
     """Change a step the session staged itself: stage it again with the new settings, through the checks of a new
@@ -743,6 +747,7 @@ def _restage_own_step(
         mode="stage",
         dry_run_cache=dry_run_cache,
         extra_upstream_schemas=own_schema_left_out or None,
+        send_values=send_values,
         staged_steps=staged_steps,
         run_budget=run_budget,
     )
