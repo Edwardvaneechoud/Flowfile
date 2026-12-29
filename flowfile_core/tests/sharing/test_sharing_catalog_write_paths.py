@@ -1155,7 +1155,7 @@ def scripted_agent(ai_enabled):
     diff.clear_for_tests()
 
 
-def test_an_ai_lists_and_stages_a_new_table_in_a_schema_the_person_may_manage(
+def test_an_ai_lists_and_stages_a_new_table_the_person_who_may_manage_the_schema_accepts_as_their_own(
     users, client_for, alice_ns, team, grant_factory, scripted_agent, monkeypatch, tmp_flow_path,
     registration_cleanup, flow_session_cleanup,
 ):  # fmt: skip
@@ -1166,25 +1166,40 @@ def test_an_ai_lists_and_stages_a_new_table_in_a_schema_the_person_may_manage(
         bob_row = db.get(db_models.User, users["bob"].id)
         assert "WritePrivate.write_schema" in [s.name for s in catalog_targets.writable_schemas(db, bob_row)]
 
-    _, closing = _propose_a_save(client_for("bob"), monkeypatch, tmp_flow_path, "bob_ai_manage")
+    bob = client_for("bob")
+    flow_id, closing = _propose_a_save(bob, monkeypatch, tmp_flow_path, "bob_ai_manage")
 
     [added] = closing["diff_payload"]["additions"]
     assert added["node_type"] == "catalog_writer"
     assert added["settings"]["catalog_write_settings"]["namespace_id"] == alice_ns["schema"]
+    assert added["settings"]["user_id"] == users["bob"].id
+    accepted = bob.post(f"/ai/diff/{closing['diff_id']}/accept", json={"flow_id": flow_id})
+    assert accepted.status_code == 200, accepted.text
+    [writer] = [n for n in flow_file_handler._flows[flow_id].nodes if n.node_type == "catalog_writer"]
+    assert writer.setting_input.user_id == users["bob"].id
 
 
-def test_a_grant_removed_after_an_ai_proposed_a_new_table_refuses_the_accept(
-    users, client_for, alice_ns, team, grant_factory, scripted_agent, monkeypatch, tmp_flow_path,
-    registration_cleanup, flow_session_cleanup,
+@pytest.mark.parametrize("change", ["grant removed", "grant lowered to use", "name taken by another person"])
+def test_a_grant_or_name_lost_after_an_ai_proposed_a_new_table_refuses_the_accept(
+    change, users, client_for, alice_ns, team, grant_factory, resource_factory, scripted_agent, monkeypatch,
+    tmp_flow_path, registration_cleanup, flow_session_cleanup,
 ):  # fmt: skip
     grant_factory("catalog_namespace", alice_ns["schema"], team, permission="manage", granted_by=users["alice"].id)
     bob = client_for("bob")
     flow_id, closing = _propose_a_save(bob, monkeypatch, tmp_flow_path, "bob_ai_revoked")
     with get_db_context() as db:
-        db.query(db_models.ResourceGrant).filter_by(resource_id=alice_ns["schema"], group_id=team).delete()
+        grant = db.query(db_models.ResourceGrant).filter_by(resource_id=alice_ns["schema"], group_id=team)
+        if change == "grant removed":
+            grant.delete()
+        elif change == "grant lowered to use":
+            grant.update({"permission": "use"})
+        else:
+            taken = {"name": "AI_New", "namespace_id": alice_ns["schema"], "owner_id": users["alice"].id}
+            resource_factory(db_models.CatalogTable, **taken, file_path="taken", table_type="physical")
         db.commit()
 
     refused = bob.post(f"/ai/diff/{closing['diff_id']}/accept", json={"flow_id": flow_id})
 
-    assert refused.status_code == 422, refused.text
+    why = "already exists" if change.startswith("name") else "schema this person may write to"
+    assert refused.status_code == 422 and why in refused.text, refused.text
     assert [node.node_type for node in flow_file_handler._flows[flow_id].nodes] == ["manual_input"]

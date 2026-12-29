@@ -712,6 +712,34 @@ def test_single_shot_sends_the_whole_chat_with_every_call_so_each_starts_as_the_
         assert after[: len(before)] == before
 
 
+@pytest.mark.parametrize("change", ["the switch goes off", "a column is kept back"])
+def test_a_single_shot_followup_after_values_may_not_go_sends_no_earlier_reply_that_held_them(
+    authed_client: TestClient, registered_flow: FlowGraph, monkeypatch: pytest.MonkeyPatch, change: str
+) -> None:
+    provider = ScriptedProvider(_single_shot_run())
+    monkeypatch.setattr(agent_routes_module, "resolve", lambda *_a, **_kw: provider)
+    asked = {"role": "user", "content": "what is in here?"}
+    chat = [asked, {"role": "assistant", "content": "The region column holds CHATCANARY-5.", "values": True}]
+    start = {"flow_id": 1, "prompt": "keep the EU rows", "surface": "agent_complex", "provider": "openai"}
+    ids = {"session_id": "values-stop", "send_values": True, "history": chat}
+    assert authed_client.post("/ai/agent/start", json={**start, **ids}).status_code == 200
+    ran = len(provider.calls)
+    assert all("CHATCANARY" in str(call) for call in provider.calls)
+
+    kept = change == "a column is kept back"
+    if kept:
+        monkeypatch.setattr(agent_routes_module, "kept_columns", lambda *_a: {"region"})
+    provider.replies = _single_shot_run()
+    since = [{"role": "user", "content": "keep the EU rows"}, {**chat[1], "content": "Its region is CHATCANARY-6."}]
+    body = {"action": "user_message", "message": "now sort it", "send_values": kept, "history": [*chat, *since]}
+    assert authed_client.post("/ai/agent/values-stop/followup", json=body).status_code == 200
+
+    assert len(provider.calls) > ran + 1
+    for call in map(str, provider.calls[ran:]):
+        assert "CHATCANARY" not in call
+        assert all(words in call for words in ("what is in here?", "keep the EU rows", "now sort it"))
+
+
 FORMULA = 'if [region] = "EU" then 137.5 * 0.83 else 4.25 endif'
 _FORMULA_PLAN = "## Proposed changes\n\n1. formula \u2014 add the fee of each region\n"
 
