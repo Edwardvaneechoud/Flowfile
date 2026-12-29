@@ -34,6 +34,8 @@ export interface StagedSchemaColumn {
 export interface StagedAddition {
   node_type: string;
   settings: Record<string, unknown>;
+  /** The description the canvas generates for the settings, written by core. */
+  label?: string;
   insertion_context: StagedInsertionContext;
   predicted_output_schema: StagedSchemaColumn[] | null;
   audit_id: number | null;
@@ -76,8 +78,18 @@ export interface ModificationItem {
   node_type: string;
   old_settings: Record<string, unknown>;
   new_settings: Record<string, unknown>;
+  old_label?: string;
+  label?: string;
   predicted_output_schema: StagedSchemaColumn[] | null;
   audit_id: number | null;
+}
+
+/** One thing to know before accepting: core's own words, about `node_id` when one step is meant. `kind`
+ * is will_fail, missing_file, join_repeats or note. */
+export interface DiffWarning {
+  kind: string;
+  message: string;
+  node_id: number | null;
 }
 
 /**
@@ -90,13 +102,26 @@ export interface GraphDiffPayload {
   diff_id: string;
   session_id: string;
   flow_id: number;
+  /** What is said of the change as one text; its parts are the fields below, when core sent them. */
   rationale: string | null;
+  /** The app's own sentence on what the steps do. */
+  summary?: string | null;
+  /** Why the run ended before its work was done. */
+  stopped_early?: string | null;
+  /** What the app did with the model's reply beside the steps. */
+  app_note?: string | null;
+  /** The model's own words, unmarked. */
+  model_note?: string | null;
   additions: StagedAddition[];
   modifications: ModificationItem[];
   connections_added: StagedConnection[];
   deletions: StagedDeletion[];
   connections_removed: StagedConnection[];
+  /** Absent on a change kept from before core sent them. */
+  warnings?: DiffWarning[];
 }
+
+const DIFF_WORDS = ["summary", "stopped_early", "app_note", "model_note"] as const;
 
 const DIFF_LISTS = [
   "additions",
@@ -114,7 +139,9 @@ export const isGraphDiff = (raw: unknown): raw is GraphDiffPayload => {
     typeof raw.session_id === "string" &&
     typeof raw.flow_id === "number" &&
     (raw.rationale === null || typeof raw.rationale === "string") &&
-    DIFF_LISTS.every((list) => Array.isArray(raw[list]))
+    DIFF_WORDS.every((part) => raw[part] == null || typeof raw[part] === "string") &&
+    DIFF_LISTS.every((list) => Array.isArray(raw[list])) &&
+    (raw.warnings === undefined || Array.isArray(raw.warnings))
   );
 };
 

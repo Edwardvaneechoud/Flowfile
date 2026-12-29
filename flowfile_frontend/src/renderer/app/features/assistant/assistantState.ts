@@ -32,7 +32,7 @@ export const exportAssistantState = (): AssistantStateBlob => ({
 
 /**
  * Takes another window's `exportAssistantState()`; one invalid part rejects it all (false). The
- * diff goes first so the agent leaves it staged, the chat last so it meets its runs and tasks.
+ * diff store alone brings the waiting changes; the chat goes last so it meets its runs and tasks.
  */
 export const importAssistantState = (value: unknown): boolean => {
   if (typeof value !== "object" || value === null) return false;

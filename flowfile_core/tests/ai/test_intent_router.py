@@ -11,10 +11,8 @@ remaining surface:
   turns are prepended between the system prompt and the user message
   (oldest first) so context-dependent messages like *"can you implement?"*
   classify against the prior assistant suggestion.
-* ``test_classify_intent_history_is_bounded`` — only the last
-  :data:`DEFAULT_HISTORY_TURNS` turns are passed; system messages are
-  dropped; per-turn payload is clipped to
-  :data:`DEFAULT_HISTORY_CHARS_PER_TURN`.
+* ``test_classify_intent_history_is_bounded`` — the whole
+  chat is passed, cut to a size; system messages are dropped.
 * ``test_classify_intent_promotes_build_with_history`` — a stubbed LLM
   call with realistic history returns ``kind="build"`` and the verdict
   layer flips to ``"agent"``.
@@ -42,14 +40,15 @@ import asyncio
 import importlib
 import json
 import sys
+import time
 from typing import Any
 
 import pytest
 
-from flowfile_core.ai import intent_router
+from flowfile_core.ai import intent_router, memory
 from flowfile_core.ai.intent_router import (
-    DEFAULT_HISTORY_CHARS_PER_TURN,
-    DEFAULT_HISTORY_TURNS,
+    HISTORY_CHARS,
+    HISTORY_TURN_CHARS,
     PROMOTION_CONFIDENCE_THRESHOLD,
     IntentClassification,
     classify_intent,
@@ -169,38 +168,30 @@ async def test_classify_intent_history_is_forwarded_to_llm() -> None:
 
 @pytest.mark.asyncio
 async def test_classify_intent_history_is_bounded() -> None:
-    """Only the last ``DEFAULT_HISTORY_TURNS`` user/assistant turns are
-    forwarded; system messages are dropped; per-turn payload is clipped at
-    ``DEFAULT_HISTORY_CHARS_PER_TURN``."""
-    long_content = "x" * (DEFAULT_HISTORY_CHARS_PER_TURN + 500)
+    """The whole chat goes, however many turns it has, cut to a size: system messages are dropped, a long turn is
+    clipped at ``HISTORY_TURN_CHARS`` and all of them stay within ``HISTORY_CHARS``."""
     history = [
         Message(role="system", content="stale system message"),
-        # 6 user/assistant turns — only the last DEFAULT_HISTORY_TURNS (4) survive.
-        Message(role="user", content="msg-1"),
-        Message(role="assistant", content="resp-1"),
-        Message(role="user", content="msg-2"),
-        Message(role="assistant", content="resp-2"),
-        Message(role="user", content="msg-3"),
-        Message(role="assistant", content=long_content),  # gets clipped
+        *[Message(role=role, content=f"{role}-{i}") for i in range(8) for role in ("user", "assistant")],
+        Message(role="user", content="msg-last"),
+        Message(role="assistant", content="x" * (HISTORY_TURN_CHARS + 500)),
     ]
     provider = _FakeProvider(content=_payload("chat", 0.7, "..."))
 
-    await classify_intent(
-        "follow-up",
-        history=history,
-        provider=provider,
-    )
+    await classify_intent("follow-up", history=history, provider=provider)
 
     sent = provider.last_call_kwargs["messages"]
-    assert len(sent) == 1 + DEFAULT_HISTORY_TURNS + 1
-    # First message after system is "msg-2" (oldest of the trailing 4); the
-    # earlier "msg-1" / "resp-1" + the stale system entry were dropped.
-    assert sent[1].content == "msg-2"
-    assert sent[2].content == "resp-2"
-    assert sent[3].content == "msg-3"
-    assert len(sent[4].content) <= DEFAULT_HISTORY_CHARS_PER_TURN
-    assert sent[4].content.endswith("...")
+    assert [m.content for m in sent[1:-3]] == [m.content for m in history[1:-1]]
+    assert len(sent[-3].content) == HISTORY_TURN_CHARS and sent[-3].content.endswith("...")
+    # the reply was cut, so the app says so in its note
+    assert sent[-2].content.startswith("[App note]\n(Some earlier messages are cut short.")
     assert sent[-1].content == "follow-up"
+
+    await classify_intent("follow-up", history=[*history[-1:] * 9, *history[1:-1]], provider=provider)
+
+    sent = provider.last_call_kwargs["messages"][1:-2]
+    assert sum(len(m.content) for m in sent) <= HISTORY_CHARS
+    assert [m.content for m in sent[-17:]] == [m.content for m in history[1:-1]]
 
 
 @pytest.mark.asyncio
@@ -269,7 +260,7 @@ def test_system_prompt_covers_direct_request_patterns() -> None:
     regardless of history) from bare confirmations (pattern 2 — need
     prior build-shaped context). The user-visible behavior change in
     the auto-mode classifier rests on these examples."""
-    prompt = intent_router._LLM_SYSTEM_PROMPT
+    prompt = intent_router.system_prompt()
     assert "DIRECT REQUEST" in prompt
     assert "BARE CONFIRMATION" in prompt
     assert "courtesy, not a real question" in prompt
@@ -280,7 +271,7 @@ def test_system_prompt_covers_direct_request_patterns() -> None:
 
 
 def test_the_prompt_sends_flow_statements_to_build_value_questions_to_data_and_code_requests_to_chat() -> None:
-    prompt = intent_router._LLM_SYSTEM_PROMPT
+    prompt = intent_router.system_prompt()
     assert "FLOW CHANGE RULE" in prompt
     assert "'it should be EUR not USD'" in prompt
     assert "A short correction right after the assistant described the open flow" in prompt
@@ -294,7 +285,7 @@ def test_the_prompt_sends_flow_statements_to_build_value_questions_to_data_and_c
 
 
 def test_the_catalog_rule_sends_a_question_for_the_data_a_table_goes_with_to_the_catalog_and_keeps_its_lines() -> None:
-    prompt = intent_router._LLM_SYSTEM_PROMPT
+    prompt = intent_router.system_prompt()
     rule = prompt[prompt.index("CATALOG RULE") : prompt.index("DASHBOARD RULE")]
     assert "a question for the other tables or data that a table of the open flow, a selected step" in rule
     assert 'user: "what else could this be combined with?"' in rule
@@ -489,32 +480,28 @@ async def test_a_build_keeps_the_models_follow_only_with_no_flow_open_and_a_bare
 
 
 def test_dashboard_prompt_drafting_and_data_cleaning_are_in_the_classifier_prompt() -> None:
-    from flowfile_core.ai.intent_router import _LLM_SYSTEM_PROMPT
+    prompt = intent_router.system_prompt()
 
-    dashboard_rule = _LLM_SYSTEM_PROMPT[
-        _LLM_SYSTEM_PROMPT.index("DASHBOARD RULE") : _LLM_SYSTEM_PROMPT.index("SELECTED STEP RULE")
-    ]
+    dashboard_rule = prompt[prompt.index("DASHBOARD RULE") : prompt.index("NODE RULE.")]
     assert "prompt for a dashboard" in dashboard_rule
     assert "can you write a prompt first for a good dashboard" in dashboard_rule
-    conversation_rule = _LLM_SYSTEM_PROMPT[_LLM_SYSTEM_PROMPT.index("CONVERSATION RULE") :]
+    conversation_rule = prompt[prompt.index("CONVERSATION RULE") :]
     assert "clean, fix, convert, prepare or transform" in conversation_rule
     assert "I think we first have to clean the data. Can you do this?" in conversation_rule
     assert "can you fix these issues (date is not a date)?" in conversation_rule
 
 
 def test_the_node_rule_tells_a_custom_node_from_a_step_of_a_flow() -> None:
-    from flowfile_core.ai.intent_router import _LLM_SYSTEM_PROMPT
+    prompt = intent_router.system_prompt()
 
-    node_rule = _LLM_SYSTEM_PROMPT[
-        _LLM_SYSTEM_PROMPT.index("NODE RULE") : _LLM_SYSTEM_PROMPT.index("CONVERSATION RULE")
-    ]
+    node_rule = prompt[prompt.index("NODE RULE") : prompt.index("CONVERSATION RULE")]
     assert "create a custom node that removes the spaces around text" in node_rule
     assert "add a node that sorts by date" in node_rule
     assert "I would like a step that gets the length of a string column" in node_rule
     assert "I asked whether to build this as a custom node." in node_rule
     assert "actually, make it a custom node that turns text into upper case" in node_rule
     assert "\"follow\" is true with 'node' only for that bare confirmation" in node_rule
-    assert '| "node"' in _LLM_SYSTEM_PROMPT
+    assert '| "node"' in prompt
 
 
 @pytest.mark.asyncio
@@ -550,8 +537,8 @@ async def test_a_data_reply_is_an_ask_and_follow_is_read_only_with_it() -> None:
 
     assert (classification.kind, classification.follow, verdict_for(classification)) == ("data", True, "ask")
     assert verdict_for(classification, may_ask=False) == "chat"
-    assert provider.last_call_kwargs["messages"][0].content.endswith(
-        "Context: no flow is open; tables in the chat's context: 1."
+    assert provider.last_call_kwargs["messages"][-2].content == (
+        "[App note]\nContext: no flow is open; tables in the chat's context: 1."
     )
     assert (chat.kind, chat.follow) == ("chat", False)
 
@@ -653,7 +640,494 @@ def test_intent_classifier_surface_in_lockstep_across_providers() -> None:
 
 
 def test_conversation_rule_covers_follow_ups_pointing_at_a_named_table() -> None:
-    prompt = intent_router._LLM_SYSTEM_PROMPT
+    prompt = intent_router.system_prompt()
     assert "named or described particular tables" in prompt
     assert 'user: "How many rows does this table have?"' in prompt
     assert 'user: "Can you add it to a flow?"' in prompt
+
+
+@pytest.mark.asyncio
+async def test_the_router_reads_more_of_a_long_chat_on_a_cloud_model_and_is_told_what_is_left_out() -> None:
+    ideas = "Ideas:\n1. Total per city\n2. Top cities\n3. Late orders"
+    history = [Message(role="assistant", content=ideas), *[Message(role="user", content="w" * 390)] * 25]
+    sent = {}
+    for name in ("fake", "local"):
+        provider = _FakeProvider(content=_payload("build", 0.9, "..."))
+        provider.name = name
+        await classify_intent("build the third idea", history=history, provider=provider)
+        sent[name] = provider.last_call_kwargs["messages"]
+
+    assert sent["fake"][1].content == ideas and len(sent["fake"]) == 28
+    assert sum(len(m.content) for m in sent["local"][1:-2]) <= intent_router.LOCAL_HISTORY_CHARS
+    assert sent["local"][-2].content.startswith("[App note]\n(")
+    assert "earlier messages are left out. A message that points at something not shown" in sent["local"][-2].content
+    assert sent["local"][-2].content.endswith("an order to build it is still 'build'.)")
+    # one system message, the first: the on-device model's template takes no other
+    assert [m.role for m in sent["local"]].count("system") == 1
+    assert sent["local"][0].content == sent["fake"][0].content
+
+
+def _most_tokens(messages: list[Message]) -> float:
+    """The most tokens the on-device request can take: our instructions and note at the rate they count at, the chat
+    and the message as they count (:func:`test_typed_text_counts_at_no_less_than_the_model_reads`), and what the
+    template writes around each earlier turn."""
+    typed = sum(intent_router._typed_tokens(m.content) for m in [*messages[1:-2], messages[-1]])
+    ours = len(messages[0].content) + len(messages[-2].content)
+    return ours / intent_router.LOCAL_FIXED_CHARS_PER_TOKEN + typed + 5 * len(messages[1:-2])
+
+
+_PROSE = "Can you add up the revenue per region, and then show the ten customers with the highest value? "
+
+
+@pytest.mark.parametrize(
+    ("text", "tokens"),
+    [
+        (_PROSE * 10, 201),
+        ("Kun je de omzet per regio optellen en de lege regels verwijderen? " * 10, 152),
+        ("Bitte die Lieferverzögerungen getrennt auflisten, mit den Rückerstattungen. " * 10, 201),
+        ("17,482.10,NORTH,2024-03-11\n" * 50, 1150),
+        ("3f2b8c1e-9a4d-4e77-b1c0-5d2e8f6a7b90\n" * 20, 720),
+        ("[amount] * 1.21\nif [region] == 'EU' then 1 else 0 endif\n" * 20, 520),
+        ("w" * 380, 190),
+        ("12 " * 200, 600),
+    ],
+)
+def test_typed_text_counts_at_no_less_than_the_model_reads(text: str, tokens: int) -> None:
+    """``tokens`` is what Qwen3.5's vocabulary makes of the text; words may count at most twice that."""
+    counted = intent_router._typed_tokens(text)
+    assert tokens <= counted
+    assert len(text) / tokens < 3 or counted <= 2 * tokens
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("has_flow", "page", "length"), [(True, "designer", 3_000), (False, None, 5_000), (False, None, 8_000)]
+)
+async def test_a_long_message_in_words_and_the_chat_before_it_go_whole_on_the_on_device_model(
+    monkeypatch: pytest.MonkeyPatch, has_flow: bool, page: str | None, length: int
+) -> None:
+    from flowfile_core.ai.local_model import manager
+
+    monkeypatch.setattr(manager, "get_ctx_size", lambda: 16_384)
+    provider = _FakeProvider(content=_payload("build", 0.9, "..."))
+    provider.name = "local"
+    history = [Message(role="user", content=(_PROSE * 4)[:380]) for _ in range(20)]
+    message = (_PROSE * 90)[:length]
+
+    await classify_intent(message, history=history, provider=provider, has_flow=has_flow, page_name=page)
+
+    messages = provider.last_call_kwargs["messages"]
+    assert messages[-1].content == message.strip()
+    assert sum(len(m.content) for m in messages[1:-2]) > 3_000
+    assert _most_tokens(messages) <= 16_384 - intent_router.DEFAULT_MAX_TOKENS
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("window", "message", "fits"),
+    [(32_768, "yes", True), (16_384, "yes", True), (16_384, "x " * 5_000, False), (8_192, "yes", False)],
+)
+async def test_the_on_device_chat_is_sized_from_the_models_window(
+    monkeypatch: pytest.MonkeyPatch, window: int, message: str, fits: bool
+) -> None:
+    from flowfile_core.ai.local_model import manager
+
+    monkeypatch.setattr(manager, "get_ctx_size", lambda: window)
+    history = [Message(role="user", content=f"{i} " + "w" * 380) for i in range(25)]
+    provider = _FakeProvider(content=_payload("build", 0.9, "..."))
+    provider.name = "local"
+    sent: list[Any] = []
+
+    await classify_intent(message, history=history, provider=provider, has_flow=True, page_name="designer", sent=sent)
+
+    messages = provider.last_call_kwargs["messages"]
+    size = _most_tokens(messages)
+    chat = sum(len(turn.content) for turn in sent)
+    room = window - intent_router.DEFAULT_MAX_TOKENS
+    assert [m.content for m in messages[1:-2]] == [turn.content for turn in sent]
+    # what is said last always goes, at an old reply's length; anything more only where the window has it
+    assert 0 < chat <= intent_router.LOCAL_HISTORY_CHARS and sent[-1].content.startswith("24 ")
+    assert size <= room or (window == 8_192 and chat <= memory.OLD_REPLY_CHARS)
+    assert (chat > 3_000) is fits
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("turns", [0, 25])
+@pytest.mark.parametrize("page", ["designer", "catalog"])
+async def test_a_message_the_on_device_window_cannot_hold_goes_without_its_middle(
+    monkeypatch: pytest.MonkeyPatch, page: str, turns: int
+) -> None:
+    from flowfile_core.ai.local_model import manager
+
+    window = 16_384 if turns else 14_500
+    monkeypatch.setattr(manager, "get_ctx_size", lambda: window)
+    history = [Message(role="user", content=f"{i} " + "w" * 380) for i in range(turns)]
+    message = "Clean this list: " + "1,7," * 1_990 + "and add it as a step."
+
+    async def sent(name: str, text: str) -> list[Message]:
+        provider = _FakeProvider(content=_payload("build", 0.9, "..."))
+        provider.name = name
+        await classify_intent(text, history=history, provider=provider, has_flow=True, page_name=page)
+        return provider.last_call_kwargs["messages"]
+
+    messages = await sent("local", message)
+    said = messages[-1].content
+    assert _most_tokens(messages) <= window - intent_router.DEFAULT_MAX_TOKENS
+    assert intent_router.LOCAL_MESSAGE_CHARS <= len(said) < len(message)
+    assert said.startswith("Clean this list: ") and said.endswith("and add it as a step.")
+    assert "\n(The middle of this message is left out.)\n" in said
+    assert (await sent("local", message[:900]))[-1].content == message[:900]
+    assert (await sent("openai", message))[-1].content == message
+
+
+_THREE_IDEAS = "Here are three ideas for this flow:\n\n" + "\n".join(
+    f"{i}. **{name}**: {'; '.join(['group the rows, sum what each one adds up to and keep the ten highest'] * 2)}"
+    for i, name in enumerate(("Total per city", "Top customers", "Late orders"), start=1)
+)
+
+
+@pytest.mark.asyncio
+async def test_the_on_device_router_sees_the_whole_list_the_message_picks_from(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A flow open, a catalog step selected and a file attached, at the default window: the page's rules, the rules on
+    a selection and the one on steps all go, and counted at 3 characters a token they left the chat 240."""
+    from flowfile_core.ai.local_model import manager
+
+    monkeypatch.setattr(manager, "get_ctx_size", lambda: 16_384)
+    provider = _FakeProvider(content=_payload("build", 0.9, "..."))
+    provider.name = "local"
+    history = [Message(role="user", content="what can I do with this?"), Message(role="assistant", content=_THREE_IDEAS)]
+
+    await classify_intent(
+        "build the third one", history=history, provider=provider, has_flow=True, page_name="designer",
+        page_kinds=["table"], selected_nodes=1, sources_in_context=1, files_in_context=1, steps_addable=False,
+    )  # fmt: skip
+
+    messages = provider.last_call_kwargs["messages"]
+    assert [m.content for m in messages[1:-2]] == [turn.content for turn in history]
+    assert "3. **Late orders**" in messages[2].content
+    note = messages[-2].content
+    assert "SELECTED STEP RULE." in note and "STEPS RULE." in note and "attached files" in note
+    assert _most_tokens(messages) <= 16_384 - intent_router.DEFAULT_MAX_TOKENS
+
+
+@pytest.mark.asyncio
+async def test_a_chat_of_very_many_one_word_turns_stays_in_the_on_device_window(monkeypatch: pytest.MonkeyPatch) -> None:
+    from flowfile_core.ai.local_model import manager
+
+    monkeypatch.setattr(manager, "get_ctx_size", lambda: 16_384)
+    provider = _FakeProvider(content=_payload("build", 0.9, "..."))
+    provider.name = "local"
+    history = [Message(role=role, content="12") for role in ("user", "assistant")] * 250
+
+    await classify_intent(
+        "build the third one", history=history, provider=provider, has_flow=True, page_name="designer",
+        page_kinds=["table"], selected_nodes=1, sources_in_context=1, files_in_context=1, steps_addable=False,
+    )  # fmt: skip
+
+    messages = provider.last_call_kwargs["messages"]
+    assert _most_tokens(messages) <= 16_384 - intent_router.DEFAULT_MAX_TOKENS
+    assert "earlier messages are left out" in messages[-2].content
+
+
+_ALWAYS = (
+    "DIRECT REQUEST", "BARE CONFIRMATION", "DATA RULE.", "APP NOTE.", "PAGE LINE.", "PROFILE RULE.", "BARE ORDER RULE.",
+    "TEXT RULE.", "CATALOG RULE.", "DASHBOARD RULE.", "NODE RULE.",
+    "A question how undo works is 'chat'", "With no flow open", '| "undo"',
+)
+_FLOW = (
+    "FLOW CHANGE RULE.", "FLOW VALUES RULE.", "STEP ORDER RULE.", "RESULT PHRASE RULE.", "FIX RULE.",
+    "UNDO RULE.", 'user: "top 10 customers"', 'user: "oops, revert the last change"', "STATEMENT RULE.",
+    'user: "for us a late delivery is one that takes more than five days"', "SAVE RULE.",
+    'user: "keep this as a catalog table called returns_per_week"',
+)
+_CHAT = (
+    "Short-imperative rule.", "right after the app's line that the data question", "points back at the table(s) the reply",
+    "A rejected change is no data answer", 'user: "and by region?"',
+    'user: "sorteer op aantal"', 'user: "how many records join"', "confirms the app's question about building",
+)
+# what the note before the message carries, when it applies, is in no system message
+_IN_THE_NOTE = (
+    "FILE PATH RULE.", "EARLIER CHAT.", "earlier messages are left out", "names a file by its path",
+    "STEPS RULE. ", "SELECTED NODES. ", "SELECTED STEP RULE. ", 'user: "join these on customer_id"',
+    'user: "how many orders does this step keep?"',
+)
+_PAGE = ("SCHEMA PAGE RULE. ", 'user: "totaal per regio"', "in view: 1 schedule", "(page: a dashboard;")
+_NO_FLOW = (
+    "UNDO. With no flow open a message is never 'undo'", "(c) With no flow open", "'clean this table for me'",
+    'user: "I think we first have to clean the data. Can you do this?"', "can you fix these issues (date is not a date)?",
+)
+_FLOW_CHAT = ('user: "Fix this issue"', 'user: "no, all regions"', "PICKED IDEA RULE.", 'user: "let\'s go with the third"')
+_NO_FLOW_CHAT = ("(a) With no flow open", 'user: "Implement it in a flow"')
+
+
+@pytest.mark.parametrize("chat", [True, False])
+@pytest.mark.parametrize(
+    ("has_flow", "page", "kinds", "flow", "no_flow", "on_page"),
+    [
+        (True, "designer", (), True, False, False),
+        (True, "designer", ("table",), True, False, True),
+        (True, None, (), True, False, True),
+        (False, "designer", (), False, True, True),
+        (False, "catalog", ("namespace",), False, True, True),
+        (None, "designer", (), True, True, True),
+    ],
+)
+def test_only_the_rules_that_can_apply_are_sent_and_an_unknown_fact_sends_them(
+    has_flow: bool | None, page: str | None, kinds: tuple, flow: bool, no_flow: bool, on_page: bool, chat: bool
+) -> None:
+    prompt = intent_router.system_prompt(has_flow, page, kinds, chat)
+    parts = [(_ALWAYS, True), (_FLOW, flow), (_NO_FLOW, no_flow), (_PAGE, on_page), (_CHAT, chat)]
+    parts += [(_FLOW_CHAT, flow and chat), (_NO_FLOW_CHAT, no_flow and chat)]
+    parts += [(("CONVERSATION RULE. The earlier turns",), no_flow or chat), (_IN_THE_NOTE, False)]
+    for texts, sent in parts:
+        assert {text: text in prompt for text in texts} == dict.fromkeys(texts, sent)
+    assert "<<" not in prompt and "\n\n\n" not in prompt
+    assert prompt.endswith("No prose outside the JSON.")
+
+
+@pytest.mark.parametrize(
+    ("has_flow", "page", "kinds"),
+    [(True, "designer", ()), (True, "catalog", ("table",)), (False, "catalog", ()), (False, None, ()), (None, None, ())],
+)
+def test_what_a_chat_adds_comes_after_everything_a_first_message_gets(
+    has_flow: bool | None, page: str | None, kinds: tuple
+) -> None:
+    first = intent_router.system_prompt(has_flow, page, kinds, chat=False)
+    after_a_chat = intent_router.system_prompt(has_flow, page, kinds, chat=True)
+    shape = intent_router._REPLY_SHAPE
+    conversation = "CONVERSATION RULE. The earlier turns"
+
+    assert first.endswith(shape) and after_a_chat.endswith(shape) and first.count(shape) == 1
+    shared = first[: first.index(conversation)] if conversation in first else first[: -len(shape)]
+    # the next message's instructions start with the first message's, so a provider reuses what it has read
+    assert after_a_chat.startswith(shared)
+    assert after_a_chat[len(shared) :].startswith("Short-imperative rule.")
+    # with a flow open that is all of the first message but its closing reply shape
+    if has_flow is True:
+        assert len(shared) == len(first) - len(shape)
+    # with no flow open the conversation rule's own part, which a first message gets too, is the only other part
+    assert len(first) - len(shared) < 3_000 and len(shared) > 0.9 * len(first)
+    # every chat-only part is in what the chat adds and in nothing a first message gets
+    for text in (*_CHAT, *(_FLOW_CHAT if has_flow is not False else ()), *(_NO_FLOW_CHAT if has_flow is not True else ())):
+        assert text in after_a_chat[len(shared) :] and text not in first
+
+
+def test_an_example_that_moved_behind_the_chat_names_the_rule_it_is_for() -> None:
+    added = intent_router.system_prompt()
+    added = added[added.index("Short-imperative rule.") :]
+
+    for header, example in (
+        ("Examples for this rule:\n\nA: \"I'll add a manual_input.", "imperative confirms prior add_manual_input"),
+        ("Data examples:\n\nuser: \"How much sales did we make last year?\"", 'user: "and by region?"'),
+        ("Example for the BARE ORDER RULE:\n\n", 'user: "sorteer op aantal"'),
+        ("Example for the FLOW CHANGE RULE:\n\n", 'user: "no, all regions"'),
+        ("Examples for the NODE RULE:\n\n", "confirms the app's question about building"),
+        ("Examples for the FIX RULE:\n\n", 'user: "Fix this issue"'),
+    ):
+        assert header in added and added.index(header) < added.index(example)
+    # the rules these examples are for stay where a first message reads them
+    first = intent_router.system_prompt(True, "designer", (), chat=False)
+    for rule in ("BARE ORDER RULE.", "FLOW CHANGE RULE.", "NODE RULE.", "FIX RULE."):
+        assert rule in first
+
+
+@pytest.mark.asyncio
+async def test_a_rule_about_a_line_of_the_note_goes_under_that_line_and_with_no_other() -> None:
+    async def note(**facts: Any) -> str:
+        provider = _FakeProvider(content=_payload("chat", 0.9, "..."))
+        await classify_intent("how many rows does this step keep?", provider=provider, **facts)
+        sent = provider.last_call_kwargs["messages"]
+        for rule in (intent_router.STEPS_RULE, intent_router.SELECTED_NODES_RULE, intent_router.SELECTED_STEP_RULE):
+            assert rule.strip() not in sent[0].content
+        return sent[-2].content if len(sent) > 2 else ""
+
+    def told(text: str) -> tuple[bool, bool, bool]:
+        assert "\n\n\n" not in text and text == text.rstrip()
+        rules = (intent_router.STEPS_RULE, intent_router.SELECTED_NODES_RULE, intent_router.SELECTED_STEP_RULE)
+        return tuple(rule.strip() in text for rule in rules)
+
+    designer = {"has_flow": True, "page_name": "designer"}
+    # the context line says steps cannot be added: the rule about that line follows it
+    locked = await note(**designer, steps_addable=False)
+    assert told(locked) == (True, False, False)
+    assert locked.index("steps cannot be added to the flow here.") < locked.index("STEPS RULE.")
+    # it says they can, or says nothing about steps (a browser that does not tell): the rule's own words rule it out
+    assert told(await note(**designer, steps_addable=True)) == (False, False, False)
+    assert told(await note(**designer)) == (False, False, False)
+    assert told(await note(has_flow=False, steps_addable=False)) == (False, False, False)
+    # the page line says nodes are selected: both selection rules follow it, with their examples
+    selected = await note(**designer, steps_addable=True, selected_nodes=2)
+    assert told(selected) == (False, True, True)
+    assert selected.index("2 nodes selected; in view") < selected.index("SELECTED NODES.")
+    assert 'user: "join these on customer_id"' in selected and "a count of the selected step's output" in selected
+    # a blank line parts a rule's examples from the rule after it
+    assert '"an order for the two selected nodes of the open flow"}\n\nSELECTED STEP RULE.' in selected
+    assert told(await note(**designer, steps_addable=False, selected_nodes=1)) == (True, True, True)
+    # the line on attached files speaks of "those sources", so it follows the lines and not a rule's examples
+    with_file = await note(**designer, steps_addable=True, selected_nodes=1, sources_in_context=1, files_in_context=1)
+    assert with_file.index("no catalog item.\nOf those sources, 1 are attached files.") < with_file.index("SELECTED NODES.")
+    # no flow said: the rule that needs an open flow goes too; said closed, it does not
+    assert told(await note(page_name="designer", selected_nodes=1)) == (False, True, True)
+    assert told(await note(has_flow=False, page_name="designer", selected_nodes=1)) == (False, True, False)
+    # nothing selected, or a page whose line names no selection: the model is told of none, so no rule about one
+    assert told(await note(**designer, selected_nodes=0)) == (False, False, False)
+    assert told(await note(has_flow=True, page_name="catalog", selected_nodes=2)) == (False, False, False)
+    assert told(await note(has_flow=True, selected_nodes=2)) == (False, False, False)
+
+
+def test_every_rule_and_example_is_sent_when_nothing_is_known_and_the_system_messages_stay_few() -> None:
+    whole = intent_router.system_prompt()
+    assert whole == "".join(intent_router._PARTS[1::2])
+    states = [
+        (has_flow, page, kinds, chat)
+        for has_flow in (True, False)
+        for page in (("designer",) if has_flow else ("designer", "catalog", "dashboard-view", "home", None))
+        for kinds in (((),) if has_flow else ((), ("table",), ("namespace", "flow")))
+        for chat in (True, False)
+    ]
+    # what the browser can send: a flow is open only in the Designer
+    sent = {intent_router.system_prompt(*state) for state in states}
+    assert len(sent) == 4
+    # and two starts: a system message after a chat begins as the first message's does
+    shape = len(intent_router._REPLY_SHAPE)
+    assert len({text[: 20_000] for text in sent}) == 2
+    assert len({text[: -shape][: 28_000] for text in sent if "UNDO RULE." in text}) == 1
+    assert all(len(intent_router.system_prompt(*state)) < 0.9 * len(whole) for state in states)
+
+
+@pytest.mark.asyncio
+async def test_what_changes_per_message_is_a_note_before_it_and_leaves_the_system_message_as_it_is() -> None:
+    async def sent(message: str, **facts: Any) -> list[Message]:
+        provider = _FakeProvider(content=_payload("chat", 0.9, "..."))
+        history = [Message(role="user", content="hi"), Message(role="assistant", content="Hello.")]
+        await classify_intent(
+            message, provider=provider, history=history, has_flow=True, page_name="designer", **facts
+        )
+        return provider.last_call_kwargs["messages"]
+
+    first = await sent("how many rows?", steps_addable=True)
+    second = await sent(
+        "read /data/a.csv", steps_addable=False, sources_in_context=2, files_in_context=1, selected_nodes=2
+    )
+    third = await sent("how many rows?", steps_addable=False, flow_output_available=True)
+
+    assert first[0].content == second[0].content == third[0].content
+    assert [m.role for m in second] == ["system", "user", "assistant", "user", "user"]
+    assert (first[-1].content, second[-1].content) == ("how many rows?", "read /data/a.csv")
+    assert second[-2].content.split("\n")[:3] == [
+        "[App note]",
+        "Context: a flow is open; tables in the chat's context: 2; steps cannot be added to the flow here.",
+        "Page: the Designer, 2 nodes selected; in view: no catalog item.",
+    ]
+    assert "Of those sources, 1 are attached files." in second[-2].content
+    assert intent_router.FILE_PATH_RULE in second[-2].content
+    assert "FILE PATH RULE" not in first[-2].content and "FILE PATH RULE" not in third[-2].content
+    assert "This overrides the STEPS RULE" in third[-2].content
+    assert not any("not shown" in m.content for m in (first[-2], second[-2], third[-2]))
+
+
+def test_an_undo_is_acted_on_only_when_sure_and_with_a_flow_open() -> None:
+    def said(confidence: float, has_flow: bool | None) -> bool:
+        read = IntentClassification(kind="undo", confidence=confidence, reason="-")
+        assert verdict_for(read, has_flow=has_flow) == "chat"
+        return intent_router.is_undo_request(read, has_flow=has_flow)
+
+    assert said(0.9, True)
+    assert not said(0.4, True) and not said(0.9, False) and not said(0.9, None)
+
+
+@pytest.mark.parametrize(
+    ("message", "may"),
+    [
+        ("read /data/my files/products.csv and count the products", True),
+        ("lees C:\\files\\sales.xlsx in", True),
+        ("read 'my data / orders'", True),
+        ("read `sales\\june`", True),
+        ("s3://lake/orders/ and total it", True),
+        ("load the folder data/orders", True),
+        ("load june.yxdb", True),
+        ("compare 2023 / 2024 totals in orders.csv", True),
+        ("compare revenue/orders", True),
+        ("compare revenue / orders", False),
+        ("don't divide revenue / orders", False),
+        ("total the amount per region", False),
+        ("export it as .csv", False),
+        ("", False),
+    ],
+)
+def test_anything_that_can_be_a_path_sends_the_file_path_rule(message: str, may: bool) -> None:
+    assert intent_router._may_name_path(message) is may
+
+
+def test_the_examples_of_the_scoped_rules_are_not_the_requests_the_route_tests_send() -> None:
+    whole = intent_router.system_prompt() + intent_router.FILE_PATH_RULE
+    whole += intent_router.STEPS_RULE
+    whole += intent_router.SELECTED_NODES_RULE + intent_router.SELECTED_STEP_RULE
+    for copied in (
+        'user: "Naming rule: money columns end in _eur"',
+        'user: "Decision: a high-value order',
+        "products.csv and count the products per category",
+        "undo that broken step",
+        'user: "do the second one"',
+        "you could filter the open orders out, total the amount per region or count them per status",
+        "sales_per_month",
+        "zet dit in de catalogus",
+    ):
+        assert copied not in whole
+
+
+def test_a_rejected_change_is_shown_in_the_example_as_the_router_reads_it() -> None:
+    from flowfile_core.ai.memory import joined
+
+    staged = Message(role="assistant", content="I staged a change to the flow.")
+    [turn] = joined([staged, Message(role="user", content="[Rejected]")])
+
+    assert f'A: "{turn.content}"\nuser: "how many orders does this step keep?"' in intent_router.SELECTED_STEP_RULE
+    assert 'user: "[Rejected]"' not in intent_router.system_prompt() + intent_router.SELECTED_STEP_RULE
+
+
+_DRAG = next(p for p in intent_router._BUILD_SHAPE_PATTERNS if p.pattern.startswith(r"\bdrag"))
+
+
+@pytest.mark.parametrize(
+    ("reply", "offers"),
+    [
+        ("Drag a Sort node from the sidebar.", True),
+        ("drag **Group by** from the list", True),
+        ("drag *Sort* from the list", True),
+        ("drag **Group by **  from the list", True),
+        ("drag x from the list", True),
+        ("drag a Sort node\nfrom the sidebar", True),
+        ("drag a Sort node, then drag a Filter from the sidebar", True),
+        ("drag a new group by node and a sort node and a filter node and an output node onto the canvas "
+         "from the panel on the left", True),
+        ("drag from the sidebar", False),
+        ("drag a node, from the sidebar", False),
+        ("drag ***Sort*** from the list", False),
+        ("drag a node fromage", False),
+        ("dragging a node from the list", False),
+    ],
+)
+def test_a_reply_that_says_to_drag_a_node_is_recognised(reply: str, offers: bool) -> None:
+    assert (_DRAG.search(reply) is not None) is offers
+
+
+@pytest.mark.parametrize(
+    "part", ["\t\\\\", " /a", '"/a', " c:/", " ~/", " /a.csvx", "/ ", ".csv", " a/b", "a/", "x/.cs "]
+)
+def test_a_long_hostile_message_is_read_for_a_path_quickly(part: str) -> None:
+    message = "\t/ " + part * 100_000
+    started = time.perf_counter()
+    intent_router._may_name_path(message)
+    assert time.perf_counter() - started < 2
+
+
+@pytest.mark.parametrize(
+    "reply",
+    ["drag " * 20_000, "drag a" + " " * 100_000, "drag a " * 10_000 + " " * 50_000],
+    ids=["words", "spaces", "words-then-spaces"],
+)
+def test_a_long_hostile_reply_is_read_for_an_offer_quickly(reply: str) -> None:
+    started = time.perf_counter()
+    assert not any(p.search(reply) for p in intent_router._BUILD_SHAPE_PATTERNS)
+    assert time.perf_counter() - started < 5

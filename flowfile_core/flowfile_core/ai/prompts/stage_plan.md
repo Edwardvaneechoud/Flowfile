@@ -100,8 +100,8 @@ plan. Examples:
   re-route, not delete + re-add — preserves downstream column
   refs"*).
 * Anything you can NOT do that the user might assume (e.g.
-  *"can't add a writer node to persist results — you'll add an
-  output node manually"*).
+  *"can't add a writer node to persist results — you'll add a
+  Write data step yourself"*).
 
 If there are no relevant caveats, write *"No caveats."* — don't
 fabricate ones to fill the slot.
@@ -206,10 +206,13 @@ User asked a question; will respond without staging changes.
 ## What NOT to include in the plan
 
 * **Writer / output node types** (``output``, ``database_writer``,
-  ``cloud_storage_writer``, ``catalog_writer``). The agent isn't
+  ``cloud_storage_writer``). The agent isn't
   authorized to stage these — describe the writer the user could
   add manually if relevant in the *Edge cases / caveats* section,
   but don't put it in your numbered plan.
+  A ``catalog_writer`` that saves the result as a **new** catalog table
+  is the exception: plan it as the last step when, and only when, the
+  user asks to save or publish the result in the catalog.
 * **A new ``python_script`` node** (changing or deleting an existing
   one is fine). ``polars_code``, ``sql_query``, ``run_flow``,
   ``train_model`` and custom nodes that do not write may be planned and

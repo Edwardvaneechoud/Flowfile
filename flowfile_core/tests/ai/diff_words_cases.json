@@ -1,0 +1,68 @@
+[
+  {
+    "name": "the summary alone",
+    "words": {
+      "rationale": "Removes 1 step: Filter data ([amount] > 1).",
+      "summary": "Removes 1 step: Filter data ([amount] > 1).",
+      "stopped_early": null,
+      "app_note": null,
+      "model_note": null
+    },
+    "history_label": "AI diff: Removes 1 step: Filter data ([amount] > 1)."
+  },
+  {
+    "name": "the model's note",
+    "words": {
+      "rationale": "Removes 1 step: Filter data ([amount] > 1).\nThe model's note: Keeps **big** orders.\nNothing else moves.",
+      "summary": "Removes 1 step: Filter data ([amount] > 1).",
+      "stopped_early": null,
+      "app_note": null,
+      "model_note": "Keeps **big** orders.\nNothing else moves."
+    },
+    "history_label": "AI diff: Removes 1 step: Filter data ([amount] > 1)."
+  },
+  {
+    "name": "what the app did with the reply",
+    "words": {
+      "rationale": "Removes 1 step: Filter data ([amount] > 1).\n2 steps the model would have removed stay as they are, since it did not say it meant to remove them.",
+      "summary": "Removes 1 step: Filter data ([amount] > 1).",
+      "stopped_early": null,
+      "app_note": "2 steps the model would have removed stay as they are, since it did not say it meant to remove them.",
+      "model_note": null
+    },
+    "history_label": "AI diff: Removes 1 step: Filter data ([amount] > 1)."
+  },
+  {
+    "name": "stopped early",
+    "words": {
+      "rationale": "Removes 1 step: Filter data ([amount] > 1).\nStopped early: max_steps reached. The steps staged before that are below for review.",
+      "summary": "Removes 1 step: Filter data ([amount] > 1).",
+      "stopped_early": "Stopped early: max_steps reached. The steps staged before that are below for review.",
+      "app_note": null,
+      "model_note": null
+    },
+    "history_label": "AI diff: Removes 1 step: Filter data ([amount] > 1)."
+  },
+  {
+    "name": "stopped early with the model's note",
+    "words": {
+      "rationale": "Removes 1 step: Filter data ([amount] > 1).\nStopped early: max_steps reached. The steps staged before that are below for review.\nThe model's note: One step is left.",
+      "summary": "Removes 1 step: Filter data ([amount] > 1).",
+      "stopped_early": "Stopped early: max_steps reached. The steps staged before that are below for review.",
+      "app_note": null,
+      "model_note": "One step is left."
+    },
+    "history_label": "AI diff: Removes 1 step: Filter data ([amount] > 1)."
+  },
+  {
+    "name": "a note cut at the limit",
+    "words": {
+      "rationale": "Removes 1 step: Filter data ([amount] > 1).\nThe model's note: Keeps the big orders and says why at length. Keeps the big orders and says why at length. Keeps the big orders and says why at length. Keeps the big orders and says why at length. Keeps the big orders and says why at length. Keeps the big orders and says why at length. Keeps the big orders and says why at length. Keeps the big orders and says why at length. Keeps the big orders and says why at length. Keeps the big orders and says why at length. Keeps the big orders and says why at length. Keeps the big orders and says why at length. Keeps the big orders and says why at length. Keeps the big orders and says why at length. Keeps the big orders and says why at length. Keeps the big orders and says why at length. Keeps the big orders and says why at length. Keeps the big orders and says why at length. Keeps the big orders and say",
+      "summary": "Removes 1 step: Filter data ([amount] > 1).",
+      "stopped_early": null,
+      "app_note": null,
+      "model_note": "Keeps the big orders and says why at length. Keeps the big orders and says why at length. Keeps the big orders and says why at length. Keeps the big orders and says why at length. Keeps the big orders and says why at length. Keeps the big orders and says why at length. Keeps the big orders and says why at length. Keeps the big orders and says why at length. Keeps the big orders and says why at length. Keeps the big orders and says why at length. Keeps the big orders and says why at length. Keeps the big orders and says why at length. Keeps the big orders and says why at length. Keeps the big orders and says why at length. Keeps the big orders and says why at length. Keeps the big orders and says why at length. Keeps the big orders and says why at length. Keeps the big orders and says why at length. Keeps the big orders and say"
+    },
+    "history_label": "AI diff: Removes 1 step: Filter data ([amount] > 1)."
+  }
+]

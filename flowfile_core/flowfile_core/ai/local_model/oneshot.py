@@ -49,6 +49,7 @@ from flowfile_core.ai.providers.base import Message, Provider
 from flowfile_core.ai.tools.dry_run import DryRunCache
 from flowfile_core.ai.tools.executor import InsertionContext, execute_tool_call
 from flowfile_core.ai.tools.executor._internal import _canvas_placer
+from flowfile_core.ai.tools.predictor import ZeroRowBudget
 from flowfile_core.flowfile.util.layout.placement import Placer
 from flowfile_core.schemas import input_schema
 from flowfile_core.schemas.schemas import get_settings_class_for_node_type
@@ -143,7 +144,7 @@ def extract_answer(text: str) -> str | None:
             return None
         if isinstance(obj, dict) and isinstance(obj.get("answer"), str) and obj["answer"].strip():
             return obj["answer"].strip()
-    if "{" not in text and not _fenced_blocks(text):
+    if "{" not in text and "```" not in text and "import flowfile" not in text:
         return text
     return None
 
@@ -349,6 +350,7 @@ def _stage_flow(*, flow: Any, flow_id: int, user_id: int, spec: dict[str, Any]) 
 
     session_id = f"oneshot-{flow_id}-{uuid.uuid4().hex[:8]}"
     cache = DryRunCache()
+    run_budget = ZeroRowBudget()
     entries: list[diff_module.StagedToolEntry] = []
     created: list[dict[str, Any]] = []
     warnings: list[str] = []
@@ -379,6 +381,7 @@ def _stage_flow(*, flow: Any, flow_id: int, user_id: int, spec: dict[str, Any]) 
                 mode="stage",
                 flow=flow,
                 dry_run_cache=cache,
+                run_budget=run_budget,
                 extra_upstream_schemas=dict(filter(None, map(diff_module.staged_add_schema, entries))) or None,
             )
         except Exception as exc:  # noqa: BLE001 — one bad node must not abort the batch

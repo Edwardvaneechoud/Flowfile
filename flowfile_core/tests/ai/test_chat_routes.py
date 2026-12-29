@@ -1212,7 +1212,9 @@ def test_chat_stream_cloud_chat_mode_keeps_footer_override(
     assert "selected Ask" in messages[-1].content
     assert "select Auto" in messages[-1].content
     assert "**agent** mode" not in messages[-1].content
-    assert "auto-switch to agent mode" in messages[0].content
+    # Ask has its own ending; nothing tells the reply to write the agent-mode footer
+    assert "auto-switch to agent mode" not in messages[0].content
+    assert "earlier footer instructions" not in messages[-1].content
     assert "Simple build" not in messages[0].content
     assert "## User request" not in messages[1].content
 
@@ -1291,9 +1293,47 @@ def test_a_flow_chat_where_the_agent_can_run_points_at_the_button_instead_of_the
     in_chat_mode = _system("chat")
 
     assert rule in in_auto_agent
-    assert "never write the lines" in in_auto_agent
+    assert "Never write the lines" in in_auto_agent
     assert rule not in in_chat_mode
     assert "CHAT-ONLY mode" in in_chat_mode
+    # each has one ending: no reply is told to write a footer and, further down, not to
+    for system in (in_auto_agent, in_chat_mode):
+        assert "auto-switch to agent mode" not in system and "ALWAYS end with" not in system
+        assert "the rules above tell you to always end with" not in system
+
+
+def test_the_agent_mode_footer_goes_only_to_a_flow_chat_that_names_no_chat_mode(
+    authed_client: TestClient,
+    patch_get_configured_provider: FakeProvider,
+    registered_flow_for_w28: FlowGraph,
+) -> None:
+    def _system(provider: str = "anthropic", **extra: Any) -> str:
+        patch_get_configured_provider.name = provider
+        body = {"provider": provider, "messages": [{"role": "user", "content": "add a filter for EU"}], **extra}
+        response = authed_client.post("/ai/chat/preview", json=body)
+        assert response.status_code == 200, response.text
+        return "\n".join(m["content"] for m in response.json()["messages"] if m["role"] == "system")
+
+    footer = (
+        '> "Say "do it" or "implement" to auto-switch to agent mode and\n'
+        "> stage this for you — or flip the toggle at the bottom of the\n"
+        '> drawer to **agent** mode and ask again."'
+    )
+    # no mode said: nothing says another ending is in place, so the footer goes, last
+    unsaid = _system(flow_id=_W28_FLOW_ID)
+    assert footer in unsaid and "ALWAYS end with this exact 2-line footer" in unsaid
+    assert unsaid.rstrip().endswith("bounced back here without knowing why.")
+    assert unsaid.index("## Flowfile node reference") < unsaid.index("ALWAYS end with")
+    # a mode said, the on-device model, or no flow: another ending holds there
+    for other in (
+        _system(flow_id=_W28_FLOW_ID, chat_mode="auto_agent"),
+        _system(flow_id=_W28_FLOW_ID, chat_mode="chat"),
+        _system("local", flow_id=_W28_FLOW_ID),
+        _system(),
+        _system(chat_mode="auto_agent"),
+    ):
+        assert "stage this for you" not in other and "ALWAYS end with" not in other
+        assert "the rules above tell you to always end with" not in other
 
 
 def test_a_chat_without_a_flow_never_points_at_agent_mode(
@@ -1400,3 +1440,59 @@ def test_flow_chat_shows_samples_for_unrun_catalog_reader_and_counts_rows_sample
     finally:
         catalog_samples.clear_cache()
         drop_world(world)
+
+
+def test_a_long_chat_goes_whole_to_a_cloud_model_and_as_its_newest_messages_to_the_on_device_one(
+    authed_client: TestClient, patch_get_configured_provider: FakeProvider
+) -> None:
+    turns = [{"role": role, "content": f"{i} " + "w" * 1_500} for i in range(60) for role in ("user", "assistant")]
+    messages = [*turns, {"role": "user", "content": "and now?"}]
+
+    def sent(provider: str) -> list[dict[str, Any]]:
+        patch_get_configured_provider.name = provider
+        response = authed_client.post("/ai/chat/preview", json={"provider": provider, "messages": messages})
+        assert response.status_code == 200, response.text
+        return [m for m in response.json()["messages"] if m["role"] != "system"]
+
+    whole, cut = sent("anthropic"), sent("local")
+    chat = [m["content"] for m in messages]
+    assert [m["content"] for m in whole if m["content"] in chat] == chat
+    kept = [m["content"] for m in cut if m["content"] in chat]
+    assert 1 < len(kept) < len(chat) and kept == chat[-len(kept) :]
+    assert cut[0]["content"] == f"({len(chat) - len(kept)} earlier messages are left out.)"
+    assert sum(m["char_count"] for m in cut) < 16_384 * chat_routes_module.LOCAL_CHARS_PER_TOKEN
+
+
+def test_a_decision_made_out_of_order_is_read_with_its_own_change(
+    authed_client: TestClient, patch_get_configured_provider: FakeProvider
+) -> None:
+    messages = [
+        {"role": "assistant", "content": 'I staged a change to the flow "A".', "change": "a"},
+        {"role": "assistant", "content": 'I staged a change to the flow "B".', "change": "b", "elsewhere": "B"},
+        {"role": "user", "content": "[Accepted] 1 step added.", "change": "a"},
+        {"role": "user", "content": "what now?"},
+    ]
+
+    response = authed_client.post("/ai/chat/preview", json={"provider": "anthropic", "messages": messages})
+
+    a, b = [m["content"] for m in response.json()["messages"] if "I staged a change" in m["content"]]
+    assert a.startswith("(The person accepted this change. What it did: 1 step added.) I staged a change")
+    assert "accepted" not in b and b.startswith('(This was in another flow, "B", not this one.) I staged a change')
+
+
+def test_a_reply_about_another_flow_says_so_in_the_chat(
+    authed_client: TestClient, patch_get_configured_provider: FakeProvider
+) -> None:
+    messages = [
+        {"role": "assistant", "content": "I staged a change to the flow.", "elsewhere": "Old sales"},
+        {"role": "assistant", "content": "I staged a change to the flow.", "undone": True, "change": "c" * 90},
+        {"role": "user", "content": "[Accepted] 1 step added.", "undone": True, "change": 5},
+        {"role": "user", "content": "what is in my flow?"},
+    ]
+
+    response = authed_client.post("/ai/chat/preview", json={"provider": "anthropic", "messages": messages})
+
+    assert response.status_code == 200, response.text
+    text = "\n".join(m["content"] for m in response.json()["messages"][1:])
+    assert "[Accepted]" not in text
+    assert 'another flow, "Old sales"' in text and "took it back; it is not in the flow" in text

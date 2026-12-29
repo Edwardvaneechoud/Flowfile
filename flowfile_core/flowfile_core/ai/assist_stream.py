@@ -142,6 +142,7 @@ async def answer_stream(
                         prompt_tokens=chunk.usage.prompt_tokens,
                         completion_tokens=chunk.usage.completion_tokens,
                         total_tokens=chunk.usage.total_tokens,
+                        cached_tokens=chunk.usage.cached_tokens,
                     )
                 if chunk.finish_reason is not None:
                     reasons.append(chunk.finish_reason)

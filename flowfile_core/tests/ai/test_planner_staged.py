@@ -1736,7 +1736,8 @@ def test_agent_live_undoes_failed_step_and_retries(monkeypatch: pytest.MonkeyPat
     assert sess.status == "failed"
     error_events = [e for e in events if e.event == "error"]
     assert error_events, f"expected error event; got events {[e.event for e in events]}"
-    assert "agent_live" in (error_events[-1].payload.get("message") or "")
+    said = error_events[-1].payload.get("message") or ""
+    assert "failed 3 times in a row" in said and "agent_live" not in said
     # The runtime error reached the LLM via the tool replies that
     # rode each retry round.
     tool_msgs = [m for m in sess.messages if m.role == "tool"]
@@ -3109,6 +3110,30 @@ def test_fill_settings_formula_bare_string_coercion_emits_the_outer_envelope() -
     assert isinstance(coerced["function"], dict)
     assert coerced["function"]["function"] == "[a] + 1"
     assert coerced["function"]["field"]["name"]
+
+
+@pytest.mark.parametrize(
+    ("words", "name"),
+    [
+        (["save it as gross", "add the net amount as net"], "gross"),
+        (["name it as before", "add the net amount as net"], "net"),
+        (["call it something else", "not as expected", "again, same as above", "add amount plus one as net"], "net"),
+        (["make it a text column", "add amount plus one as net"], "net"),
+        (["rename it to gross instead of net", "add amount plus one as net"], "gross"),
+        (["the column should be called gross", "add amount plus one as net"], "gross"),
+        (["now add a gross column", "add amount plus one as net"], "gross"),
+        (["as in the other flow, in a new column total"], "total"),
+        ("add it as `before`", "before"),
+        ("add a column called level as 'high' above ten", "level"),
+        (["don't call it gross", "add amount plus one as net"], "net"),
+        ([], "derived"),
+    ],
+)
+def test_the_latest_message_names_the_column_and_a_stopword_is_no_name(words, name) -> None:
+    from flowfile_core.ai.agents.planner.coercions import _coerce_formula_bare_string_args
+
+    coerced = _coerce_formula_bare_string_args({"function": "[a] + 1"}, user_prompt=words)
+    assert coerced["function"]["field"]["name"] == name
 
 
 def test_stage_three_formula_tool_spec_exposes_both_shapes() -> None:

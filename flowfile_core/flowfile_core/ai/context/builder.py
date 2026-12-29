@@ -51,6 +51,7 @@ from flowfile_core.ai.context.mentions import (
     resolve_mentions,
 )
 from flowfile_core.ai.feature_flag import send_data_allowed
+from flowfile_core.ai.node_policy import _field
 from flowfile_core.ai.providers.base import Message
 from flowfile_core.ai.safety import FlowSafetyConfig, prepare_samples
 from flowfile_core.ai.tools.classification import is_predictable_via_mirror
@@ -226,6 +227,8 @@ def render_prompt_context(
     run_errors: bool = False,
     user_id: int | None = None,
     offered_tools: Sequence[Any] | None = None,
+    reference_for_flow: bool = False,
+    whole_lists: bool = False,
 ) -> PromptContext:
     """Build a budget-bounded :class:`PromptContext` for ``surface``.
 
@@ -262,6 +265,15 @@ def render_prompt_context(
 
     ``offered_tools`` is the planner's tool selection for the call, which
     the system prompt then describes (:func:`assemble_system_prompt`).
+
+    ``reference_for_flow`` sends the node reference of a read-only surface with one line for every node type and the
+    whole entry only for the node types of the nodes this call sends (:func:`_render_flow_node_reference`), for a
+    call that is about those nodes and no other. The default sends every entry whole.
+
+    On a read-only surface (``explain``, ``lineage``, ``docgen``) a node that passes its input's columns on says
+    ``same columns as node N`` in place of its list (:func:`_same_columns`). ``whole_lists`` lists every node's columns
+    there too, for a caller whose reply is made of those lists (the documentation) or is code that names the columns
+    of its input (the node code writer, the "regenerate code" action). Every other surface always lists them.
     """
 
     from flowfile_core.ai import data_rule
@@ -292,7 +304,10 @@ def render_prompt_context(
         snapshot = _attach_run_errors(snapshot, graph, send_values=send_values, kept_columns=kept_columns)
     snapshot.samples_mode = samples_mode
 
-    rendered_user = render_user_message(snapshot, user_text=raw_text, compact_settings=compact_settings)
+    same_columns = surface in _ASSIST_CATALOG_SURFACES and not whole_lists
+    rendered_user = render_user_message(
+        snapshot, user_text=raw_text, compact_settings=compact_settings, same_columns=same_columns
+    )
     snapshot, report = apply_budget(
         snapshot,
         surface,
@@ -300,7 +315,9 @@ def render_prompt_context(
         rendered_size_hint=estimate_tokens(rendered_user),
         max_columns_per_node=max_columns_per_node,
     )
-    rendered_user = render_user_message(snapshot, user_text=raw_text, compact_settings=compact_settings)
+    rendered_user = render_user_message(
+        snapshot, user_text=raw_text, compact_settings=compact_settings, same_columns=same_columns
+    )
     report.estimated_input_tokens = estimate_tokens(rendered_user)
 
     # on-device the window is small: only a node the request named, never the whole flow an @flow pins
@@ -312,6 +329,7 @@ def render_prompt_context(
         local=local,
         formula_reference=_wants_formula_reference(surface, graph, formula_nodes),
         offered=offered_tools,
+        reference_for=sorted({node.node_type for node in snapshot.nodes}) if reference_for_flow else None,
     )
     messages = [
         Message(role="system", content=system),
@@ -452,6 +470,8 @@ def assemble_system_prompt(
     local: bool = False,
     formula_reference: bool = False,
     offered: Sequence[Any] | None = None,
+    code_reference: bool = False,
+    reference_for: Sequence[str] | None = None,
 ) -> str:
     """Compose the layered system prompt for ``surface``.
 
@@ -472,13 +492,13 @@ def assemble_system_prompt(
 
     For ``surface="agent_staged"`` the suffix is selected from
     :data:`_STAGE_TO_PROMPT` per the supplied ``stage``. The catalog
-    block also varies by stage: the full catalog at ``"pick_type"``, a
+    block also varies by stage: one line per type at ``"pick_type"``, a
     single-node block at ``"fill_settings"`` (using
     ``picked_node_type``), and an empty catalog at the other stages.
 
     ``local=True`` is the on-device (llama.cpp) variant: assist-level
     surfaces take ``prompts/local_assist.md`` instead of ``assist.md``
-    (no agent-mode footer, no exact-block instruction a small model
+    (no exact-block instruction a small model
     would parrot) and the node reference collapses to one line per
     node so the whole prompt fits a small context window. The default
     ``False`` produces the cloud prompt byte for byte.
@@ -492,7 +512,25 @@ def assemble_system_prompt(
     planner's :func:`~flowfile_core.ai.agents.planner.catalog.turn_tools`):
     the catalog block then describes those tools and no other, and the
     formula functions are left out when none of them can write a formula.
-    ``None`` describes every tool of the surface.
+    ``None`` describes every tool of the surface. The planner sections
+    about a tool the call does not have are then left out, and so are the
+    parts the planner sends in its own message, beside what they are about
+    (:func:`_sections_for`). A run that named the steps it needs gets the
+    formula functions there too, with the step that writes a formula, so
+    its system prompt is the same whatever it named.
+
+    A prompt may mark a part ``<!-- for: group_by, pivot -->``: it is sent only when ``picked_node_type`` is
+    one of those steps, and always when no step is picked. A part marked ``<!-- not at: fill_settings -->`` is
+    left out at those stages of the staged machine and sent everywhere else (:func:`_for_call`).
+
+    ``code_reference`` ends the prompt with how Polars code behaves
+    (:data:`~flowfile_core.ai.tools.node_docs.POLARS_CODE_FACTS`) for a stage that may change a
+    ``polars_code`` step and has no description of it; a prompt that already holds them is left as it is.
+
+    ``reference_for`` names the node types whose entry of the node reference goes whole on a read-only surface; every
+    other node type goes as one line (:func:`_render_flow_node_reference`). ``None`` sends every entry whole. At
+    ``pick_type`` they are the types the tool catalog describes in full below its one line per type
+    (:func:`_render_type_menu`).
 
     Raises ``ValueError`` for unknown surfaces.
     """
@@ -500,7 +538,8 @@ def assemble_system_prompt(
     if surface not in SURFACE_TO_LEVEL:
         raise ValueError(f"Unknown surface {surface!r}. Expected one of {sorted(get_args(SurfaceLiteral))}.")
 
-    base = _load_prompt("base")
+    staged_stage = stage if surface in ("agent_staged", "agent_live") else None
+    base = _load_prompt("base", stage=staged_stage)
     # ``agent_live`` reuses the same per-stage suffix routing as
     # ``agent_staged``: identical state machine through fill_settings,
     # only the post-apply behaviour differs.
@@ -510,19 +549,28 @@ def assemble_system_prompt(
         suffix_name = SURFACE_TO_LEVEL[surface]
     if local and suffix_name == "assist":
         suffix_name = _LOCAL_ASSIST_PROMPT
-    suffix = _load_prompt(suffix_name)
+    suffix = _load_prompt(suffix_name, picked_node_type if stage == "fill_settings" else None)
     live_only = _load_prompt(_LIVE_FILL_SETTINGS_PROMPT) if surface == "agent_live" and stage == "fill_settings" else ""
     catalog = _build_catalog_block(
-        surface, stage=stage, picked_node_type=picked_node_type, local=local, offered=offered
+        surface,
+        stage=stage,
+        picked_node_type=picked_node_type,
+        local=local,
+        offered=offered,
+        reference_for=reference_for,
     )
+    if suffix_name == _PLANNER_PROMPT and offered is not None:
+        suffix = _sections_for(suffix, offered, described=_CATALOG_HEADER in catalog)
     formulas = ""
     if formula_reference and _FORMULA_REFERENCE_HEADER not in catalog and _may_write_formula(offered):
         formulas = _build_formula_function_reference_block()
-    blocks = [block for block in (base, suffix, live_only, catalog, formulas) if block]
+    code = _build_polars_code_block() if code_reference and not _holds_polars_code_facts(catalog) else ""
+    blocks = [block for block in (base, suffix, live_only, catalog, formulas, code) if block]
     return "\n\n".join(blocks)
 
 
 _CATALOG_HEADER = "## Tool catalog"
+_PLANNER_PROMPT = "planner"
 _NODE_REFERENCE_HEADER = "## Flowfile node reference"
 _LOCAL_ASSIST_PROMPT = "local_assist"
 # How to read the observation Live appends after a step; a staged run never gets one.
@@ -548,6 +596,77 @@ _ASSIST_CATALOG_SURFACES: frozenset[str] = frozenset({"explain", "lineage", "doc
 
 _NODE_TYPE_TOOL_PREFIX = "flowfile.graph.add_"
 
+# The planner.md sections about adding a source, and the start of the one bullet in them that always applies.
+SOURCE_SECTION = "### Do not auto-wire freshly added source nodes"
+_TABLES_SECTION = "## Tables from the catalog"
+_TABLES_GENERAL_RULE = "* Never make up a table or an id."
+_CATALOG_SECTION = "## Consult the tool catalog"
+
+_ADDS = "add"
+_CONNECT = "flowfile.graph.connect"
+_UPDATE = "flowfile.graph.update_node_settings"
+_SECTION_TOOLS: dict[str, tuple[str, ...]] = {
+    "## Node id discipline": (_ADDS,),
+    "## Connection discipline": (_ADDS, _CONNECT),
+    SOURCE_SECTION: (_CONNECT,),
+    "### Combining / joining sources is an `add`, not a `connect`": (_ADDS, _CONNECT),
+    "## Modification discipline": (_UPDATE,),
+    "### Re-routing a node's input": (_UPDATE, _CONNECT, "flowfile.graph.delete_connection"),
+    "## Upstream id discipline": (_ADDS,),
+}
+"""The planner.md sections that are about a tool, each with the tools one of which a call must have to get it;
+:data:`_ADDS` stands for any tool that adds a step."""
+
+
+def _planner_sections(planner: str) -> list[str]:
+    return re.split(r"(?m)^(?=#{2,3} )", planner)
+
+
+def planner_section(heading: str) -> str:
+    """The section of ``prompts/planner.md`` under ``heading``, for a caller that sends it in its own message, beside
+    what it is about; ``""`` when the file has no such heading."""
+    for section in _planner_sections(_load_prompt(_PLANNER_PROMPT)):
+        if section.partition("\n")[0].strip() == heading:
+            return section.strip()
+    return ""
+
+
+def catalog_table_rules() -> str:
+    """The bullets of ``prompts/planner.md`` on adding a table the message lists. They go beside that list, in the
+    planner's message, and not in a system prompt built for a tool selection (:func:`_sections_for`)."""
+    lines = planner_section(_TABLES_SECTION).splitlines()
+    return "\n".join(x for x in lines if x.startswith("* ") and not x.startswith(_TABLES_GENERAL_RULE))
+
+
+def _sections_for(planner: str, offered: Sequence[Any], described: bool = True) -> str:
+    """``planner`` for a call that may use the tools ``offered``: without the sections about a tool it does not have
+    (:data:`_SECTION_TOOLS`), and without the pointer to the tool catalog when none is ``described`` in this prompt.
+    A run that named its steps gets how to leave a new source unwired only with a source tool of its own (the host
+    refuses such a wire anyway). The bullets on adding a listed catalog table are left out: the planner sends them
+    beside the list (:func:`catalog_table_rules`). The words that open those bullets stay with the rule never to
+    make a table up, which speaks of the section they introduce. A heading this does not know always goes."""
+    from flowfile_core.ai.tools import step_menu
+
+    names = {tool.name for tool in offered}
+    whole = {name.removeprefix(_NODE_TYPE_TOOL_PREFIX) for name in names if name.startswith(_NODE_TYPE_TOOL_PREFIX)}
+    has = {*names, *([_ADDS] if whole or step_menu.PLACE_STEP in names else [])}
+    scoped = step_menu.is_scoped(offered)
+    kept: list[str] = []
+    for section in _planner_sections(planner):
+        heading = section.partition("\n")[0].strip()
+        needed = _SECTION_TOOLS.get(heading)
+        if needed is not None and not has.intersection(needed):
+            continue
+        if heading == _CATALOG_SECTION and not described:
+            continue
+        if heading == _TABLES_SECTION:
+            lines = section.splitlines(keepends=True)
+            section = "".join(x for x in lines if not x.startswith("* ") or x.startswith(_TABLES_GENERAL_RULE))
+        elif heading == SOURCE_SECTION and scoped and not any(map(step_menu.is_source, whole)):
+            continue
+        kept.append(section)
+    return "".join(kept)
+
 
 def _build_catalog_block(
     surface: str,
@@ -556,6 +675,7 @@ def _build_catalog_block(
     picked_node_type: str | None = None,
     local: bool = False,
     offered: Sequence[Any] | None = None,
+    reference_for: Sequence[str] | None = None,
 ) -> str:
     """Build the narrative block for ``surface``.
 
@@ -577,11 +697,15 @@ def _build_catalog_block(
       output, no narrative grounding needed).
     * ``local=True`` swaps the assist-level reference for the one-line
       per node form (:func:`_render_compact_node_reference`).
+    * ``reference_for`` (node types) gives the assist-level reference as
+      that one-line form followed by the whole entries of those node types
+      (:func:`_render_flow_node_reference`); ``None`` gives every entry whole.
 
     ``agent_staged`` is per-stage:
 
-    * ``stage="pick_type"`` — full ``## Tool catalog`` with every node
-      type's narrative grounding so the LLM picks the right one.
+    * ``stage="pick_type"`` — ``## Tool catalog`` with one line per node
+      type, and the narratives of the types in ``reference_for``
+      (:func:`_render_type_menu`).
     * ``stage="fill_settings"`` — a single-node block scoped to
       ``picked_node_type`` (description + payload example). Other
       stages get ``""`` — they don't need catalog content because
@@ -608,14 +732,7 @@ def _build_catalog_block(
             # Only what this stage can pick: the node types in the pick_node_type enum of this call.
             picker = offered if offered is not None else build_tool_catalog(surface="staged_pick_type")
             tools = availability.documented(picker, build_tool_catalog(surface="agent_complex"))
-            catalog_block = _render_tool_catalog(tools)
-            # Append palette-label vs node_type disambiguation. Only
-            # at pick_type (other stages don't pick types and don't
-            # need the warning).
-            disambig = _build_palette_label_disambiguation_block()
-            if disambig:
-                return f"{catalog_block}\n\n{disambig}"
-            return catalog_block
+            return _render_type_menu(tools, reference_for or ())
         if stage == "classify":
             # Some models bypass classify_intent and emit
             # pick_node_type directly at this stage. Surface the
@@ -639,8 +756,13 @@ def _build_catalog_block(
         node_tools = [tool for tool in full_catalog if tool.name.startswith(_NODE_TYPE_TOOL_PREFIX)]
         if local:
             return _render_compact_node_reference(node_tools)
+        if reference_for is not None:
+            return _render_flow_node_reference(node_tools, reference_for)
         return _render_node_reference(node_tools)
     return ""
+
+
+_LEADS_WITH_THE_LABEL = "The catalog above leads with the palette label (in *italics* or quotes)."
 
 
 @functools.lru_cache(maxsize=1)
@@ -673,11 +795,12 @@ def _palette_label_disambiguation_pairs() -> tuple[tuple[str, str], ...]:
     return tuple(pairs)
 
 
-def _build_palette_label_disambiguation_block() -> str:
+def _build_palette_label_disambiguation_block(leads_with: str = _LEADS_WITH_THE_LABEL) -> str:
     """Render the do/don't section warning the LLM that the
     function-calling enum is the snake_case ``node_type``, not the
-    snake-cased palette label. Rendered at the ``pick_type`` stage of
+    snake-cased palette label. Rendered at the ``classify`` and ``pick_type`` stages of
     ``agent_staged`` (where the LLM is about to pick a node_type).
+    ``leads_with`` says what the catalog above it shows first.
     """
     pairs = _palette_label_disambiguation_pairs()
     if not pairs:
@@ -688,8 +811,7 @@ def _build_palette_label_disambiguation_block() -> str:
         "",
         (
             "The function-calling enum on ``flowfile.meta.pick_node_type`` "
-            "is the registered snake_case ``node_type``. The catalog above "
-            "leads with the palette label (in *italics* or quotes). DO NOT "
+            f"is the registered snake_case ``node_type``. {leads_with} DO NOT "
             "snake-case the palette label and submit it — the enum will "
             "reject every value not on this list. Common confusions:"
         ),
@@ -793,6 +915,23 @@ def _build_formula_function_reference_block() -> str:
     )
 
 
+_POLARS_CODE_HEADER = "## Polars code (`polars_code` steps)"
+
+
+def _build_polars_code_block() -> str:
+    """How Polars code behaves where a model gets it wrong without an error, for a prompt that may change a
+    ``polars_code`` step and does not describe that step."""
+    from flowfile_core.ai.tools.node_docs import POLARS_CODE_FACTS
+
+    return f"{_POLARS_CODE_HEADER}\n\n{POLARS_CODE_FACTS}"
+
+
+def _holds_polars_code_facts(catalog: str) -> bool:
+    from flowfile_core.ai.tools.node_docs import POLARS_CODE_FACTS
+
+    return POLARS_CODE_FACTS in catalog
+
+
 _FORMULA_TEXT_NODE_TYPES: frozenset[str] = frozenset({"formula", "multi_field_formula"})
 _FORMULA_WRITING_TOOLS: frozenset[str] = frozenset(
     {f"{_NODE_TYPE_TOOL_PREFIX}{node_type}" for node_type in (*_FORMULA_TEXT_NODE_TYPES, "filter", "gate")}
@@ -801,22 +940,34 @@ _FORMULA_WRITING_TOOLS: frozenset[str] = frozenset(
 
 
 def _may_write_formula(offered: Sequence[Any] | None) -> bool:
-    """Whether a call offered ``offered`` can write formula text; a call with no selection of its own may."""
-    return offered is None or any(tool.name in _FORMULA_WRITING_TOOLS for tool in offered)
+    """Whether the system prompt of a call offered ``offered`` holds the formula functions: a call with no selection
+    of its own, and one that can write formula text. Not a run that named its steps: it gets them in its messages,
+    with a step that writes a formula (:func:`formula_step`), so its system prompt stays the same."""
+    from flowfile_core.ai.tools import step_menu
+
+    if offered is None:
+        return True
+    return not step_menu.is_scoped(offered) and any(tool.name in _FORMULA_WRITING_TOOLS for tool in offered)
+
+
+def formula_step(node_type: str | None) -> bool:
+    """Whether adding a step of ``node_type`` may write text in the formula language."""
+    return f"{_NODE_TYPE_TOOL_PREFIX}{node_type}" in _FORMULA_WRITING_TOOLS
+
+
+def holds_formula(node_type: str | None, settings: Any) -> bool:
+    """Whether a step's ``settings``, an object or a dict, hold text in the formula language: a Formula or
+    Multi-field formula node, a filter in advanced mode, a gate on a formula."""
+    if node_type == "filter":
+        return _field(_field(settings, "filter_input"), "mode") == "advanced"
+    if node_type == "gate":
+        return _field(_field(settings, "gate_input"), "condition_source") == "formula"
+    return node_type in _FORMULA_TEXT_NODE_TYPES
 
 
 def writes_formula(node: Any) -> bool:
-    """Whether ``node``'s settings hold text in the formula language: a Formula or Multi-field formula node,
-    a filter in advanced mode, a gate on a formula."""
-    node_type = getattr(node, "node_type", None)
-    if node_type in _FORMULA_TEXT_NODE_TYPES:
-        return True
-    settings = getattr(node, "setting_input", None)
-    if node_type == "filter":
-        return getattr(getattr(settings, "filter_input", None), "mode", None) == "advanced"
-    if node_type == "gate":
-        return getattr(getattr(settings, "gate_input", None), "condition_source", None) == "formula"
-    return False
+    """:func:`holds_formula` for a step of the canvas."""
+    return holds_formula(getattr(node, "node_type", None), getattr(node, "setting_input", None))
 
 
 def _wants_formula_reference(surface: str, graph: Any, node_ids: Iterable[int | str]) -> bool:
@@ -954,27 +1105,51 @@ def _render_tool_catalog(tools: list[Any]) -> str:
         "",
     ]
     for tool in documented:
-        # For ``flowfile.graph.add_<type>`` entries, render the
-        # snake_case node_type beside the heading so the LLM sees the
-        # enum value at every catalog entry, not only in the trailing
-        # disambiguation block. Catches the common confusion where the
-        # LLM snake-cases the palette label (*"Sort data"* →
-        # ``sort_data``) — the heading reads
-        # ``add_sort  (node_type: `sort`)``.
-        if tool.name.startswith(_NODE_TYPE_TOOL_PREFIX):
-            node_type = tool.name.removeprefix(_NODE_TYPE_TOOL_PREFIX)
-            lines.append(f"### {tool.name}  (node_type: `{node_type}`)")
-        else:
-            lines.append(f"### {tool.name}")
-        lines.append(tool.long_description.strip())
-        if tool.agent_payload_example:
-            lines.append("")
-            lines.append("Example payload:")
-            lines.append("```json")
-            lines.append(tool.agent_payload_example.strip())
-            lines.append("```")
-        lines.append("")
+        lines += _render_tool_entry(tool)
     return "\n".join(lines).rstrip()
+
+
+def _render_tool_entry(tool: Any) -> list[str]:
+    """One tool of the catalog: its heading, its long description and its example payload when it has one.
+
+    For ``flowfile.graph.add_<type>`` entries the snake_case node_type goes beside the heading, so the LLM sees the
+    enum value at every catalog entry, not only in the warning on palette labels. Catches the common confusion
+    where the LLM snake-cases the palette label (*"Sort data"* → ``sort_data``): the heading reads
+    ``add_sort  (node_type: `sort`)``.
+    """
+    heading = f"### {tool.name}"
+    if tool.name.startswith(_NODE_TYPE_TOOL_PREFIX):
+        heading += f"  (node_type: `{tool.name.removeprefix(_NODE_TYPE_TOOL_PREFIX)}`)"
+    lines = [heading, tool.long_description.strip()]
+    if tool.agent_payload_example:
+        lines += ["", "Example payload:", "```json", tool.agent_payload_example.strip(), "```"]
+    return [*lines, ""]
+
+
+_TYPE_MENU_INTRO = (
+    "Every node type you can pick, one line each: the `node_type` and what the step does. Pick the one whose line "
+    "matches the request; its settings are described to you after you picked it."
+)
+_TYPES_IN_FULL_HEADING = "## Types this flow or your plan already has, in full"
+
+
+def _render_type_menu(tools: list[Any], node_types: Sequence[str]) -> str:
+    """The tool catalog of the staged path's pick-type call: one line per type
+    (:func:`~flowfile_core.ai.tools.step_menu.pick_lines`), the warning on palette labels, then the whole entry of each
+    of ``node_types``. The first two are the same for every flow with a step, so they stay the start a provider
+    reuses. Choosing takes what a step does; its settings and pitfalls come with the stage that fills them in."""
+    from flowfile_core.ai.tools import step_menu
+
+    listed = sorted(tools, key=lambda tool: tool.name)
+    wanted = {f"{_NODE_TYPE_TOOL_PREFIX}{node_type}" for node_type in node_types}
+    blocks = [
+        "\n".join([_CATALOG_HEADER, "", _TYPE_MENU_INTRO, "", *step_menu.pick_lines(listed)]),
+        _build_palette_label_disambiguation_block("Each line above starts with it."),
+    ]
+    whole = [line for tool in listed if tool.name in wanted for line in _render_tool_entry(tool)]
+    if whole:
+        blocks.append("\n".join([_TYPES_IN_FULL_HEADING, "", *whole]).rstrip())
+    return "\n\n".join(block for block in blocks if block)
 
 
 def _render_node_reference(tools: list[Any]) -> str:
@@ -1066,6 +1241,37 @@ def _render_compact_node_reference(tools: list[Any]) -> str:
     return "\n".join(lines).rstrip()
 
 
+_FLOW_REFERENCE_HEADER = "## The node types you are shown, in full"
+FLOW_REFERENCE_NOTE = (
+    "For each node type of the nodes you are shown: how the user creates and configures it in the canvas UI, with "
+    "its settings field names, a worked example and common pitfalls. A node type that is only on the list above has "
+    "its settings field names left out here."
+)
+
+
+def _render_flow_node_reference(tools: list[Any], node_types: Sequence[str]) -> str:
+    """The node reference for a call that is about the nodes it sends and no other, such as explaining why one failed.
+
+    First one line for every node type (:func:`_render_compact_node_reference`), so a reply can still name any step
+    by its palette label. That part is the same for every flow, so it stays the start a provider reuses. Then the
+    whole entry of each of ``node_types`` that has one, by name. An explanation leans on the settings of the nodes it
+    is shown; the 52 whole entries were 84% of the system message of such a call.
+    """
+    listed = _render_compact_node_reference(tools)
+    wanted = set(node_types)
+    whole = sorted(
+        (tool.name.removeprefix(_NODE_TYPE_TOOL_PREFIX), tool.user_instructions.strip())
+        for tool in tools
+        if tool.user_instructions and tool.name.removeprefix(_NODE_TYPE_TOOL_PREFIX) in wanted
+    )
+    if not listed or not whole:
+        return listed
+    lines = [listed, "", _FLOW_REFERENCE_HEADER, "", FLOW_REFERENCE_NOTE, ""]
+    for node_type, instructions in whole:
+        lines += [f"### {node_type}", instructions, ""]
+    return "\n".join(lines).rstrip()
+
+
 # Settings keys that are verbose AND render-redundant: the predicted output
 # schema is already emitted separately as ``schema_columns`` and sample data
 # under ``samples_mode``, so a node's full column/field list, inline raw data,
@@ -1124,6 +1330,7 @@ def render_user_message(
     *,
     user_text: str | None = None,
     compact_settings: bool = False,
+    same_columns: bool = False,
 ) -> str:
     """Render the user prompt body from a :class:`SubgraphSnapshot`.
 
@@ -1136,6 +1343,11 @@ def render_user_message(
     for small-context-window models (local) so a wide node doesn't blow the
     window. The predicted schema + samples are rendered separately, so no
     signal is lost.
+
+    ``same_columns`` writes the schema of a node that passes its one input's
+    columns on as ``same columns as node N`` (:func:`_same_columns`) in place
+    of listing them again. The default lists the columns of every node; who
+    asks for which is :func:`render_prompt_context`'s to say.
     """
 
     lines: list[str] = []
@@ -1157,6 +1369,9 @@ def render_user_message(
     repeated = _repeated_samples(snapshot)
     if repeated:
         lines.append(SAME_SAMPLE_NOTE)
+    pointed = _same_columns(snapshot, repeated) if same_columns else {}
+    if pointed:
+        lines.append(SAME_COLUMNS_NOTE)
     lines.append("")
 
     known = {node.node_id for node in snapshot.nodes if _schema_known(node)}
@@ -1168,17 +1383,10 @@ def render_user_message(
             lines.append(f"settings: {_compact_json(rendered_settings)}")
         if not _schema_known(node):
             lines.append(_unknown_schema_line(node, snapshot.edges, known))
+        elif node.node_id in pointed:
+            lines += pointed[node.node_id]
         else:
-            lines.append("schema:")
-            for col in node.schema_columns:
-                line = f"  - {_shown_column_name(col)}: {col.data_type}"
-                if not col.name_exact:
-                    line += f" {INEXACT_NAME_NOTE}"
-                if col.nullable is False:
-                    line += " (not null)"
-                lines.append(line)
-                if col.sample and (node.node_id, col.name) not in repeated:
-                    lines.append(f"      sample: {col.sample}")
+            lines += _schema_lines(node, node.schema_columns, repeated)
         if node.run_error:
             lines += ["last run: failed with this error:", "```", node.run_error, "```"]
         lines.append("")
@@ -1192,6 +1400,109 @@ def render_user_message(
 
 
 # Internals
+
+
+def _schema_lines(
+    node: NodeSnapshot, columns: Sequence[ColumnSnapshot], repeated: set[tuple[int | str, str]]
+) -> list[str]:
+    """``schema:`` and one line for each of ``columns`` of ``node``, with its sample unless that only repeats."""
+    lines = ["schema:"]
+    for col in columns:
+        line = f"  - {_shown_column_name(col)}: {col.data_type}"
+        if not col.name_exact:
+            line += f" {INEXACT_NAME_NOTE}"
+        if col.nullable is False:
+            line += " (not null)"
+        lines.append(line)
+        if col.sample and (node.node_id, col.name) not in repeated:
+            lines.append(f"      sample: {col.sample}")
+    return lines
+
+
+def _passed_on(col: ColumnSnapshot, was: ColumnSnapshot | None) -> bool:
+    """Whether ``col`` is the column ``was`` of the node above as a reader sees it: name, type and null marks match,
+    and it has no sample values of its own to show."""
+    if was is None or (col.data_type, col.name_exact, col.nullable) != (was.data_type, was.name_exact, was.nullable):
+        return False
+    return not col.sample or col.sample == was.sample
+
+
+SAME_COLUMNS_NOTE = (
+    '"schema: same columns as node N" stands for the columns listed under node N, with their types, in that order; '
+    '"without:" names the ones this node does not have, and columns listed under that line come after them.'
+)
+
+
+def _cut_short(node: NodeSnapshot) -> bool:
+    """Whether the budget left the last columns of ``node`` out of its list (``budget._truncate_columns``)."""
+    return any(col.name == "__truncated__" for col in node.schema_columns or [])
+
+
+def _same_columns(snapshot: SubgraphSnapshot, repeated: set[tuple[int | str, str]]) -> dict[int | str, list[str]]:
+    """The schema lines of each node that is best described by the list of a node it gets its columns from.
+
+    A filter, a sort or a unique step passes every column on, and a formula adds one: in a chain every node listed
+    the same columns again, over four tenths of the snapshot of a 15-step flow. Such a node says ``same columns as
+    node N``, then which of them it does not have, then its own columns in full. N always lists its columns in full,
+    so a reader follows one pointer and never a chain of them.
+
+    Only for a node with one input, both in the snapshot with known columns, whose columns are some of N's in N's
+    order followed by its own, and only when that is shorter than its list. A column counts as N's when name, type
+    and null marks match and it has no sample values of its own to show. A node that a node with unknown columns
+    reads from keeps its list: that node's line says the columns are listed there (:func:`_unknown_schema_line`).
+    A list the budget cut (:func:`_cut_short`) is pointed at only by one that reads the same: what a cut list leaves
+    out is not known here, so no column can be said to be missing or added.
+    None when all of it saves less than the line that explains it (:data:`SAME_COLUMNS_NOTE`) costs.
+    """
+    by_id = {node.node_id: node for node in snapshot.nodes}
+    inputs: dict[int | str, list[int | str]] = {}
+    for source, target in snapshot.edges:
+        inputs.setdefault(target, []).append(source)
+    read_by_unknown = {s for s, t in snapshot.edges if t in by_id and not _schema_known(by_id[t])}
+
+    def above(node: NodeSnapshot) -> NodeSnapshot | None:
+        sources = inputs.get(node.node_id, [])
+        found = by_id.get(sources[0]) if len(sources) == 1 else None
+        return found if found is not None and _schema_known(found) and _schema_known(node) else None
+
+    def depth(node: NodeSnapshot) -> int:
+        steps, seen = 0, {node.node_id}
+        while (node := above(node)) is not None and node.node_id not in seen:
+            seen.add(node.node_id)
+            steps += 1
+        return steps
+
+    listed_at: dict[int | str, int | str] = {}
+    pointed: dict[int | str, list[str]] = {}
+    saved = 0
+    for node in sorted(snapshot.nodes, key=depth):
+        listed_at[node.node_id] = node.node_id
+        source = above(node)
+        if source is None or node.node_id in read_by_unknown:
+            continue
+        base = by_id[listed_at.get(source.node_id, source.node_id)]
+        theirs = {col.name: col for col in base.schema_columns}
+        place = {col.name: at for at, col in enumerate(base.schema_columns)}
+        kept = [col for col in node.schema_columns if _passed_on(col, theirs.get(col.name))]
+        own = node.schema_columns[len(kept) :]
+        order = [place[col.name] for col in kept]
+        if not kept or node.schema_columns[: len(kept)] != kept or order != sorted(order):
+            continue
+        if (_cut_short(base) or _cut_short(node)) and not len(kept) == len(node.schema_columns) == len(place):
+            continue
+        names = {col.name for col in kept}
+        gone = [_shown_column_name(col) for col in base.schema_columns if col.name not in names]
+        line = f"schema: same columns as node {base.node_id}"
+        if gone:
+            line += f", without: {', '.join(gone)}"
+        lines = [line + ", then:" if own else line, *_schema_lines(node, own, repeated)[1:]]
+        whole = _schema_lines(node, node.schema_columns, repeated)
+        shorter = sum(map(len, whole)) + len(whole) - sum(map(len, lines)) - len(lines)
+        if shorter > 0:
+            pointed[node.node_id] = lines
+            listed_at[node.node_id] = base.node_id
+            saved += shorter
+    return pointed if saved > len(SAME_COLUMNS_NOTE) + 1 else {}
 
 
 SAME_SAMPLE_NOTE = (
@@ -1588,12 +1899,33 @@ def _compact_json(value: Any) -> str:
 
 
 @functools.cache
-def _load_prompt(name: str) -> str:
+def _load_prompt(name: str, node_type: str | None = None, stage: str | None = None) -> str:
+    """The prompt file ``name`` without its comments, with the parts marked for a step kept for ``node_type`` and the
+    parts marked as not for a stage left out at ``stage`` (:func:`_for_call`)."""
     path = _PROMPTS_DIR / f"{name}.md"
     if not path.is_file():
         return ""
-    text = path.read_text(encoding="utf-8")
+    text = _for_call(path.read_text(encoding="utf-8"), node_type, stage)
     return _strip_html_comments(text).strip()
+
+
+_MARKED = r"(?:for|not at): [a-z0-9_, ]+"
+_PART = re.compile(rf"<!-- (for|not at): ([a-z0-9_, ]+) -->\n(.*?)(?=<!-- (?:{_MARKED}|end) -->)", re.DOTALL)
+
+
+def _for_call(text: str, node_type: str | None, stage: str | None = None) -> str:
+    """``text`` without the parts that are for another call. A part starts at a marked line and runs to the next
+    marked line or ``<!-- end -->``. ``<!-- for: group_by, pivot -->`` keeps it for those steps only;
+    ``<!-- not at: pick_upstream, fill_settings -->`` leaves it out at those stages. With no step or no stage
+    known the part stays, since it may apply."""
+
+    def kept(match: re.Match[str]) -> str:
+        named = {name.strip() for name in match[2].split(",")}
+        if match[1] == "for":
+            return match[3] if node_type is None or node_type in named else ""
+        return match[3] if stage is None or stage not in named else ""
+
+    return _PART.sub(kept, text).replace("<!-- end -->\n", "")
 
 
 def _strip_html_comments(text: str) -> str:

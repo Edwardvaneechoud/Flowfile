@@ -115,10 +115,10 @@ class Sent:
 
 
 class Usage(dict):
-    """A request's model calls and tokens: always ``calls``, ``prompt_tokens``, ``completion_tokens`` and
-    ``total_tokens``, each starting at 0."""
+    """A request's model calls and tokens: always ``calls``, ``prompt_tokens``, ``completion_tokens``,
+    ``total_tokens`` and ``cached_tokens`` (the prompt tokens read from the provider's cache), each starting at 0."""
 
-    KEYS = ("calls", "prompt_tokens", "completion_tokens", "total_tokens")
+    KEYS = ("calls", "prompt_tokens", "completion_tokens", "total_tokens", "cached_tokens")
 
     def __init__(self, counts: Mapping[str, int] | None = None, **more: int) -> None:
         given = {**(counts or {}), **more}

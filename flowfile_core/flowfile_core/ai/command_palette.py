@@ -44,6 +44,7 @@ from flowfile_core.ai.tools import (
     build_tool_catalog,
     execute_tool_call,
 )
+from flowfile_core.ai.tools.predictor import ZeroRowBudget
 
 if TYPE_CHECKING:
     from flowfile_core.flowfile.flow_graph import FlowGraph
@@ -514,6 +515,7 @@ async def run_command_palette(
 
     staged_results: list[ToolExecutionResult] = []
     refused: list[RefusedToolCall] = []
+    run_budget = ZeroRowBudget()
 
     for call in mutation_calls:
         fresh_id = base_fresh_id + fresh_id_offset
@@ -547,6 +549,7 @@ async def run_command_palette(
                 mode="stage",
                 flow=graph,
                 staged_offset_index=fresh_id_offset,
+                run_budget=run_budget,
                 audit_meta={
                     "staged_modified_node_ids_at_stage": [
                         result.staged_node_payload.get("node_id")

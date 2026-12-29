@@ -23,7 +23,7 @@ from __future__ import annotations
 
 import asyncio
 import os
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, field_validator
@@ -34,6 +34,7 @@ from flowfile_core.ai.call import resolve
 from flowfile_core.ai.chart_routes import _readable_table
 from flowfile_core.ai.feature_flag import require_ai_enabled
 from flowfile_core.ai.local_model import oneshot
+from flowfile_core.ai.memory import ChatTurn, History
 from flowfile_core.ai.policy import require_ai_allowed
 from flowfile_core.ai.record_routes import VerdictIn, VerdictOut
 from flowfile_core.assistant import ask, flow_output, profile, sandbox, tasks
@@ -75,7 +76,10 @@ class TaskOut(TaskLine):
     """A task as the dock reads it: these keys, and any other its feature keeps in its state. ``sent`` is
     ``record.Sent``'s shape and ``usage`` ``record.Usage``'s; a task written before they were one shape keeps its
     own. ``options``: other readings of the question the model offered, as requests the person can ask instead; the
-    model's text, like ``model_said``, empty when there are none."""
+    model's text, like ``model_said``, empty when there are none. ``reason`` ``model_cannot``: the model says the
+    sources asked about cannot answer the question. ``table``: ``columns``, ``types``, the ``rows`` read (at most
+    ``sandbox.DEFAULT_ROWS``), ``truncated`` and ``total_rows``, how many rows the result has in all (``None`` when
+    that is not known)."""
 
     model_config = ConfigDict(extra="allow", protected_namespaces=())
 
@@ -123,13 +127,6 @@ class NearIn(BaseModel):
     flow_id: int | None = None
 
 
-class TurnIn(BaseModel):
-    """One settled turn of the chat before the question: who said it and what."""
-
-    role: Literal["user", "assistant"]
-    content: str
-
-
 class OutputIn(BaseModel):
     flow_id: int
     node_id: int | None = None
@@ -150,8 +147,8 @@ class AskIn(BaseModel):
     meaning no; the server's ``send_data_allowed`` can still withhold them. ``follows`` names the caller's earlier
     answer this question changes; with no file and no table it asks over that answer's own. ``find_tables``: with no
     file and no table, the assistant picks the tables (:mod:`find_tables`), those ``near`` first. ``turns``: the chat's
-    settled turns before the question, oldest first; the last :data:`ask.TURNS` are kept, each cut to
-    :data:`ask.TURN_CHARS` characters and an empty one dropped, never refused for their number or length.
+    settled turns before the question (:class:`memory.ChatTurn`), oldest first, an empty one dropped, never refused for
+    their number or length; :func:`ask.turns_to_send` decides what a model gets of them.
     ``table_names``: the name the browser kept with a table id it sends again from an earlier answer; a remote
     catalog's id that names another table now is a 404 (:func:`_kept_table`)."""
 
@@ -166,13 +163,12 @@ class AskIn(BaseModel):
     follows: str | None = Field(default=None, min_length=1, max_length=64)
     find_tables: bool = False
     near: NearIn | None = None
-    turns: list[TurnIn] = Field(default_factory=list)
+    turns: History = Field(default_factory=list)
 
     @field_validator("turns")
     @classmethod
-    def _last_turns(cls, turns: list[TurnIn]) -> list[TurnIn]:
-        kept = [TurnIn(role=t.role, content=t.content[: ask.TURN_CHARS]) for t in turns if t.content.strip()]
-        return kept[-ask.TURNS :]
+    def _said_turns(cls, turns: list[ChatTurn]) -> list[ChatTurn]:
+        return [t for t in turns if t.content.strip()]
 
 
 _NO_SOURCE = "Name a file or a catalog table to ask about."
@@ -304,7 +300,7 @@ def _prepare(user: Any, body: AskIn) -> tuple[tasks.Opened, str, Any, ask.AskReq
                 if body.near is not None
                 else None
             ),
-            turns=[ask.Turn(t.role, t.content) for t in body.turns],
+            turns=body.turns,
         )
         return tasks.opened(task), task.task_uuid, provider, request
 
@@ -331,10 +327,12 @@ async def ask_route(
 
 
 class ProfileIn(BaseModel):
-    """One file or one catalog table to profile; ``send_values`` as for an ask."""
+    """One file or one catalog table to profile; ``send_values`` as for an ask. ``table_name``: the name the browser
+    kept with ``table_id``, checked as an ask's ``table_names`` is."""
 
     file: str | None = Field(default=None, min_length=1)
     table_id: TableId | None = None
+    table_name: str | None = None
     send_values: bool | None = None
     provider: str | None = Field(default=None, min_length=1)
     model: str | None = None
@@ -344,14 +342,18 @@ def _prepare_profile(user: Any, body: ProfileIn) -> tuple[tasks.Opened, str, Any
     """The source and the provider checked, and the task written, as :func:`_prepare` does for an ask."""
     with get_db_context() as db:
         if body.table_id is not None:
-            request = profile.ProfileRequest(table=_table_source(db, user, body.table_id), send_values=body.send_values)
+            table = (
+                _kept_table(db, user, {"table_id": body.table_id, "name": body.table_name})
+                if body.table_name is not None
+                else _table_source(db, user, body.table_id)
+            )
+            request = profile.ProfileRequest(table=table, send_values=body.send_values)
         else:
             request = profile.ProfileRequest(file=_checked_file(body.file, user.id), send_values=body.send_values)
         provider = resolve(db, user.id, provider=body.provider, model=body.model, surface=profile.SURFACE)
         question = f"What's in {profile.source_name(request)}?"
-        task = tasks.create_for(
-            db, owner_id=user.id, kind="profile", request={**body.model_dump(), "question": question}, provider=provider
-        )
+        request_kept = {**body.model_dump(exclude={"table_name"}), "question": question}
+        task = tasks.create_for(db, owner_id=user.id, kind="profile", request=request_kept, provider=provider)
         return tasks.opened(task), task.task_uuid, provider, request
 
 
@@ -361,8 +363,8 @@ async def profile_route(
 ) -> dict[str, Any]:
     """Start a profile of one file or table; answers ``{id, status}`` and profiles it after the response.
 
-    422 neither or both of ``file`` and ``table_id``, or a file that is not CSV, Excel or Parquet · otherwise as
-    ``POST /ask``.
+    422 neither or both of ``file`` and ``table_id``, or a file that is not CSV, Excel or Parquet · 404 also a remote
+    catalog's ``table_id`` that names another table than ``table_name`` now · otherwise as ``POST /ask``.
     """
     if (body.file is None) == (body.table_id is None):
         raise HTTPException(status_code=422, detail="Name one file or one catalog table to profile.")

@@ -18,17 +18,18 @@ import { flowfileCorebaseURL } from "../../config/constants";
 import { isSent, type Sent } from "../features/ai/frame/sentLine";
 import authService from "./auth.service";
 
-export interface ChatMessageBody {
+export interface ChatMessageBody extends TurnMarks {
   role: "system" | "user" | "assistant";
   content: string;
 }
 
 export type PageRefKind = "table" | "namespace" | "flow" | "schedule" | "artifact" | "dashboard";
 
-/** The page a request is sent from: its route name and what it shows, by kind and catalog id; never a name. */
+/** The page a request is sent from: its route name and what it shows, by kind and catalog id. Only a picked
+ * table of a remote catalog says its full name too: core leaves it out when its id names another table now. */
 export interface PageBody {
   name: string | null;
-  refs: { kind: PageRefKind; id: number }[];
+  refs: { kind: PageRefKind; id: number; name?: string }[];
 }
 
 export interface ChatStreamRequest {
@@ -359,9 +360,30 @@ export const streamLineageQuestion = async (
 
 // Multi-turn planner agent
 
+/** One settled turn of the chat before an agent request. */
+/** What became of the run a turn belongs to; each key is there only when it applies. */
+export interface TurnMarks {
+  /** The name of the flow the run worked on, when it is not the flow of this request. */
+  elsewhere?: string;
+  /** The person took the accepted change back. */
+  undone?: true;
+  /** The change the turn is about, the same on the run's reply and on its accept or reject line, by
+   * which core joins the two wherever they stand. */
+  change?: string;
+}
+
+export interface AgentChatTurn extends TurnMarks {
+  role: "user" | "assistant";
+  content: string;
+  /** False for a reply that holds no data values, which core may then send with the switch off. */
+  values?: false;
+}
+
 export interface AgentStartRequest {
   flow_id: number;
   prompt: string;
+  /** The chat before `prompt`, oldest first; core cuts it to what the model gets. */
+  history?: AgentChatTurn[];
   surface?: "agent" | "agent_complex" | "agent_staged" | "agent_live";
   samples_mode?: "off" | "regex";
   provider: string;
@@ -721,6 +743,10 @@ export interface AgentFollowupRequest {
    * ``rejected_diff``, the user's typed message (required) for
    * ``user_message``. */
   message?: string | null;
+  /** The chat before `message`; core sends the model what it does not hold yet. */
+  history?: AgentChatTurn[];
+  /** The person's own words in `message`, without what the app added. */
+  asked?: string;
   /** Diff id the user just rejected; if omitted, the backend falls back to
    * ``session.diff_id``. Only relevant for ``action="rejected_diff"``. */
   rejected_diff_id?: string | null;
@@ -821,10 +847,7 @@ export const resumeAgentSessionStream = async (
 
 // Chat → Agent auto-promotion routing
 
-export interface RouteHistoryEntry {
-  role: "user" | "assistant";
-  content: string;
-}
+export type RouteHistoryEntry = AgentChatTurn;
 
 export interface RouteRequestBody {
   message: string;
@@ -849,7 +872,15 @@ export interface RouteRequestBody {
 }
 
 export type RouteVerdict = "chat" | "agent" | "ask";
-export type RouteKind = "build" | "chat" | "ambiguous" | "data" | "catalog" | "dashboard";
+export type RouteKind =
+  | "build"
+  | "chat"
+  | "ambiguous"
+  | "data"
+  | "catalog"
+  | "dashboard"
+  | "node"
+  | "undo";
 
 export interface RouteResponseBody {
   verdict: RouteVerdict;
@@ -875,6 +906,8 @@ export interface RouteResponseBody {
   node: boolean;
   /** With `node`: the message is a bare yes to the app's question whether to build one. */
   confirmsNode: boolean;
+  /** The message asks to take the last change back, which the app offers itself. */
+  undo?: boolean;
 }
 
 interface PyRouteResponseBody {
@@ -937,6 +970,7 @@ export const routeMessage = async (
     dashboard: raw.verdict === "chat" && raw.dashboard === true,
     node: raw.verdict === "chat" && raw.node === true,
     confirmsNode: raw.verdict === "chat" && raw.node === true && raw.follow === true,
+    undo: raw.verdict === "chat" && raw.kind === "undo",
   };
 };
 

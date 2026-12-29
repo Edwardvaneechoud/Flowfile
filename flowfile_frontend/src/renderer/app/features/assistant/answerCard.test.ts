@@ -70,6 +70,7 @@ import type { CatalogTable } from "../../types";
 import type { NamespaceTree } from "../../types/catalog.types";
 import {
   askBack,
+  chartNote,
   chartOf,
   checkedBeforeText,
   checksLine,
@@ -84,6 +85,7 @@ import {
   pickerOrder,
   readingAsk,
   readingsOf,
+  rowsShownText,
   schemasFirst,
   sentOf,
   sourcesOf,
@@ -689,5 +691,56 @@ describe("an ask answered from the names and types", () => {
 
     expect(namesLine(named(0))).toBe("Read from the names and types. No rows were read.");
     expect(namesLine(named(20))).toBe("Read from the names and types. No flow was run.");
+  });
+});
+
+describe("rowsShownText", () => {
+  const rows = (n: number) => Array.from({ length: n }, (_, i) => [i]);
+  const result = (n: number, over = {}) => ({ ...table(["n"], ["Int64"], rows(n)), ...over });
+
+  it("counts the whole result when it is known, and gives no number when it is not", () => {
+    expect(rowsShownText(result(200, { truncated: true, total_rows: 341 }), 10)).toBe(
+      "Showing 10 of 341 rows.",
+    );
+    expect(rowsShownText(result(12), 10)).toBe("Showing 10 of 12 rows.");
+    expect(rowsShownText(result(200, { truncated: true }), 10)).toBe(
+      "The result has more rows than are shown.",
+    );
+    expect(rowsShownText(result(3), 3)).toBe("");
+    expect(rowsShownText(null, 0)).toBe("");
+  });
+});
+
+describe("a card that is not what was asked for", () => {
+  it("says only bars are possible under the bars of a line chart request", () => {
+    const over = {
+      shape: "ranking",
+      table: table(BY_CITY, TEXT_INT, [
+        ["a", 1],
+        ["b", 2],
+      ]),
+    };
+    const asked = answer({ ...over, question: "show it as a line chart" });
+    expect(chartNote(asked, chartOf(asked))).toBe("Only bars are possible here.");
+    const plain = answer({ ...over, question: "show it as a chart" });
+    expect(chartNote(plain, chartOf(plain))).toBe("");
+  });
+
+  it("offers Build this instead only when the data cannot answer and someone takes it", async () => {
+    const button = "[data-testid='answer-build-instead']";
+    const task = answer({ outcome: "abstain", reason: "model_cannot", sentence: null, code: null });
+    const built = vi.fn();
+    const card = await mountIn(AnswerCardHost, {
+      props: { task, canBuildInstead: true, onBuildInstead: built },
+    });
+    card.querySelector<HTMLButtonElement>(button)!.click();
+    expect(built).toHaveBeenCalledTimes(1);
+
+    const nobody = await mountIn(AnswerCardHost, { props: { task } });
+    expect(nobody.querySelector(button)).toBeNull();
+    const answered = await mountIn(AnswerCardHost, {
+      props: { task: answer({}), canBuildInstead: true },
+    });
+    expect(answered.querySelector(button)).toBeNull();
   });
 });
