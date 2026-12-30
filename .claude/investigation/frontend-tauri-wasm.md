@@ -86,7 +86,7 @@ src/renderer/
 | `column` | column-store.ts | DEPRECATED shim: doc comment records the store split (flow/node/results/editor); re-exports useNodeStore for backward compat; keeps `localColumns`. Canvas.vue still imports `useNodeStore` from `"../../stores/column-store"`. |
 | `drawer` | drawer-store.ts | drawer-related state used by Canvas (per-panel). |
 | `editor`-adjacent | fileBrowserStore.ts, global-store.ts, project-store.ts, catalog-store.ts (829 LOC), dashboards-store.ts, sharing-store.ts, tutorial-store.ts, notebook-store.ts | feature stores: file browser, global misc, git project tracking, catalog view, dashboards, group-sharing UI, tutorial, notebooks. |
-| AI stores | ai-store.ts (1666 LOC), ai-agent-store.ts, ai-diff-store.ts, ai-command-palette-store.ts, ai-ghost-node-store.ts, ai-autocomplete-store.ts, ai-code-generator-store.ts (+ *-persistence.ts) | assistant chat, agent runs, staged-diff accept/reject, command palette, ghost-node suggestions. These have colocated `*.test.ts` (Vitest picks up only `src/**/*.test.ts`). |
+| AI stores | ai-store.ts (1666 LOC), ai-agent-store.ts, ai-diff-store.ts, ai-command-palette-store.ts, ai-ghost-node-store.ts, ai-autocomplete-store.ts (+ *-persistence.ts) | assistant chat, agent runs, staged-diff accept/reject, command palette, ghost-node suggestions. These have colocated `*.test.ts` (Vitest picks up only `src/**/*.test.ts`). |
 
 Naming: files kebab-case `xxx-store.ts` (one legacy camelCase: `fileBrowserStore.ts`).
 

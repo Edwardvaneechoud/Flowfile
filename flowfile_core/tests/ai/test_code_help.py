@@ -245,10 +245,85 @@ def test_code_that_reaches_outside_is_never_run(code: str) -> None:
         'output_df = input_df.with_columns(pl.col("a").cast(pl.Float64).rolling_mean(3).over("b", order_by="c"))',
         "df = input_df.filter(pl.col('a') > 1)\ndf = df.with_columns((pl.col('a') > 2).alias('big'))\noutput_df = df",
         "def f(df):\n    df = df.filter(pl.col('a') > 1)\n    return df.select((pl.col('a') + 1).alias('b'))",
+        'output_df = input_df_1.join(input_df_2, on="k", how="left")',
     ],
 )
 def test_ordinary_polars_is_plain(code: str) -> None:
     assert code_check.is_plain_polars(code)
+
+
+_USES_X = "\noutput_df = input_df.with_columns(pl.lit(x))"
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        pytest.param('a = pl.LazyFrame({"k": [1, 1]})\noutput_df = a.join(a, on="k")', id="own-frame-joined-to-itself"),
+        pytest.param('output_df = input_df.join(pl.LazyFrame({"k": [1, 1]}), on="k")', id="own-frame-joined-to-input"),
+        pytest.param(
+            'a = pl.LazyFrame({"k": [1, 1]})\nb = a.join(a, on="k")\noutput_df = b.join(b, on="k")',
+            id="own-frame-joined-twice",
+        ),
+        pytest.param(
+            'output_df = pl.LazyFrame({"k": [1]}).join(pl.LazyFrame({"k": [1]}), on="k")', id="two-own-frames-joined"
+        ),
+        pytest.param('x = "x" * 1000' + _USES_X, id="text-times-number"),
+        pytest.param('n = 1000\nx = "x" * n' + _USES_X, id="text-times-name"),
+        pytest.param('n = 1000\nx = n * "x"' + _USES_X, id="name-times-text"),
+        pytest.param('output_df = input_df.with_columns(pl.lit("x" * 1000))', id="text-times-inside-a-call"),
+        pytest.param('cols = ["a"] * 1000\noutput_df = input_df.select(cols)', id="list-times-number"),
+        pytest.param('x = "x"\nx *= 1000' + _USES_X, id="text-times-in-place"),
+        pytest.param(
+            'cols = ["a", "b"]\noutput_df = input_df.select([[pl.col(c) for c in cols] for d in cols])',
+            id="comprehension-in-a-comprehension",
+        ),
+        pytest.param(
+            'cols = ["a", "b"]\noutput_df = input_df.select([pl.col(c + d) for c in cols for d in cols])',
+            id="comprehension-with-two-loops",
+        ),
+        pytest.param(
+            'cols = ["a", "b"]\noutput_df = input_df.select([pl.col(c) for c in [d for d in cols]])',
+            id="comprehension-over-a-comprehension",
+        ),
+        pytest.param(
+            'cols = ["a", "b"]\nmore = [c for c in cols]\noutput_df = input_df.select([pl.col(c) for c in more])',
+            id="comprehension-over-a-named-comprehension",
+        ),
+        pytest.param(
+            'cols = ["a", "b"]\noutput_df = input_df.select(pl.concat_str(pl.col(c) for c in [d for d in cols]))',
+            id="generator-over-a-comprehension",
+        ),
+        pytest.param('output_df = input_df.select([pl.col("a") for c in range(3)])', id="comprehension-over-a-range"),
+        pytest.param(
+            'cols = ["a", "b"]\noutput_df = input_df.with_columns(**{c: pl.col(c) for c in cols})',
+            id="dict-comprehension",
+        ),
+        pytest.param(
+            'cols = ["a", "b"]\noutput_df = input_df.select({pl.col(c) for c in cols})', id="set-comprehension"
+        ),
+        pytest.param('x = "abc".join(["a", "b"])' + _USES_X, id="method-of-a-text"),
+        pytest.param('sep = ","\nx = sep.join(["a", "b"])' + _USES_X, id="method-of-a-named-text"),
+        pytest.param('x = "{}".format("a")' + _USES_X, id="format-of-a-text"),
+        pytest.param('x = f"{input_df}".join(["a"])' + _USES_X, id="method-of-an-f-string"),
+        pytest.param('x = str(1).join(["a", "b"])' + _USES_X, id="method-of-a-str-call"),
+        pytest.param('cols = ["a", "b"]\nx = cols[0].upper()' + _USES_X, id="method-of-a-list-item"),
+        pytest.param('cols = ["a", "b"]\nn = cols.count("a")\noutput_df = input_df.head(n)', id="method-of-a-list"),
+        pytest.param('n = ("a", "b").count("a")\noutput_df = input_df.head(n)', id="method-of-a-tuple"),
+    ],
+)
+def test_rows_or_a_value_made_outside_the_inputs_are_never_run(code: str) -> None:
+    assert not code_check.is_plain_polars(code)
+
+
+@pytest.mark.parametrize("pattern", ["(a+)+$", "^(a|aa)+$", "(.*a){12}", "(a{1000}){1000}"])
+def test_a_pattern_costs_the_check_no_more_than_its_text(pattern: str) -> None:
+    """Polars matches without backtracking and refuses a pattern too large to build, so the check may run any."""
+    assert code_check.is_plain_polars(f'output_df = input_df.select(pl.col("a").str.replace_all("{pattern}", ""))')
+    hard = pl.LazyFrame({"a": ["a" * 5000 + "!"]})
+    try:
+        hard.select(pl.col("a").str.replace_all(pattern, "")).collect()
+    except pl.exceptions.ComputeError as refused:
+        assert "size limit" in str(refused)
 
 
 def _check_step(flow: FlowGraph, code: str, node_id: int = 3) -> code_check.Check:
