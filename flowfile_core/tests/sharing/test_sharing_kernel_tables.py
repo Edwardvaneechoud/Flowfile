@@ -20,6 +20,7 @@ from fastapi.testclient import TestClient
 from flowfile_core import main
 from flowfile_core.auth.jwt import create_kernel_token
 from flowfile_core.catalog import CatalogService
+from flowfile_core.catalog.exceptions import TableLocationTakenError
 from flowfile_core.catalog.repository import SQLAlchemyCatalogRepository
 from flowfile_core.catalog.services import kernel_tables
 from flowfile_core.catalog.services.virtual_tables import stored_table_scan
@@ -316,7 +317,7 @@ def test_a_link_inside_a_table_folder_is_not_shown(tmp_path, schemas, delta_tabl
 
 
 def test_writing_or_scanning_a_table_folder_that_is_a_link_is_refused_on_a_server(
-    users, schemas, delta_table, monkeypatch
+    users, schemas, delta_table, monkeypatch, tmp_path
 ):
     _, alice_path = delta_table("alice", "alice_t")
     link = storage.catalog_tables_directory / "bob_link"
@@ -336,8 +337,13 @@ def test_writing_or_scanning_a_table_folder_that_is_a_link_is_refused_on_a_serve
         assert stored_table_scan(db.get(db_models.CatalogTable, plain_id), users["bob"].id).collect().height == 3
 
         monkeypatch.setenv("FLOWFILE_MODE", "electron")
+        with pytest.raises(TableLocationTakenError):
+            service.resolve_write_destination("bob_link", schemas["bob"], "append", target)
+        link.unlink()
+        FRAME.write_delta(str(tmp_path / "unregistered"))
+        _symlink(link, tmp_path / "unregistered")
         _, destination, _ = service.resolve_write_destination("bob_link", schemas["bob"], "append", target)
-        assert destination == str(link), "off a server nothing changes"
+        assert destination == str(link), "off a server a link to no other table's folder is written"
 
 
 @pytest.mark.parametrize("folder", ["link", "plain"])

@@ -14,6 +14,7 @@ from pathlib import Path
 
 import polars as pl
 import pytest
+from deltalake import DeltaTable
 from fastapi.testclient import TestClient
 
 from flowfile_core import main
@@ -687,14 +688,23 @@ def dir_name(file_path: str) -> str:
 
 
 def assert_addressed(protocol, payloads, worker_sent, file_path, table_ids, base_uri=None):
-    """Off, every write names ``file_path``; on, each names the table by identity and no write carries a path."""
+    """Off, every write names ``file_path``; on, each names the table by identity, and an existing local table's write
+    carries where its record puts it."""
     if protocol:
         assert [(payload.path, payload.table) for payload in payloads] == [
-            (None, CatalogTableIdentity(table_id=table_id, table_name=dir_name(file_path), base_uri=base_uri))
+            (
+                None,
+                CatalogTableIdentity(
+                    table_id=table_id,
+                    table_name=dir_name(file_path),
+                    base_uri=base_uri,
+                    stored_at=file_path if table_id is not None and base_uri is None else None,
+                ),
+            )
             for table_id in table_ids
         ]
-        for kwargs in worker_sent:
-            assert "output_path" not in kwargs
+        for payload, kwargs in zip(payloads, worker_sent):
+            assert kwargs.get("output_path") == payload.table.stored_at
             assert kwargs["table_name"] == dir_name(file_path)
             assert (kwargs["storage_payload"] or {}).get("base_uri") == base_uri
     else:
@@ -855,6 +865,91 @@ def test_an_existing_table_stays_where_its_record_puts_it(protocol, same_place, 
     assert pl.read_delta(stored).height == (2 if refused else 3)
     if refused:
         assert "which is another location" in str(run.node_step_result[-1].error)
+
+
+@pytest.mark.parametrize("write_mode", ["overwrite", "append", "upsert"])
+def test_a_folder_of_the_same_name_that_holds_another_table_is_not_written(
+    write_mode, protocol, clean_catalog, monkeypatch, tmp_path
+):
+    """The compute's own catalog directory holds another table under the folder name this table's record names."""
+    namespace_id = create_test_namespace()
+
+    def write(flow_id, rows, **writer):
+        graph = create_test_graph(flow_id=flow_id, execution_location="local")
+        add_test_manual_input(graph, rows, node_id=1)
+        add_test_catalog_writer(
+            graph, node_id=2, depending_on_id=1, table_name="dim", namespace_id=namespace_id, **writer
+        )
+        return graph.run_graph()
+
+    assert write(9395, [{"id": 7, "name": "ada"}], write_mode="overwrite").success
+    stored = registered(namespace_id).file_path
+    another = tmp_path / "compute_root" / Path(stored).name
+    another.parent.mkdir()
+    pl.DataFrame({"id": [100, 200], "name": ["x", "y"]}).write_delta(str(another))
+    monkeypatch.setattr("flowfile_worker.funcs.storage", types.SimpleNamespace(catalog_tables_directory=another.parent))
+
+    keys = ["id"] if write_mode == "upsert" else []
+    run = write(9396, [{"id": 1, "name": "z"}], write_mode=write_mode, merge_keys=keys)
+
+    assert pl.read_delta(str(another)).rows() == [(100, "x"), (200, "y")]
+    assert DeltaTable(str(another)).version() == 0
+    assert run.success is not protocol
+    if protocol:
+        assert "nothing is written" in str(run.node_step_result[-1].error)
+        assert pl.read_delta(stored).rows() == [(7, "ada")]
+
+
+@pytest.mark.parametrize("write_mode", ["overwrite", "append", "upsert"])
+def test_a_table_whose_record_names_another_tables_folder_is_not_written(write_mode, protocol, clean_catalog, writes):
+    """Two records name one folder: the table registered first keeps writing it, the other one's write is refused."""
+    namespace_id = create_test_namespace()
+    keys = ["id"] if write_mode == "upsert" else []
+    run_test_graph(write_flow(writes, 9397, "local", namespace_id, [{"id": 1, "name": "ada"}]))
+    folder = registered(namespace_id).file_path
+    with get_db_context() as db:
+        CatalogService(SQLAlchemyCatalogRepository(db)).register_table_from_data(
+            name="second", table_path=folder, owner_id=1, namespace_id=namespace_id, storage_format="delta"
+        )
+    graph = create_test_graph(flow_id=9398, execution_location="local")
+    add_test_manual_input(graph, [{"id": 9, "name": "z"}], node_id=1)
+    add_test_catalog_writer(
+        graph,
+        node_id=2,
+        depending_on_id=1,
+        table_name="second",
+        namespace_id=namespace_id,
+        write_mode=write_mode,
+        merge_keys=keys,
+    )
+
+    run = graph.run_graph()
+
+    assert pl.read_delta(folder).rows() == [(1, "ada")]
+    assert not run.success
+    assert "'second' is not written: another catalog table" in str(run.node_step_result[-1].error)
+    run_test_graph(
+        write_flow(writes, 9399, "local", namespace_id, [{"id": 2, "name": "b"}], write_mode, merge_keys=keys)
+    )
+    rows = [(2, "b")] if write_mode == "overwrite" else [(1, "ada"), (2, "b")]
+    assert pl.read_delta(folder).sort("id").rows() == rows
+
+
+@pytest.mark.parametrize(
+    "write_mode, rows",
+    [("append", [{"id": "text", "name": "z"}]), ("upsert", [{"id": 1, "name": "a"}, {"id": 1, "name": "b"}])],
+)
+def test_a_write_the_compute_fails_leaves_the_tables_own_data(write_mode, rows, protocol, clean_catalog, writes):
+    namespace_id = create_test_namespace()
+    run_test_graph(write_flow(writes, 9401, "local", namespace_id, [{"id": 1, "name": "ada"}]))
+    before = registered(namespace_id)
+
+    keys = ["id"] if write_mode == "upsert" else []
+    run = write_flow(writes, 9402, "local", namespace_id, rows, write_mode, merge_keys=keys).run_graph()
+
+    assert not run.success
+    assert pl.read_delta(before.file_path).rows() == [(1, "ada")]
+    assert registered(namespace_id).row_count == 1
 
 
 def test_a_table_stored_through_another_spelling_of_its_catalog_root_is_written_in_place(

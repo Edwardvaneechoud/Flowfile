@@ -242,11 +242,17 @@ class TableExistsError(CatalogError):
 class TableLocationTakenError(CatalogError):
     """Raised when a caller names a table location that another table's record holds, lies in or contains.
 
-    The message names neither the other table nor its location.
+    The message names neither the other table nor its location. With *not_written*, the name of the table a write was
+    refused for, it says that nothing was written.
     """
 
-    def __init__(self):
-        super().__init__("Another catalog table already uses this location")
+    def __init__(self, not_written: str | None = None):
+        super().__init__(
+            "Another catalog table already uses this location"
+            if not_written is None
+            else f"Catalog table '{not_written}' is not written: another catalog table already uses its storage "
+            "folder and keeps its data"
+        )
 
 
 class AmbiguousTableError(CatalogError):
