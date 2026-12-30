@@ -137,6 +137,7 @@ nav:
       - Transformations: users/visual-editor/nodes/transform.md
       - Combine Operations: users/visual-editor/nodes/combine.md
       - Aggregations: users/visual-editor/nodes/aggregate.md
+      - Spatial: users/visual-editor/nodes/spatial.md
       - Machine Learning: users/visual-editor/nodes/ml.md
       - Output Operations: users/visual-editor/nodes/output.md
     - Formula Language:

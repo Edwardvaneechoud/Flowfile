@@ -1743,7 +1743,7 @@ def test_pick_upstream_spec_requires_right_input_for_join_shaped_types() -> None
     assert "null" in rtype, rtype
 
     # Each join-shaped type: required AND no null in the type union.
-    for nt in ("join", "cross_join", "fuzzy_match"):
+    for nt in ("join", "cross_join", "fuzzy_match", "geo_spatial_match", "geo_find_nearest"):
         spec = build_pick_upstream_spec(
             live_node_ids=[1, 2, 3], picked_node_type=nt
         )
@@ -1775,7 +1775,7 @@ def test_pick_upstream_spec_join_shaped_uses_left_right_scalars() -> None:
     """
     from flowfile_core.ai.tools.meta_ops import build_pick_upstream_spec
 
-    for nt in ("join", "cross_join", "fuzzy_match"):
+    for nt in ("join", "cross_join", "fuzzy_match", "geo_spatial_match", "geo_find_nearest"):
         spec = build_pick_upstream_spec(
             live_node_ids=[1, 2, 3], picked_node_type=nt
         )
@@ -1976,7 +1976,7 @@ def test_join_long_description_uses_left_right_only() -> None:
     """
     from flowfile_core.ai.tools.node_docs import NODE_LONG_DESCRIPTIONS
 
-    for nt in ("join", "cross_join", "fuzzy_match"):
+    for nt in ("join", "cross_join", "fuzzy_match", "geo_spatial_match", "geo_find_nearest"):
         body = NODE_LONG_DESCRIPTIONS[nt]
         body_lower = body.lower()
         assert "left" in body_lower, f"{nt}: must mention left"
@@ -2280,7 +2280,7 @@ def test_local_assist_prompt_is_small_and_footer_free(surface: SurfaceLiteral) -
     """The on-device variant has to fit a 16k window next to the flow and
     the conversation: ~3k tokens, no agent-mode footer, one line per node."""
     text = assemble_system_prompt(surface, local=True)
-    assert estimate_tokens(text) <= 3050, estimate_tokens(text)
+    assert estimate_tokens(text) <= 3100, estimate_tokens(text)
     assert "agent mode" not in text.lower()
     assert "Assist mode" in text
     assert "Simple build" in text

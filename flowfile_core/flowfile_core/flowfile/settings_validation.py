@@ -38,6 +38,7 @@ from pydantic import BaseModel
 
 from flowfile_core.auth import sharing
 from flowfile_core.configs.flow_logger import main_logger
+from flowfile_core.flowfile.flow_node.multi_output import DEFAULT_OUTPUT_HANDLE
 from flowfile_core.flowfile.parameter_resolver import resolve_expression_parameters
 from flowfile_core.schemas import input_schema
 from shared.cloud_storage.utils import validate_cloud_resource_path
@@ -211,6 +212,40 @@ def _explode_hierarchy(settings: input_schema.NodeExplodeHierarchy) -> ColumnRef
     return ColumnReferences(main=refs)
 
 
+@_extractor("geo_create_points")
+def _geo_create_points(settings: input_schema.NodeGeoCreatePoints) -> ColumnReferences:
+    g = settings.geo_create_points_input
+    return ColumnReferences(main=[g.x_column, g.y_column])
+
+
+@_extractor("geo_buffer")
+def _geo_buffer(settings: input_schema.NodeGeoBuffer) -> ColumnReferences:
+    return ColumnReferences(main=[settings.geo_buffer_input.geometry_column])
+
+
+@_extractor("geo_spatial_info")
+def _geo_spatial_info(settings: input_schema.NodeGeoSpatialInfo) -> ColumnReferences:
+    return ColumnReferences(main=[settings.geo_spatial_info_input.geometry_column])
+
+
+@_extractor("geo_distance")
+def _geo_distance(settings: input_schema.NodeGeoDistance) -> ColumnReferences:
+    g = settings.geo_distance_input
+    return ColumnReferences(main=[g.from_column, g.to_column])
+
+
+@_extractor("geo_spatial_match")
+def _geo_spatial_match(settings: input_schema.NodeGeoSpatialMatch) -> ColumnReferences:
+    g = settings.geo_spatial_match_input
+    return ColumnReferences(left=[g.target_column], right=[g.universe_column])
+
+
+@_extractor("geo_find_nearest")
+def _geo_find_nearest(settings: input_schema.NodeGeoFindNearest) -> ColumnReferences:
+    g = settings.geo_find_nearest_input
+    return ColumnReferences(left=[g.target_column], right=[g.universe_column])
+
+
 @_extractor("pivot")
 def _pivot(settings: input_schema.NodePivot) -> ColumnReferences | None:
     p = settings.pivot_input
@@ -341,14 +376,19 @@ def _input_node(node: "FlowNode", handle: InputHandle) -> "FlowNode | None":
     return inputs.right_input
 
 
-def _resolved_schema(input_node: "FlowNode", allow_prediction: bool):
-    """Return the input node's schema only when it is confidently known, else None."""
+def _resolved_schema(node: "FlowNode", input_node: "FlowNode", allow_prediction: bool):
+    """Return the schema of the output of ``input_node`` that ``node`` reads, only when it is confidently known."""
+    handle = node._input_output_handles.get(input_node.node_id, DEFAULT_OUTPUT_HANDLE)
     try:
-        if input_node.node_schema.result_schema:
+        if handle != DEFAULT_OUTPUT_HANDLE:
+            known = input_node._named_schemas.get(handle)
+            schema = input_node.schema_for_handle(handle) if allow_prediction else known
+        elif input_node.node_schema.result_schema:
             return input_node.node_schema.result_schema
-        if not allow_prediction:
+        elif not allow_prediction:
             return input_node.node_schema.predicted_schema or None
-        schema = input_node.schema
+        else:
+            schema = input_node.schema
     except Exception:
         return None
     if not schema:  # None and [] both mean "unknown": the schema-callback error path returns [].
@@ -424,7 +464,7 @@ def _main_input_polars_schema(node: "FlowNode", allow_prediction: bool) -> dict 
     input_node = _input_node(node, "main")
     if input_node is None:
         return None
-    schema = _resolved_schema(input_node, allow_prediction)
+    schema = _resolved_schema(node, input_node, allow_prediction)
     return None if schema is None else _polars_schema(schema)
 
 
@@ -541,7 +581,7 @@ def _column_issues(node: "FlowNode", allow_prediction: bool) -> list[SettingsVal
         input_node = _input_node(node, handle)
         if input_node is None:
             continue
-        schema = _resolved_schema(input_node, allow_prediction)
+        schema = _resolved_schema(node, input_node, allow_prediction)
         if schema is None:
             continue
         available = {c.name for c in schema}

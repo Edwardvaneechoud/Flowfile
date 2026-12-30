@@ -60,6 +60,12 @@ class NodeType(str, Enum):
     TEXT_TO_ROWS = "text_to_rows"
     GRAPH_SOLVER = "graph_solver"
     EXPLODE_HIERARCHY = "explode_hierarchy"
+    GEO_CREATE_POINTS = "geo_create_points"
+    GEO_BUFFER = "geo_buffer"
+    GEO_SPATIAL_INFO = "geo_spatial_info"
+    GEO_DISTANCE = "geo_distance"
+    GEO_SPATIAL_MATCH = "geo_spatial_match"
+    GEO_FIND_NEAREST = "geo_find_nearest"
     PYTHON_SCRIPT = "python_script"
     POLARS_CODE = "polars_code"
     SQL_QUERY = "sql_query"
@@ -113,6 +119,12 @@ NodeTypeLiteral: TypeAlias = Literal[
     "text_to_rows",
     "graph_solver",
     "explode_hierarchy",
+    "geo_create_points",
+    "geo_buffer",
+    "geo_spatial_info",
+    "geo_distance",
+    "geo_spatial_match",
+    "geo_find_nearest",
     "python_script",
     "polars_code",
     "sql_query",

@@ -1,0 +1,253 @@
+flowfile_version: 0.29.0-alpha.5
+flowfile_id: 15
+flowfile_name: Store Service Areas
+flowfile_settings:
+  description: Draw a 15 km service area around every store, find the customers inside one, and send everyone
+    else to their nearest store.
+  execution_mode: Development
+  execution_location: local
+  auto_save: false
+  show_detailed_progress: true
+  max_parallel_workers: 4
+  source_registration_id: null
+  parameters: []
+nodes:
+- id: 1
+  type: read
+  is_start_node: true
+  description: 'Stores: one row per store, with its longitude and latitude'
+  node_reference: null
+  x_position: 0
+  y_position: 100
+  left_input_id: null
+  right_input_id: null
+  input_ids: []
+  outputs: [2]
+  output_handles: [output-0]
+  setting_input:
+    cache_results: false
+    received_file:
+      path: __TEMPLATE_DATA_DIR__/store_locations.csv
+      file_type: csv
+      table_settings:
+        file_type: csv
+- id: 2
+  type: geo_create_points
+  is_start_node: false
+  description: 'Turn the two coordinate columns into one point per store'
+  node_reference: null
+  x_position: 250
+  y_position: 100
+  left_input_id: null
+  right_input_id: null
+  input_ids: [1]
+  outputs: [3, 11]
+  output_handles: [output-0, output-0]
+  setting_input:
+    cache_results: false
+    geo_create_points_input:
+      x_column: store_lon
+      y_column: store_lat
+      crs: EPSG:4326
+      output_column_name: store_point
+- id: 3
+  type: geo_buffer
+  is_start_node: false
+  description: 'Service area: 15 km around each store, measured in the Dutch national grid (metres)'
+  node_reference: null
+  x_position: 500
+  y_position: 100
+  left_input_id: null
+  right_input_id: null
+  input_ids: [2]
+  outputs: [4, 7]
+  output_handles: [output-0, output-0]
+  setting_input:
+    cache_results: false
+    geo_buffer_input:
+      geometry_column: store_point
+      distance: 15000.0
+      calculation_crs: EPSG:28992
+      output_column_name: service_area
+- id: 4
+  type: geo_spatial_info
+  is_start_node: false
+  description: 'Check the areas: each is about 700 square kilometres, in square metres'
+  node_reference: null
+  x_position: 750
+  y_position: -50
+  left_input_id: null
+  right_input_id: null
+  input_ids: [3]
+  outputs: []
+  output_handles: []
+  setting_input:
+    cache_results: false
+    geo_spatial_info_input:
+      geometry_column: service_area
+      measures: [area, bounding_box]
+- id: 5
+  type: read
+  is_start_node: true
+  description: 'Customers: one row per customer, with longitude and latitude'
+  node_reference: null
+  x_position: 250
+  y_position: 350
+  left_input_id: null
+  right_input_id: null
+  input_ids: []
+  outputs: [6]
+  output_handles: [output-0]
+  setting_input:
+    cache_results: false
+    received_file:
+      path: __TEMPLATE_DATA_DIR__/store_customers.csv
+      file_type: csv
+      table_settings:
+        file_type: csv
+- id: 6
+  type: geo_create_points
+  is_start_node: false
+  description: 'One point per customer'
+  node_reference: null
+  x_position: 500
+  y_position: 350
+  left_input_id: null
+  right_input_id: null
+  input_ids: [5]
+  outputs: [7]
+  output_handles: [output-0]
+  setting_input:
+    cache_results: false
+    geo_create_points_input:
+      x_column: lon
+      y_column: lat
+      crs: EPSG:4326
+      output_column_name: customer_point
+- id: 7
+  type: geo_spatial_match
+  is_start_node: false
+  description: 'Customers (target) within a service area (universe). Matched: inside one. Unmatched: outside all'
+  node_reference: null
+  x_position: 750
+  y_position: 250
+  left_input_id: null
+  right_input_id: 3
+  input_ids: [6]
+  outputs: [8, 11]
+  output_handles: [output-0, output-1]
+  setting_input:
+    cache_results: false
+    geo_spatial_match_input:
+      target_column: customer_point
+      universe_column: service_area
+      relation: within
+- id: 8
+  type: geo_distance
+  is_start_node: false
+  description: 'Metres from each customer to the store whose area they are in'
+  node_reference: null
+  x_position: 1000
+  y_position: 150
+  left_input_id: null
+  right_input_id: null
+  input_ids: [7]
+  outputs: [9]
+  output_handles: [output-0]
+  setting_input:
+    cache_results: false
+    geo_distance_input:
+      from_column: customer_point
+      to_column: store_point
+      output_column_name: distance_to_store
+- id: 9
+  type: group_by
+  is_start_node: false
+  description: 'Per store: customers in its area, their orders and their average distance'
+  node_reference: null
+  x_position: 1250
+  y_position: 150
+  left_input_id: null
+  right_input_id: null
+  input_ids: [8]
+  outputs: [10]
+  output_handles: [output-0]
+  setting_input:
+    cache_results: false
+    groupby_input:
+      agg_cols:
+      - old_name: store_city
+        agg: groupby
+        new_name: store_city
+      - old_name: customer_id
+        agg: count
+        new_name: customers_in_area
+      - old_name: orders_last_year
+        agg: sum
+        new_name: orders_last_year
+      - old_name: distance_to_store
+        agg: mean
+        new_name: average_distance_m
+- id: 10
+  type: sort
+  is_start_node: false
+  description: ''
+  node_reference: null
+  x_position: 1500
+  y_position: 150
+  left_input_id: null
+  right_input_id: null
+  input_ids: [9]
+  outputs: [12]
+  output_handles: [output-0]
+  setting_input:
+    cache_results: false
+    sort_input:
+    - column: customers_in_area
+      how: descending
+- id: 11
+  type: geo_find_nearest
+  is_start_node: false
+  description: 'Customers outside every area: the nearest store and how far it is, in metres'
+  node_reference: null
+  x_position: 1000
+  y_position: 400
+  left_input_id: null
+  right_input_id: 2
+  input_ids: [7]
+  outputs: []
+  output_handles: []
+  setting_input:
+    cache_results: false
+    geo_find_nearest_input:
+      target_column: customer_point
+      universe_column: store_point
+      number_of_matches: 1
+      max_distance: null
+      distance_column_name: distance_to_store
+      rank_column_name: nearest_rank
+- id: 12
+  type: explore_data
+  is_start_node: false
+  description: 'Explore the output!'
+  node_reference: null
+  x_position: 1750
+  y_position: 150
+  left_input_id: null
+  right_input_id: null
+  input_ids: [10]
+  outputs: []
+  output_handles: []
+  setting_input:
+    cache_results: false
+    graphic_walker_input: null
+_template_meta:
+  template_id: store_service_areas
+  name: Store Service Areas
+  description: Turn store and customer coordinates into points, draw a 15 km service area around each store,
+    match the customers inside one, and find the nearest store for everyone else. Uses all six Spatial nodes.
+  category: Intermediate
+  tags: [spatial, geo_buffer, geo_spatial_match, geo_find_nearest]
+  node_count: 12
+  icon: map
+_required_csv_files: [store_locations.csv, store_customers.csv]

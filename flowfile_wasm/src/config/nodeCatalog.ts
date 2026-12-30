@@ -95,6 +95,19 @@ export function createNodeCategories(): NodeCategory[] {
       ]
     },
     {
+      name: 'Spatial',
+      isOpen: true,
+      docsUrl: 'https://edwardvaneechoud.github.io/Flowfile/users/visual-editor/nodes/spatial',
+      nodes: [
+        { type: 'geo_create_points', name: 'Create Points', icon: '', inputs: 1, outputs: 1, available: false, keywords: ['spatial', 'geo', 'gis', 'map', 'point', 'latitude', 'longitude', 'coordinates'], docsAnchor: 'create-points' },
+        { type: 'geo_buffer', name: 'Buffer', icon: '', inputs: 1, outputs: 1, available: false, keywords: ['spatial', 'geo', 'buffer', 'zone', 'trade area', 'radius'], docsAnchor: 'buffer' },
+        { type: 'geo_spatial_info', name: 'Spatial Info', icon: '', inputs: 1, outputs: 1, available: false, keywords: ['spatial', 'geo', 'area', 'length', 'centroid', 'bounding box'], docsAnchor: 'spatial-info' },
+        { type: 'geo_distance', name: 'Distance', icon: '', inputs: 1, outputs: 1, available: false, keywords: ['spatial', 'geo', 'distance'], docsAnchor: 'distance' },
+        { type: 'geo_spatial_match', name: 'Spatial Match', icon: '', inputs: 2, outputs: 2, available: false, keywords: ['spatial', 'geo', 'spatial join', 'point in polygon', 'intersects'], docsAnchor: 'spatial-match' },
+        { type: 'geo_find_nearest', name: 'Find Nearest', icon: '', inputs: 2, outputs: 1, available: false, keywords: ['spatial', 'geo', 'nearest', 'closest', 'distance'], docsAnchor: 'find-nearest' }
+      ]
+    },
+    {
       name: 'Aggregations',
       isOpen: true,
       docsUrl: 'https://edwardvaneechoud.github.io/Flowfile/users/visual-editor/nodes/aggregate',

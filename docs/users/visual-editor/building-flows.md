@@ -6,7 +6,7 @@ This page covers the canvas mechanics: creating a flow, adding and connecting no
 
 ![Flowfile Interface Overview](../../assets/images/ui/full_ui.png){ width="800px" }
 
-- **Left sidebar** — the node palette, grouped into six categories ([full reference](nodes/index.md))
+- **Left sidebar** — the node palette, grouped into seven categories ([full reference](nodes/index.md))
 - **Center canvas** — the flow itself
 - **Right sidebar** — settings for the selected node
 - **Bottom panel** — data preview for the selected node

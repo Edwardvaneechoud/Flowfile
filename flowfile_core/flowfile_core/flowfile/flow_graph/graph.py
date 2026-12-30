@@ -29,6 +29,7 @@ from flowfile_core.flowfile.flow_graph.builders.combine import CombineBuildersMi
 from flowfile_core.flowfile.flow_graph.builders.connectors import ConnectorBuildersMixin
 from flowfile_core.flowfile.flow_graph.builders.control import ControlBuildersMixin
 from flowfile_core.flowfile.flow_graph.builders.custom_nodes import CustomNodeBuildersMixin
+from flowfile_core.flowfile.flow_graph.builders.geospatial import GeospatialBuildersMixin
 from flowfile_core.flowfile.flow_graph.builders.io import (
     FileIoBuildersMixin,
 )
@@ -71,6 +72,7 @@ class FlowGraph(
     CanvasMixin,
     TransformBuildersMixin,
     CombineBuildersMixin,
+    GeospatialBuildersMixin,
     ControlBuildersMixin,
     CodeBuildersMixin,
     FileIoBuildersMixin,

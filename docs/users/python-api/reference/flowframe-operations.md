@@ -123,6 +123,18 @@ df = df.unique(subset=["product_id"])
 
 The result is a new table with the columns `ancestor`, `descendant`, `level`, `quantity` and `is_leaf`, plus `parent`, `quantity_per` and `path` for `"paths"`; the input's other columns are not carried through. `top_level_only=True` explodes only the items that never appear as a child, `include_self=True` adds a level-0 row from each exploded item to itself (only the top-level ones with `top_level_only=True`), and `max_depth` stops after that many levels. A cycle or a null quantity raises a `ComputeError` when the result is collected, not when the method is called.
 
+## Spatial
+
+Six methods are the Python form of the [Spatial nodes](../../visual-editor/nodes/spatial.md) and place those nodes: `geo_create_points()`, `geo_buffer()`, `geo_spatial_info()`, `geo_distance()`, `geo_spatial_match()` and `geo_find_nearest()`. All but the first read a geometry column: points, lines or polygons made by `geo_create_points()` or by [GeoPolars](https://github.com/pola-rs/geopolars) in a Polars code node. They need the `geo` extra: `pip install "flowfile[geo]"`.
+
+```python
+--8<-- "docs/examples/spatial_nodes.py:example"
+```
+
+`geo_create_points()` takes the x (longitude) and y (latitude) columns and the coordinate system they are in, `EPSG:4326` unless `crs` says otherwise. `geo_buffer()` draws its polygon in the units of the coordinates, which is degrees for longitude and latitude; `calculation_crs` moves the geometry to another system, buffers there in that system's units and moves the result back. `geo_spatial_info()` adds a column per measure, named `<geometry>_<measure>`, out of `"area"`, `"length"`, `"centroid"`, `"bounding_box"` and `"point_count"`. Distances, lengths and areas are in metres and square metres on longitude and latitude, and in the coordinate system's units otherwise.
+
+`geo_spatial_match()` and `geo_find_nearest()` take a second frame, the universe, and the geometry column of each; the two columns have to be in the same coordinate system. `geo_spatial_match()` reads `relation` as "this frame `intersects` / `contains` / `within` / `touches` the universe" and returns two frames: the matching pairs, and this frame's rows that matched nothing. `geo_find_nearest()` returns each row with its `number_of_matches` nearest universe rows, a `distance` column and a `nearest_rank` column, and leaves out the pairs further apart than `max_distance`. It measures every row against every universe row, so it is slow on two large frames. In both, a universe column whose name this frame already has gets the suffix `_right`.
+
 ## SQL queries
 
 `frame.sql(query)` and `ff.sql(query, ...)` place a [SQL Query node](../../visual-editor/nodes/transform.md#sql-query) and return its output frame. The query uses the Polars SQL dialect and must be a single `SELECT` or `WITH` statement.

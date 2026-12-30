@@ -58,6 +58,7 @@ CODEGEN_TESTS = (
     "test_sample_random_rows_operation",
     "test_simple_csv_read_and_filter",
     "test_sort_and_unique_operations",
+    "test_spatial_nodes_flowframe_export_calls_the_native_methods",
     "test_sql_query_flow_parameter_becomes_a_pipeline_argument",
     "test_sql_query_multiple_inputs_keep_their_order",
     "test_text_to_rows_operation",

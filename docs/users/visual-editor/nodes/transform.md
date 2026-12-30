@@ -318,6 +318,8 @@ With an [AI provider set up](../../../ai/providers.md), the bar above the editor
 
 <span id="geometry"></span>**Geometry**
 
+The [Spatial](spatial.md) nodes make points, draw buffers, measure and match geometries without code.
+
 `geo` is [GeoPolars](https://github.com/pola-rs/geopolars), an early release: it makes points, lines and polygons, and measures and reprojects them. This adds a point per row and its distance to Utrecht in metres:
 
 ```python

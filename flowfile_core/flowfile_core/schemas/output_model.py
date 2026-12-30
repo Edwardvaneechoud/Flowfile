@@ -228,6 +228,29 @@ def make_preview_cell_json_safe(value: Any, _depth: int = 0) -> Any:
     return _object_repr(value)
 
 
+class MapGeometryColumn(BaseModel):
+    """A geometry column of a map read: its rows are WKT text in longitude and latitude."""
+
+    name: str
+    crs: str | None = None
+    """The coordinate system the column itself is in; ``None`` when it names none."""
+    boxed: int = 0
+    """How many of the rows hold a shape too detailed to send, drawn as its bounding box."""
+
+
+class NodeMapRows(BaseModel):
+    """The first rows of a node's result for the preview's map."""
+
+    geometry_columns: list[MapGeometryColumn]
+    skipped: dict[str, str] = {}
+    """Geometry columns that are not drawn, each with the sentence that says why."""
+    columns: list[str]
+    """The other columns in ``rows``, shown when a shape is pointed at."""
+    rows: list[dict]
+    limit: int
+    has_more: bool = False
+
+
 class TableExample(BaseModel):
     """Represents a preview of a table, including schema and sample data.
 

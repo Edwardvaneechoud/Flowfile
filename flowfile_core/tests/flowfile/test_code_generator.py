@@ -769,6 +769,22 @@ def test_explode_hierarchy_flowframe_export_calls_the_native_method():
     verify_code_contains(code, '.explode_hierarchy("assembly", "component")')
 
 
+def test_spatial_nodes_flowframe_export_calls_the_native_methods():
+    pytest.importorskip("geopolars")
+    from tests.flowfile.test_geospatial_export import build_spatial_flow
+
+    code = export_flow_to_flowframe(build_spatial_flow())
+    verify_code_contains(
+        code,
+        '.geo_create_points("lon", "lat")',
+        '.geo_buffer("point", 20000.0, calculation_crs="EPSG:28992", output_column="zone")',
+        '.geo_spatial_info("zone", ["area", "length", "point_count"])',
+        '"point", "zone", relation="within")',
+        '"point", "point", number_of_matches=2, max_distance=40000.0)',
+        '.geo_distance("point", "zone", output_column="to_edge")',
+    )
+
+
 def test_explode_hierarchy_flowframe_export_rebuilds_the_native_node():
     code = export_flow_to_flowframe(create_explode_hierarchy_flow("bom", output_detail="paths"))
     result = get_result_from_generated_code(code)

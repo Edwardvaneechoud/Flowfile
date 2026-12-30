@@ -704,6 +704,17 @@ def _resolve_upstream_schemas(
     return resolved, warnings
 
 
+_GEO_COLUMN_FIELDS: dict[str, tuple[str, ...]] = {
+    "geo_create_points": ("x_column", "y_column"),
+    "geo_buffer": ("geometry_column",),
+    "geo_spatial_info": ("geometry_column",),
+    "geo_distance": ("from_column", "to_column"),
+    "geo_spatial_match": ("target_column", "universe_column"),
+    "geo_find_nearest": ("target_column", "universe_column"),
+}
+"""The settings of each spatial node that name an input column."""
+
+
 def with_steps_below(
     flow,
     staged_schemas: dict[int, list[FlowfileColumn]] | None,
@@ -858,6 +869,11 @@ def collect_column_refs(node_type: str, settings: BaseModel) -> list[str]:
             for col in (hierarchy.parent_column, hierarchy.child_column, hierarchy.quantity_column):
                 if col:
                     refs.append(col)
+
+    elif node_type in _GEO_COLUMN_FIELDS:
+        geo = getattr(settings, f"{node_type}_input", None)
+        if geo is not None:
+            refs.extend(col for field in _GEO_COLUMN_FIELDS[node_type] if (col := getattr(geo, field)))
 
     # Dedupe order-preserving so the refusal message is stable.
     seen: set[str] = set()
