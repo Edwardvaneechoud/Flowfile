@@ -1,97 +1,46 @@
 # Data Actions
 
-Everything Flowfile can do to your data is one of the actions on this page — read a file, filter rows, join two tables, summarize by group, train a model, write the result somewhere. You drag one onto the canvas, fill in its settings, and connect it to the next one. This page lists all of them, so you can see the full set without opening the app and find the one you need without knowing which category it lives in.
+Every action Flowfile has, by task and by name. On the canvas an action is called a **node**.
 
-!!! info "On the canvas, an action is called a node"
-    The palette, the canvas and the rest of this reference use the word **node**. One node is one action, and the two words mean the same thing here.
+The pages group them as the palette does: [Input Sources](input.md), [Transformations](transform.md), [Combine Operations](combine.md), [Aggregations](aggregate.md), [Spatial](spatial.md), [Machine Learning](ml.md) and [Output Operations](output.md).
 
 ## Find an action by what you want to do
 
-| You want to | Use | Where |
-|---|---|---|
-| Keep only the rows that meet a condition | **Filter data** | [Transformations](transform.md#filter-data) |
-| Add a calculated column | **Formula** | [Transformations](transform.md#formula) |
-| Remove duplicate rows | **Drop duplicates** | [Transformations](transform.md#drop-duplicates) |
-| Fix blanks, stray spaces and inconsistent casing | **Data cleansing** | [Transformations](transform.md#data-cleansing) |
-| Rename a lot of columns at once | **Rename columns** | [Transformations](transform.md#rename-columns) |
-| Choose, reorder or drop columns | **Select data** | [Transformations](transform.md#select-data) |
-| Number the rows | **Add record Id** | [Transformations](transform.md#add-record-id) |
-| Split one cell's list into separate rows | **Text to rows** | [Transformations](transform.md#text-to-rows) |
-| Look up values from another table (VLOOKUP) | **Join** | [Combine Operations](combine.md#join) |
-| Stack two files that share the same columns | **Union data** | [Combine Operations](combine.md#union-data) |
-| Match names that are spelled slightly differently | **Fuzzy match** | [Combine Operations](combine.md#fuzzy-match) |
-| Total a bill of materials or roll up a chart of accounts | **Explode hierarchy** | [Combine Operations](combine.md#explode-hierarchy) |
-| Run part of the flow only when a condition holds | **Gate** | [Combine Operations](combine.md#gate) |
-| Reuse another flow as a single step | **Run Flow** | [Combine Operations](combine.md#run-flow) |
-| Total or average per customer, month, region | **Group by** | [Aggregations](aggregate.md#group-by) |
-| Turn row values into columns (crosstab) | **Pivot data** | [Aggregations](aggregate.md#pivot-data) |
-| Turn columns back into rows | **Unpivot data** | [Aggregations](aggregate.md#unpivot-data) |
-| Running total, rank or moving average | **Window functions** | [Aggregations](aggregate.md#window-functions) |
-| Count the rows | **Count records** | [Aggregations](aggregate.md#count-records) |
-| Put rows with a longitude and latitude on the map | **Create points** | [Spatial](spatial.md#create-points) |
-| Find which zone or region each location lies in | **Spatial match** | [Spatial](spatial.md#spatial-match) |
-| Find the closest store, depot or branch | **Find nearest** | [Spatial](spatial.md#find-nearest) |
-| Read every file in a folder | **List files** | [Input Sources](input.md#list-files) |
-| Look at the data before deciding what to do | **Explore data** | [Output Operations](output.md#explore-data) |
-| Save a result colleagues can query and chart | **Write to Catalog** | [Output Operations](output.md#catalog-writer) |
-| Predict a number or a category | **Train Model**, then **Apply Model** | [Machine Learning](ml.md) |
-| Write SQL or Python instead of filling in a form | **SQL Query**, **Polars code**, **Python Script** | [Transformations](transform.md#sql-query) |
+| You want to | Use |
+|---|---|
+| Keep only the rows that meet a condition | [Filter data](transform.md#filter-data) |
+| Add a calculated column | [Formula](transform.md#formula) |
+| Remove duplicate rows | [Drop duplicates](transform.md#drop-duplicates) |
+| Fix blanks, stray spaces and inconsistent casing | [Data cleansing](transform.md#data-cleansing) |
+| Rename a lot of columns at once | [Rename columns](transform.md#rename-columns) |
+| Choose, reorder or drop columns | [Select data](transform.md#select-data) |
+| Number the rows | [Add record Id](transform.md#add-record-id) |
+| Split one cell's list into separate rows | [Text to rows](transform.md#text-to-rows) |
+| Look up values from another table (VLOOKUP) | [Join](combine.md#join) |
+| Stack two files that share the same columns | [Union data](combine.md#union-data) |
+| Match names that are spelled slightly differently | [Fuzzy match](combine.md#fuzzy-match) |
+| Total a bill of materials or roll up a chart of accounts | [Explode hierarchy](combine.md#explode-hierarchy) |
+| Run part of the flow only when a condition holds | [Gate](combine.md#gate) |
+| Reuse another flow as a single step | [Run Flow](combine.md#run-flow) |
+| Total or average per customer, month, region | [Group by](aggregate.md#group-by) |
+| Turn row values into columns (crosstab) | [Pivot data](aggregate.md#pivot-data) |
+| Turn columns back into rows | [Unpivot data](aggregate.md#unpivot-data) |
+| Running total, rank or moving average | [Window functions](aggregate.md#window-functions) |
+| Count the rows | [Count records](aggregate.md#count-records) |
+| Put rows with a longitude and latitude on the map | [Create points](spatial.md#create-points) |
+| Find which zone or region each location lies in | [Spatial match](spatial.md#spatial-match) |
+| Find the closest store, depot or branch | [Find nearest](spatial.md#find-nearest) |
+| Read every file in a folder | [List files](input.md#list-files) |
+| Look at the data before deciding what to do | [Explore data](output.md#explore-data) |
+| Save a result colleagues can query and chart | [Write to Catalog](output.md#catalog-writer) |
+| Predict a number or a category | [Train Model](ml.md#train-model), then [Apply Model](ml.md#apply-model) |
+| Write SQL or Python | [SQL Query](transform.md#sql-query), [Polars code](transform.md#polars-code) or [Python Script](transform.md#python-script) |
 
-Nothing here fits? [Build your own node](../node-designer.md) in the Node Designer, or [install one someone else published](../community-nodes.md).
-
-## The seven categories
-
-The palette groups actions the same way this reference does, under the same headings.
-
-<div class="grid cards" markdown>
-
--   :material-tray-arrow-down: **[Input Sources](input.md)**
-
-    ---
-
-    10 actions. Get data in: files, folders, databases, cloud storage, REST APIs, Kafka, Google Analytics, the catalog.
-
--   :material-table-edit: **[Transformations](transform.md)**
-
-    ---
-
-    14 actions. Reshape one dataset: filter, sort, cleanse, calculate columns, or drop into SQL, Polars or Python.
-
--   :material-call-merge: **[Combine Operations](combine.md)**
-
-    ---
-
-    9 actions. Bring datasets together with a join, union or fuzzy match — group connected records, explode a hierarchy, branch the flow with a gate, or call another flow.
-
--   :material-sigma: **[Aggregations](aggregate.md)**
-
-    ---
-
-    5 actions. Summarize and restructure: group, pivot, unpivot, count, window calculations.
-
--   :material-map-marker-radius: **[Spatial](spatial.md)**
-
-    ---
-
-    6 actions. Work with locations and shapes: make points, draw zones, measure, and match on place or distance.
-
--   :material-brain: **[Machine Learning](ml.md)**
-
-    ---
-
-    4 actions. Split a dataset, fit a model, score new rows, and measure how well it did.
-
--   :material-tray-arrow-up: **[Output Operations](output.md)**
-
-    ---
-
-    7 actions. Send results out: files, databases, cloud storage, the catalog, an API response — or explore them on screen.
-
-</div>
+For anything else, [build your own node](../node-designer.md) or [install a community node](../community-nodes.md).
 
 ## Every action, A to Z
 
-Actions marked ● also work in [Flowfile Lite](../../deployment/lite.md).
+● marks the actions that also run in [Flowfile Lite](../../deployment/lite.md), the browser version. Lite adds two of its own, External Data and External Output.
 
 | Action | What it does | Category | Lite |
 |---|---|---|:--:|
@@ -151,15 +100,10 @@ Actions marked ● also work in [Flowfile Lite](../../deployment/lite.md).
 | [Write to cloud provider](output.md#cloud-storage-writer) | Save data to AWS S3 and other cloud storage | Output | |
 | [Write to Database](output.md#database-writer) | Save data to database tables | Output | |
 
-A ● marks the 22 actions that also run in [Flowfile Lite](../../deployment/lite.md), the browser-only edition. Lite adds two of its own — External Data and External Output, which fetch from and post to a URL — for 24 in total.
+## How a node works
 
-## How an action works
+- **Handles.** Inputs are on the left, outputs on the right. How many there are depends on the action.
+- **Settings** open in the panel on the right when you click the node.
+- **Columns** are known as soon as the node is configured, before the flow runs. The rows appear after a run.
 
-Every node on the canvas behaves the same way:
-
-- **Inputs and outputs.** A node reads from whatever is connected to its input handles and passes its result on from its output handle. The count is fixed per action: Join takes two inputs, Random Split emits two outputs, Write data has no output at all.
-- **Settings.** Click a node and its settings open in the right-hand panel. The fields differ per action; each section below lists them.
-- **Schema preview.** Once configured, a node reports its output columns and types without running the flow. Run it to see actual rows in the preview panel.
-- **Lazy by default.** Most actions build up a Polars query that only executes when you run the flow, so intermediate steps cost nothing until you ask for a result.
-
-New to the canvas? [Building Flows](../building-flows.md) covers creating, connecting, configuring and running nodes. Every action here is also [available from Python](../../python-api/index.md).
+[Building Flows](../building-flows.md) covers the canvas. The same actions are [available from Python](../../python-api/index.md).

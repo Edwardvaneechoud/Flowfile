@@ -24,14 +24,14 @@ Two documentation surfaces exist; don't confuse them:
 
 | Surface | Source | Audience |
 |---|---|---|
-| **MkDocs site** (`docs/`) | Markdown pages + `docs/index.html` (count them: `find docs -name '*.md' | wc -l`), built by `mkdocs.yml`, deployed to `https://edwardvaneechoud.github.io/Flowfile/` | End users (visual editor, Python API) and external contributors |
+| **MkDocs site** (`docs/`) | Markdown pages (count them: `find docs -name '*.md' | wc -l`), built by `mkdocs.yml`, deployed to `https://edwardvaneechoud.github.io/Flowfile/` | End users (visual editor, Python API) and external contributors |
 | **CLAUDE.md files** (9: root + 8 packages) | Not part of the MkDocs build; plain files read by AI agents and human contributors | Anyone working *inside* the repo — see §6 |
 
 The `docs/` tree structure mirrors `mkdocs.yml`'s `nav:` block almost exactly (verify by diffing them — see §3.3 for the one place they currently disagree). Top-level layout:
 
 | Path | What goes there |
 |---|---|
-| `docs/index.html` | The site home — hand-written HTML, not Markdown. See the trap in §3.1 before touching it. |
+| `docs/index.md` | The start page: what Flowfile is, install, one example, a table of links (§3.1). |
 | `docs/quickstart.md` | The single "get started in 5 minutes" page — both the no-code and Python-API paths live here. |
 | `docs/community.md` | Discussions-vs-Issues routing, contribution ways, Contributor Covenant. |
 | `docs/users/` | **End-user guides**: how to use a shipped feature. `formulas/` (formula language + generated function reference), `visual-editor/` (nodes, catalog, kernels, tutorials), `python-api/` (concepts, reference, tutorials), `deployment/` (Lite/desktop/pip/Docker). New user-facing feature docs go here. |
@@ -62,16 +62,16 @@ Every new page must be added to `mkdocs.yml`'s `nav:` block by hand — MkDocs d
 
 ## 3. Traps — read before touching `docs/`
 
-### 3.1 The site home is `docs/index.html`, not `index.md`
+### 3.1 The site home is a plain Markdown page
 
-`mkdocs.yml`'s `nav:` starts with `- Home: index.html`. The home page is a hand-authored HTML file (raw `<a href>` tags, inline CSS using Material's CSS custom properties) — MkDocs supports mixing static HTML pages into the nav alongside Markdown, and this repo uses that for the landing page. If you "fix" this by adding a `docs/index.md` and repointing the nav, you change the entire site's home page and lose all the hand-tuned hero/feature-grid markup in one edit. If the home page needs a content change, edit `docs/index.html` directly.
+`docs/index.md` is the start page (since 2026-12; before that it was a hand-written `index.html` that repeated flowfile.io). Keep it a short start page: `flowfile-docs-review` §2 says what it holds. The old `what-is-flowfile*.html` URLs redirect to it, and flowfile.io's "Docs" links still use one of them, so keep those `redirect_maps` entries.
 
 ### 3.2 `use_directory_urls: false` — know which links need `.html`
 
 `mkdocs.yml` sets `use_directory_urls: false`, so **every non-index page publishes as a flat `<name>.html` file**, not a directory with an `index.html` inside (e.g. `quickstart.md` → `quickstart.html`, reachable at `.../quickstart.html`, *not* `.../quickstart/`). Two different rules apply depending on where the link lives:
 
 - **Inside a `.md` page**, write relative links the normal way, ending in `.md` (e.g. `[Provider Setup](providers.md)`, `[Visual Editor](visual-editor/index.md)`) — MkDocs' Markdown processor rewrites these to the correct published extension at build time regardless of the `use_directory_urls` setting. This is why the existing pages are full of `.md`-suffixed relative links and they all work.
-- **Inside `docs/index.html`** (raw HTML, not run through the Markdown link-rewriter) **or any hardcoded absolute URL outside the docs build** (README.md, CONTRIBUTING.md, a package README linking to the hosted site), you must write the *actual published path* by hand: flat pages need the literal `.html` suffix (`href="quickstart.html"`, not `href="quickstart/"` — the latter 404s because no such directory exists), while section index pages can use a trailing-slash directory form (`href="users/"`, `href="for-developers/"`) because `index.html` is always served as the directory default regardless of `use_directory_urls`. `docs/index.html` itself mixes both forms correctly today — use it as the reference. `CONTRIBUTING.md` links to `https://edwardvaneechoud.github.io/Flowfile/community.html` for the same reason.
+- **In a hardcoded absolute URL outside the docs build** (README.md, CONTRIBUTING.md, a package README, the app), write the *published path*: flat pages need the literal `.html` suffix (`…/Flowfile/quickstart.html`; `…/quickstart/` is a 404), while section index pages can use the directory form (`…/Flowfile/users/`), because `index.html` is always the directory default. `CONTRIBUTING.md` links to `https://edwardvaneechoud.github.io/Flowfile/community.html` for the same reason.
 
 ### 3.3 Forgetting the `nav:` entry makes a page invisible, not broken
 
