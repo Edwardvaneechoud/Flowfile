@@ -34,7 +34,7 @@ A project folder holds YAML files of your resources:
 | `visualizations/` | One `.visualization.yaml` per saved chart: its spec and its source, a table by name or a SQL query. A chart that belongs to a dashboard names it under `dashboard`, by the dashboard's `dashboard_uuid`. |
 | `dashboards/` | One `.dashboard.yaml` per dashboard: its layout, tabs, tiles and filters. A tile names its chart by the chart's `viz_uuid`, so a dashboard is its file plus the files of the charts it uses. |
 | `secrets.yaml` | The names of the secrets you created on the Secrets page (no values). Secrets a feature keeps for itself, such as an AI provider key, a Kafka connection's password or the GitHub publish token, are not listed. |
-| `tables/` | One `.table.yaml` per catalog table: its definition, its schema and where its data lives, never the data itself. A table's file names its producing flow only when that flow is in the project. |
+| `tables/` | One `.table.yaml` per catalog table: its definition, its schema and where its data lives, never the data itself. A table's file names its producing flow only when that flow is in the project. A table a flow writes into the catalog of a connected hub has a file too. Its data and its record stay in that catalog. |
 | `namespaces.yaml`, `models.yaml`, `kernels.yaml` | Catalog metadata manifests. |
 | `.gitignore` | Guards against committing secrets and local data. |
 
@@ -54,7 +54,7 @@ A version is a commit of your resources' definitions: what they are and how they
 
 ### Tracking data artifacts
 
-The **track data artifacts** toggle (on by default) adds `tables` and `models` to the `kinds` list in `project.yaml`, or removes them. When on, catalog-table metadata (`tables/`) and global-model metadata (`models.yaml`) are written too. Turn it off to keep a project focused on flows and connections and leave data-artifact metadata out of git entirely. The materialized table data itself is never committed regardless — only its metadata.
+The **track data artifacts** toggle (on by default) adds `tables` and `models` to the `kinds` list in `project.yaml`, or removes them. When on, catalog-table metadata (`tables/`) and global-model metadata (`models.yaml`) are written too. Turn it off to keep a project focused on flows and connections and leave data-artifact metadata out of git, except the files of tables your flows write into the catalog of a connected hub. The materialized table data itself is never committed regardless — only its metadata.
 
 ### Tracking flows in General
 

@@ -21,7 +21,8 @@
           <p class="setting-desc">
             Version catalog tables, dashboards and ML models alongside your flows. When off, only
             flows, connections and schedules are saved, and existing data-artifact files are dropped
-            from the project folder.
+            from the project folder, except the files of tables your flows write into the catalog of
+            a connected hub.
           </p>
         </div>
         <el-switch v-model="trackDataArtifacts" :disabled="saving" />

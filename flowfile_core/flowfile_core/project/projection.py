@@ -13,12 +13,13 @@ import json
 import logging
 import time
 from pathlib import Path
+from typing import NamedTuple
 
 import yaml
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from flowfile_core.catalog import CatalogService, SQLAlchemyCatalogRepository
+from flowfile_core.catalog import CatalogService, SQLAlchemyCatalogRepository, table_sources
 from flowfile_core.catalog.constants import ROOT_CATALOG
 from flowfile_core.catalog.repository import tables_kept_here
 from flowfile_core.catalog.services import notebook_store
@@ -184,13 +185,38 @@ def _reference_lookup(db: Session):
     return lookup
 
 
-# flow_path -> (owner_id, stamp, [(kind, settings, answer)], (stem, text))
+class FlowFile(NamedTuple):
+    """A flow as the export holds it: its file's stem and text, and the tables it writes into a remote catalog, each
+    ``(catalog, schema, name) -> source``."""
+
+    stem: str
+    text: str
+    remote_tables: dict[tuple, str]
+
+
+def _remote_tables(data: dict) -> dict[tuple, str]:
+    """The tables a flow's catalog writers write into a remote catalog. A name a flow parameter fills in is known only
+    when the flow runs, so it gives none; nor does one whose schema is not written ``catalog.schema``, as a further dot
+    there could belong to either. A dot in the table's own name is part of that name."""
+    tables: dict[tuple, str] = {}
+    for node in data.get("nodes") or []:
+        settings = node.get("setting_input") if node.get("type") == "catalog_writer" else None
+        write = settings.get("catalog_write_settings") if isinstance(settings, dict) else None
+        if not isinstance(write, dict) or not table_sources.is_remote(write.get("source")):
+            continue
+        key = (*(write.get("namespace_full_name") or "").split("."), write.get("table_name"))
+        if len(key) == 3 and all(key) and not any("${" in part for part in key):
+            tables[key] = write["source"]
+    return tables
+
+
+# flow_path -> (owner_id, stamp, [(kind, settings, answer)], FlowFile)
 _flow_texts: dict[str, tuple] = {}
 _FRESH_MTIME_NS = 2_000_000_000  # younger files are not cached: coarse mtimes can hide a same-size rewrite
 
 
-def flow_file(db: Session, reg: FlowRegistration, namespace: dict | None = None) -> tuple[str, str] | None:
-    """The stem a flow's file is named after and the file's text, or ``None`` when it is not exportable.
+def flow_file(db: Session, reg: FlowRegistration, namespace: dict | None = None) -> FlowFile | None:
+    """A flow's ``FlowFile``, or ``None`` when it is not exportable.
 
     The result is cached per flow path, keyed on the file's mtime and size, the registration's uuid, name and
     namespace, and the answers the reference lookup gave while rendering. A hit asks those lookups again (database
@@ -216,7 +242,8 @@ def flow_file(db: Session, reg: FlowRegistration, namespace: dict | None = None)
     if data is None:
         return None
     stem = _name_stem(data.get("flowfile_name") or reg.name)
-    result = stem, dump_yaml(normalize_flow_data(data, reg.flow_uuid, reg.name, namespace, lookup=recording))
+    normalized = normalize_flow_data(data, reg.flow_uuid, reg.name, namespace, lookup=recording)
+    result = FlowFile(stem, dump_yaml(normalized), _remote_tables(normalized))
     if time.time_ns() - st.st_mtime_ns >= _FRESH_MTIME_NS:
         _flow_texts[reg.flow_path] = (reg.owner_id, stamp, asked, result)
     else:
@@ -251,13 +278,13 @@ def general_flow_names(db: Session, owner_id: int) -> list[str]:
     return sorted(names, key=str.casefold)
 
 
-def export_flows(db: Session, owner_id: int, track_general: bool = True) -> dict[str, tuple[str, str]]:
-    """``{flow_uuid: (file stem, text)}`` of the owner's exportable flows, the stems assigned in memory; a flow in
+def export_flows(db: Session, owner_id: int, track_general: bool = True) -> dict[str, FlowFile]:
+    """``{flow_uuid: FlowFile}`` of the owner's exportable flows, the stems assigned in memory; a flow in
     the General catalog only when ``track_general``.
 
     Flows are taken in ``flow_uuid`` order and a stem an earlier flow holds, compared without letter case
     (a case-insensitive filesystem holds one of the two), gets the flow's ``_<uuid8>`` suffix."""
-    out: dict[str, tuple[str, str]] = {}
+    out: dict[str, FlowFile] = {}
     taken: set[str] = set()
     seen: set[str] = set()
     namespaces: dict[int | None, dict | None] = {}
@@ -269,11 +296,11 @@ def export_flows(db: Session, owner_id: int, track_general: bool = True) -> dict
         exported = flow_file(db, reg, namespaces[reg.namespace_id])
         if exported is None:
             continue
-        stem, text = exported
+        stem = exported.stem
         if stem.casefold() in taken:
             stem = f"{stem}_{reg.flow_uuid[:8]}"
         taken.add(stem.casefold())
-        out[reg.flow_uuid] = (stem, text)
+        out[reg.flow_uuid] = exported._replace(stem=stem)
         seen.add(reg.flow_path)
     for path, cached in list(_flow_texts.items()):
         if cached[0] == owner_id and path not in seen:
@@ -536,13 +563,43 @@ def _table_stems(keys: list[tuple]) -> dict[tuple, str]:
     return stems
 
 
-def export_tables(db: Session, owner_id: int) -> dict[str, str]:
+def _remote_table_entry(key: tuple, source: str) -> dict:
+    """What a file says of a table a remote catalog keeps: its name and which catalog, as its record is kept there."""
+    catalog, schema, name = key
+    return {
+        "name": name,
+        "namespace": {"catalog": catalog, "schema": schema},
+        "table_type": "physical",
+        "storage_format": "delta",
+        "pointer": {"type": "remote", "source": source},
+    }
+
+
+def names_remote_table(entry) -> bool:
+    """Whether a table's entry names a table a remote catalog keeps, which is no table of this install."""
+    pointer = entry.get("pointer") if isinstance(entry, dict) else None
+    return isinstance(pointer, dict) and pointer.get("type") == "remote"
+
+
+def _table_files(by_key: dict[tuple, dict]) -> dict[str, str]:
+    stems = _table_stems(list(by_key))
+    return {f"tables/{stems[key]}.table.yaml": dump_yaml(entry) for key, entry in by_key.items()}
+
+
+def export_remote_tables(remote: dict[tuple, str]) -> dict[str, str]:
+    """``{path: text}`` of the tables flows write into a remote catalog (``FlowFile.remote_tables``)."""
+    return _table_files({key: _remote_table_entry(key, source) for key, source in remote.items()})
+
+
+def export_tables(db: Session, owner_id: int, remote: dict[tuple, str] | None = None) -> dict[str, str]:
     """``{path: text}`` of the owner's physical tables and SQL-view virtual tables, one file each as
     definition + schema + a portable data pointer, the namespace inside the file. Flow-produced virtual tables
     are skipped (their serialized plan isn't portable; re-running the producer flow rebuilds them). Volatile
     data stats (row/size counts, run id, timestamps) are stripped so a pure data write doesn't churn the file.
     An import knows a table by its catalog, schema and name, so of tables sharing all three only the oldest row
-    is written. The lineage rows of tables a catalog kept elsewhere keeps are left out, as that catalog is."""
+    is written. The lineage rows of tables a catalog kept elsewhere keeps are left out, as that catalog is.
+    ``remote`` are the tables flows write into a remote catalog; a table of the owner's own with the
+    same three names keeps its file."""
     rows = (
         db.query(CatalogTable)
         .filter(CatalogTable.owner_id == owner_id, tables_kept_here())
@@ -556,8 +613,9 @@ def export_tables(db: Session, owner_id: int) -> dict[str, str]:
         entry = _table_entry(db, table)
         namespace = entry.get("namespace") or {}
         by_key.setdefault((namespace.get("catalog"), namespace.get("schema"), entry["name"]), entry)
-    stems = _table_stems(list(by_key))
-    return {f"tables/{stems[key]}.table.yaml": dump_yaml(entry) for key, entry in by_key.items()}
+    for key, source in (remote or {}).items():
+        by_key.setdefault(key, _remote_table_entry(key, source))
+    return _table_files(by_key)
 
 
 # --- models (global artifacts) -----------------------------------------------

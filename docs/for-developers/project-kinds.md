@@ -19,6 +19,7 @@ A kind is a `kinds.Kind`, a frozen dataclass:
 | `apply(ctx, entries)` | Writes the objects `entries` returned for the kind's files into the database, adding and changing rows. Deletes go through `delete`, so `apply` never removes an object. |
 | `after`, `before` | Names of kinds this one is applied after, and before. |
 | `cap` | The most files or entries an import accepts, or none. |
+| `unlisted_export(ctx)` | Optional: the files of the kind that a project which does not list it holds too, so a save keeps them. `entries` must leave them out, so they are never an unsaved change. Core's catalog tables use it for the tables a flow writes into a remote catalog. |
 
 Project files stay secret-free: an export writes no secret value and no ciphertext. A kind that needs a secret writes a reference to it by name.
 
