@@ -320,7 +320,7 @@ const startNewChat = async (): Promise<void> => {
   flex-shrink: 0;
   margin-right: var(--spacing-1);
   font-size: var(--font-size-xl);
-  color: var(--color-accent);
+  color: var(--color-ai-text);
 }
 
 /* Too narrow for the whole word, the word wraps onto a hidden second line instead of showing cut. */
@@ -414,8 +414,8 @@ const startNewChat = async (): Promise<void> => {
 }
 
 .assistant-header__tool.is-open {
-  border-color: var(--color-accent-purple, #667eea);
-  color: var(--color-accent-purple, #667eea);
+  border-color: var(--color-ai-text);
+  color: var(--color-ai-text);
   background-color: var(--color-background-primary);
 }
 
@@ -567,7 +567,7 @@ const startNewChat = async (): Promise<void> => {
   padding: 8px 6px 4px;
   border: none;
   background: transparent;
-  color: var(--color-accent-purple, #667eea);
+  color: var(--color-ai-text);
   font-size: 12px;
   font-weight: 500;
   font-family: inherit;
@@ -577,7 +577,7 @@ const startNewChat = async (): Promise<void> => {
 }
 
 .assistant-header__settings-link:hover {
-  color: var(--color-accent-purple-hover, #4f5fcc);
+  color: var(--color-text-primary);
 }
 
 .assistant-header__settings-link i {

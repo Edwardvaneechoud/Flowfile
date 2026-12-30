@@ -314,6 +314,8 @@ input_df.filter(pl.col('Age') > 30)
 
 The code runs where the flow runs, on the worker or, for a local run, in Flowfile's own process, and it runs once over the node's inputs, so code that collects an input, reads a value of it or writes a file does that there, once, as a script would. Before the node has run, the designer predicts its columns by running the code once more over an empty frame of each input, so code that reads a value of its input shows its columns once the node has run.
 
+With an [AI provider set up](../../../ai/providers.md), the bar above the editor writes, changes, fixes or explains the code: see [Help in the code editors](../../../ai/index.md#help-in-the-code-editors).
+
 <span id="geometry"></span>**Geometry**
 
 The [Spatial](spatial.md) nodes make points, draw buffers, measure and match geometries without code.

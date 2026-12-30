@@ -687,19 +687,19 @@ const loadFieldsFromSchema = async () => {
   width: 28px;
   height: 28px;
   padding: 0;
-  border: 1px solid var(--el-border-color-lighter);
+  border: 1px solid var(--color-ai-border);
   background-color: var(--el-bg-color);
   border-radius: 50%;
   cursor: pointer;
-  color: var(--el-color-primary);
+  color: var(--color-ai-text);
   transition:
     background-color 0.12s ease,
     border-color 0.12s ease;
 }
 
 .ai-inline-actions-trigger__button:hover {
-  background-color: var(--el-color-primary-light-9);
-  border-color: var(--el-color-primary-light-5);
+  background-color: var(--color-ai-subtle-hover);
+  border-color: var(--color-ai);
 }
 
 .ai-inline-actions-trigger__icon {

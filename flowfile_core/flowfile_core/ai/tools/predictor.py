@@ -57,6 +57,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel
 
+from flowfile_core.ai.data_rule import error_without_plan
 from flowfile_core.ai.tools.classification import (
     is_predictable_via_mirror,
 )
@@ -204,7 +205,7 @@ class PredictionProblem:
 
 def _one_line(error: BaseException) -> str:
     """The error's own first lines as one line, without the plan Polars prints under it."""
-    text = str(error).split("Resolved plan until failure")[0]
+    text = error_without_plan(str(error))
     lines = [line.strip() for line in text.splitlines() if line.strip()]
     said = " ".join(lines[:3]) or type(error).__name__
     return said if len(said) <= _PROBLEM_CHARS else f"{said[: _PROBLEM_CHARS - 3]}..."
@@ -477,6 +478,7 @@ def predict_schema_checked(
     right_input_node_id: int | None = None,
     flow=None,
     check_types: bool = False,
+    code_is_plain: bool = False,
     budget: ZeroRowBudget | None = None,
 ) -> Prediction:
     """Predict the output schema by dispatching ``add_<node_type>`` on a throwaway
@@ -502,6 +504,10 @@ def predict_schema_checked(
     The second answer is the error the prediction raised (:func:`classify_problem`), which ``FlowNode`` itself only
     logs. With ``check_types`` a step of ``_ZERO_ROW_TYPES`` whose columns were predicted is also run over inputs
     with no rows (:func:`_zero_row_failure`), which finds the type errors a column prediction accepts.
+
+    ``code_is_plain`` predicts a Polars Code step too, by running its code over inputs with no rows; only a caller that
+    checked the code first may say so (:func:`flowfile_core.ai.code_check.is_plain_polars`).
+
     ``budget`` is what the checks of the whole change share; without it the step gets one of its own. The columns of a
     SQL step come from the worker, so they are waited for no longer than the budget allows (:func:`_asked_once`).
     """
@@ -510,7 +516,7 @@ def predict_schema_checked(
         main = [uid for uid in upstream_schemas if uid != right_input_node_id]
     else:
         main = [uid for uid in dict.fromkeys(main_input_node_ids) if uid in upstream_schemas]
-    if not is_predictable_via_mirror(node_type, settings):
+    if not is_predictable_via_mirror(node_type, settings) and not (code_is_plain and node_type == "polars_code"):
         return None, _names_not_there(node_type, settings, upstream_schemas, main, right_input_node_id)
 
     def predict() -> Prediction:

@@ -67,7 +67,7 @@ If no credential row exists for a user, Flowfile falls back to the standard prov
 
 | Card | What it sets |
 |---|---|
-| **Models** | The **Main model** (provider and model) every AI feature uses, and **Models per task**: a provider and model of its own for one task, grouped as **Assistant** (Chat, Auto: chat or agent, Questions about data, Agent, Simple build, Paste, Failed runs), **Flows** (Node settings, Schedules, Node actions, Documentation, Lineage, Next node, Quick command, Code from words), **Semantic models** (Questions, Suggestions) and **Dashboards** (Charts, Dashboard pages). A task on **Same as main** follows the main model. The assistant's gear button switches the main model too. |
+| **Models** | The **Main model** (provider and model) every AI feature uses, and **Models per task**: a provider and model of its own for one task, grouped as **Assistant** (Chat, Auto: chat or agent, Questions about data, Agent, Simple build, Paste, Failed runs), **Flows** (Node settings, Schedules, Node actions, Documentation, Lineage, Next node, Quick command, Code), **Semantic models** (Questions, Suggestions) and **Dashboards** (Charts, Dashboard pages). A task on **Same as main** follows the main model. The assistant's gear button switches the main model too. |
 | **Data sent to the AI** | **Send data values**, which applies to every AI place; see [What is sent](index.md#send-data-values). Greyed out when the server turns it off (`FLOWFILE_AI_SEND_DATA`). |
 | **Building flows** | What Simple build writes (**FlowFrame code** or **Node settings**), the **Agent variant** (**Staged**, the default; **Live (REPL)**; **Single-shot full**) and **Verify plan completion**; see [Agent](index.md#agent-multi-step-builder). |
 

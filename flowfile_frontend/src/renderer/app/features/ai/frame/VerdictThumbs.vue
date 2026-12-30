@@ -102,7 +102,7 @@ const saveWhy = async (): Promise<void> => {
 </script>
 
 <template>
-  <div class="verdict-thumbs">
+  <div class="verdict-thumbs" :class="{ 'is-judged': current !== null }">
     <span class="verdict-thumbs__label" :data-testid="`${testid}-verdict`">
       {{ label }}
       <span v-if="current === 'not_right' && currentNote && !asking" class="verdict-thumbs__note"

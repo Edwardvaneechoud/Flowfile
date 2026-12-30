@@ -212,12 +212,12 @@ async function fixWithAi() {
         <el-button
           v-if="canFix"
           size="small"
-          type="primary"
           class="fix-with-ai"
           :loading="sending"
           :disabled="busy"
           @click="fixWithAi"
         >
+          <span class="material-icons" aria-hidden="true">auto_awesome</span>
           Fix with AI
         </el-button>
       </template>
@@ -369,6 +369,27 @@ button:not(.el-button):disabled {
 }
 .actions :deep(.el-button + .el-button) {
   margin-left: 0;
+}
+.actions :deep(.fix-with-ai) {
+  --el-button-text-color: #ffffff;
+  --el-button-bg-color: var(--color-ai);
+  --el-button-border-color: var(--color-ai);
+  --el-button-hover-text-color: #ffffff;
+  --el-button-hover-bg-color: var(--color-ai-hover);
+  --el-button-hover-border-color: var(--color-ai-hover);
+  --el-button-active-text-color: #ffffff;
+  --el-button-active-bg-color: var(--color-ai-hover);
+  --el-button-active-border-color: var(--color-ai-hover);
+  --el-button-disabled-text-color: #ffffff;
+  --el-button-disabled-bg-color: var(--color-ai);
+  --el-button-disabled-border-color: var(--color-ai);
+}
+.actions :deep(.fix-with-ai.is-disabled) {
+  opacity: 0.5;
+}
+.actions .fix-with-ai .material-icons {
+  margin-right: 4px;
+  font-size: 13px;
 }
 .check-workers {
   text-decoration: none;
