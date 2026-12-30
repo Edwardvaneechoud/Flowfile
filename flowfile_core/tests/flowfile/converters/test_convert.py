@@ -3018,7 +3018,7 @@ def test_map_input_keeps_a_drawn_shape_byte_for_byte(map_input: ConversionResult
     assert raw["data"][1] == ['{"type":"point","coordinates":[4.895168,52.370216]}']
     row = report_row(map_input, 1)
     assert (row.status, row.reason) == ("partial", "option_unsupported")
-    assert "no spatial type" in row.messages[0]
+    assert "does not turn them into a geometry column" in row.messages[0]
 
 
 def test_map_input_says_what_it_did_not_import(map_input: ConversionResult):

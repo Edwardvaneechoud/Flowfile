@@ -125,15 +125,27 @@ The result is a new table with the columns `ancestor`, `descendant`, `level`, `q
 
 ## Spatial
 
-Six methods are the Python form of the [Spatial nodes](../../visual-editor/nodes/spatial.md) and place those nodes: `geo_create_points()`, `geo_buffer()`, `geo_spatial_info()`, `geo_distance()`, `geo_spatial_match()` and `geo_find_nearest()`. All but the first read a geometry column: points, lines or polygons made by `geo_create_points()` or by [GeoPolars](https://github.com/pola-rs/geopolars) in a Polars code node. They need the `geo` extra: `pip install "flowfile[geo]"`.
+Six methods place the [Spatial nodes](../../visual-editor/nodes/spatial.md). That page explains geometry columns, coordinate systems and units. The methods need the `geo` extra: `pip install "flowfile[geo]"`.
+
+| Method | What it does |
+|---|---|
+| `geo_create_points(x, y)` | Adds a point per row. `x` is the longitude column, `y` the latitude column. `crs` is the coordinate system they are in, `"EPSG:4326"` by default. |
+| `geo_buffer(geometry, distance)` | Adds an area around each shape. On longitude and latitude `distance` is in degrees; set `calculation_crs` to a grid in metres to give it in metres. |
+| `geo_spatial_info(geometry, measures)` | Adds a column per measure, named `<geometry>_<measure>`: `"area"`, `"length"`, `"centroid"`, `"bounding_box"` or `"point_count"`. |
+| `geo_distance(from_geometry, to_geometry)` | Adds the distance between two geometry columns of the same row. |
+| `geo_spatial_match(universe, target_geometry, universe_geometry)` | Matches this frame's rows to those of `universe` by location. Returns two frames: the matches, and this frame's rows without one. |
+| `geo_find_nearest(universe, target_geometry, universe_geometry)` | Finds the closest rows of `universe` for each row of this frame. |
+
+This example draws a 25 km service area around two depots, finds the shops inside one, and finds the closest depot for every shop:
 
 ```python
 --8<-- "docs/examples/spatial_nodes.py:example"
 ```
 
-`geo_create_points()` takes the x (longitude) and y (latitude) columns and the coordinate system they are in, `EPSG:4326` unless `crs` says otherwise. `geo_buffer()` draws its polygon in the units of the coordinates, which is degrees for longitude and latitude; `calculation_crs` moves the geometry to another system, buffers there in that system's units and moves the result back. `geo_spatial_info()` adds a column per measure, named `<geometry>_<measure>`, out of `"area"`, `"length"`, `"centroid"`, `"bounding_box"` and `"point_count"`. Distances, lengths and areas are in metres and square metres on longitude and latitude, and in the coordinate system's units otherwise.
-
-`geo_spatial_match()` and `geo_find_nearest()` take a second frame, the universe, and the geometry column of each; the two columns have to be in the same coordinate system. `geo_spatial_match()` reads `relation` as "this frame `intersects` / `contains` / `within` / `touches` the universe" and returns two frames: the matching pairs, and this frame's rows that matched nothing. `geo_find_nearest()` returns each row with its `number_of_matches` nearest universe rows, a `distance` column and a `nearest_rank` column, and leaves out the pairs further apart than `max_distance`. It measures every row against every universe row, so it is slow on two large frames. In both, a universe column whose name this frame already has gets the suffix `_right`.
+- **Units.** Distances, lengths and areas are in metres and square metres on longitude and latitude, and in the grid's own unit otherwise.
+- **Two frames.** Both geometry columns must be in the same coordinate system. A column of `universe` whose name this frame already has gets `_right` added.
+- **`geo_spatial_match()`** takes `relation`: `"intersects"` (the default), `"contains"`, `"within"` or `"touches"`. Read it as "this frame's shape is `within` the universe's shape".
+- **`geo_find_nearest()`** adds a `distance` and a `nearest_rank` column. `number_of_matches` sets how many rows to keep, and `max_distance` drops those further away. It compares every row with every row, so it is slow on two large frames.
 
 ## SQL queries
 

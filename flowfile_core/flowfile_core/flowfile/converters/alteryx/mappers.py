@@ -4508,8 +4508,8 @@ MAP_INPUT_SELECT_MODE = "select"
 # Alteryx writes a drawn shape as its own lowercase literal, which is not GeoJSON.
 _MAP_INPUT_SPATIAL_RE = re.compile(r'^\s*\{\s*"type"\s*:\s*"\w+"\s*,\s*"coordinates"\s*:', re.IGNORECASE)
 MAP_INPUT_SPATIAL_MESSAGE = (
-    "The drawn shapes are kept exactly as Alteryx wrote them, as text: Flowfile has no spatial type, "
-    "and every spatial tool that would read them is out of scope."
+    "The drawn shapes are kept exactly as Alteryx wrote them, as text: the importer does not turn "
+    "them into a geometry column, so Flowfile's Spatial nodes cannot read them as they are."
 )
 
 
