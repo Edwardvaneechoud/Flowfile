@@ -42,7 +42,7 @@ Every Alteryx tool gets one row with a status:
 | `partial` | A node was built, but something needs your eye: the message says exactly what (row order, an invented column name, an option Alteryx has and Flowfile does not). |
 | `commented` | The tool's expression could not be translated. The original is kept as a comment inside a stub node so you can rewrite it. |
 | `placeholder` | No Flowfile equivalent. A pass-through node carries the tool's full configuration as comments so you can rebuild it by hand. |
-| `out_of_scope` | Spatial, reporting, Calgary, machine-learning, computer-vision and GenAI tools. Not planned. |
+| `out_of_scope` | Spatial, reporting, Calgary, machine-learning, computer-vision and GenAI tools. Not converted. A pass-through node keeps the rest of the flow connected. For spatial tools, see [Spatial tools](#spatial-tools). |
 | `no_op` | Tools with no data effect (Message, Test, Detour). Nothing is emitted. |
 
 Every wire that could not be connected is reported on both of its ends.
@@ -54,6 +54,24 @@ Open the flow and the report's notes are on the canvas: a placeholder node carri
 ![The imported flow on the canvas with the placeholder node labelled Needs manual conversion](../assets/images/alteryx/imported-flow-canvas.png)
 
 ![A placeholder node opened: the Polars Code settings show the reason and the original Alteryx configuration as comments](../assets/images/alteryx/placeholder-node.png)
+
+## Spatial tools
+
+Spatial tools are not converted yet. Each one becomes a pass-through node, which keeps the rest of the flow connected. Flowfile has [Spatial nodes](visual-editor/nodes/spatial.md) to rebuild the step with:
+
+| Alteryx tool | Flowfile node |
+|---|---|
+| Create Points | [Create points](visual-editor/nodes/spatial.md#create-points) |
+| Buffer | [Buffer](visual-editor/nodes/spatial.md#buffer) |
+| Trade Area (radius) | [Buffer](visual-editor/nodes/spatial.md#buffer) |
+| Spatial Info | [Spatial info](visual-editor/nodes/spatial.md#spatial-info) |
+| Distance | [Distance](visual-editor/nodes/spatial.md#distance) |
+| Spatial Match | [Spatial match](visual-editor/nodes/spatial.md#spatial-match) |
+| Find Nearest | [Find nearest](visual-editor/nodes/spatial.md#find-nearest) |
+
+There is no node for Trade Area by drive time, Spatial Process, Make Grid, Heat Map, Generalize, Smooth, Poly-Build and Poly-Split.
+
+Distances are in metres, not miles or kilometres; see [Units](visual-editor/nodes/spatial.md#coordinate-systems-and-units).
 
 ## Coverage, measured
 
@@ -108,7 +126,7 @@ The importer is measured on Alteryx's sample workflows, not on production ones. 
 - **Regex** patterns are compiled by Polars' engine at import time; lookaround and backreferences are refused, everything else is shown for you to verify.
 - **MD5 and Base64.** `MD5_UTF8` and both Base64 functions map exactly; `MD5_ASCII` and `MD5_UNICODE` hash different bytes and are refused.
 - **Macros and wizards** (`.yxmc`, `.yxwz`) are imported for their data tools; control wires and questions are not reproduced.
-- **Spatial columns in a `.yxdb`** are read as raw bytes, not as a geometry column the [Spatial nodes](visual-editor/nodes/spatial.md) can read. The column keeps its Alteryx name. A Parquet file that `flowfile convert yxdb` wrote in Flowfile 0.27.1 or earlier calls it `<name>__spatial`, so a flow built on that Parquet file names a different column than one that reads the `.yxdb`.
+- **Spatial columns in a `.yxdb`** are read as raw bytes, not as a geometry column, so the [Spatial nodes](visual-editor/nodes/spatial.md) cannot use them. For points, export the longitude and latitude as number columns and use **Create points**. The column keeps its Alteryx name; Parquet files converted with Flowfile 0.27.1 or earlier have the suffix `__spatial`.
 - **Comments** travel as text only; colours, fonts and shapes are dropped.
 - **Text Input dates.** A Text Input column whose cells are all `yyyy-MM-dd` or `yyyy-MM-dd HH:mm:ss` is typed Date or Datetime, as the sample workflows show Alteryx doing. Padded cells are trimmed first, a code column that happens to hold dates is typed too, and `HH:mm:ss` stays text because Flowfile has no Time column. A Formula that parses such a column with `DateTimeParse` raises, because the column is already a date.
 

@@ -98,12 +98,12 @@ The palette groups actions the same way this reference does, under the same head
 | [Add record Id](transform.md#add-record-id) | Generate unique identifiers for each row | Transformations | ● |
 | [API response](output.md#api-response) | Return this dataset as the body of an HTTP API endpoint | Output | |
 | [Apply Model](ml.md#apply-model) | Score data with a trained model | Machine Learning | |
-| [Buffer](spatial.md#buffer) | Draw a polygon around every point, line or polygon at a set distance | Spatial | |
+| [Buffer](spatial.md#buffer) | Draw an area around every shape at a set distance | Spatial | |
 | [Count records](aggregate.md#count-records) | Calculate the total number of rows | Aggregations | ● |
-| [Create points](spatial.md#create-points) | Make a point on the map from an x (longitude) and a y (latitude) column | Spatial | |
+| [Create points](spatial.md#create-points) | Turn longitude and latitude columns into a point per row | Spatial | |
 | [Cross join](combine.md#cross-join) | Create all possible combinations between two datasets | Combine | ● |
 | [Data cleansing](transform.md#data-cleansing) | Fix nulls, whitespace, unwanted characters and casing in one step | Transformations | |
-| [Distance](spatial.md#distance) | Measure how far apart two geometry columns are, row by row | Spatial | |
+| [Distance](spatial.md#distance) | Measure the distance between two shapes in the same row | Spatial | |
 | [Drop duplicates](transform.md#drop-duplicates) | Remove duplicate rows based on selected columns | Transformations | ● |
 | [Evaluate Model](ml.md#evaluate-model) | Compare actual vs predicted columns and compute quality metrics | Machine Learning | |
 | [Explode hierarchy](combine.md#explode-hierarchy) | Explode a bill of materials or chart of accounts to every level; quantities multiply along each path | Combine | |
@@ -136,8 +136,8 @@ The palette groups actions the same way this reference does, under the same head
 | [Run Flow](combine.md#run-flow) | Execute a flow from the catalog, mapping data and parameters into it | Combine | |
 | [Select data](transform.md#select-data) | Choose, rename, and reorder columns to keep | Transformations | ● |
 | [Sort data](transform.md#sort-data) | Order your data by one or more columns | Transformations | ● |
-| [Spatial info](spatial.md#spatial-info) | Measure a geometry: area, length, centroid, bounding box and point count | Spatial | |
-| [Spatial match](spatial.md#spatial-match) | Match two datasets on where their geometries intersect, contain or touch each other | Spatial | |
+| [Spatial info](spatial.md#spatial-info) | Measure a shape: area, length, centroid, bounding box, point count | Spatial | |
+| [Spatial match](spatial.md#spatial-match) | Match two datasets on how their shapes relate, such as points inside areas | Spatial | |
 | [SQL Query](transform.md#sql-query) | Write SQL queries against connected data sources | Transformations | |
 | [Take Sample](transform.md#take-sample) | Work with a subset of your data | Transformations | ● |
 | [Text to rows](transform.md#text-to-rows) | Split text into multiple rows based on a delimiter | Transformations | |
