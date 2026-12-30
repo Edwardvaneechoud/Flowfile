@@ -76,7 +76,7 @@ What fails goes back to the model once with the reasons; what still fails is lis
 
 ### The local model
 
-The default writer is the small model that runs on your own computer. When no AI is set up and the local model can be installed, the panel shows a card, **Let AI on this computer write the descriptions**, that downloads it in one click with progress; the Ask tab offers the same. Online providers are optional. See [AI in semantic models](../../../ai/index.md#ai-in-semantic-models).
+The default writer is the small model that runs on your own computer. When no AI is set up and the local model can be installed, the panel shows a card, **Let AI on this computer write the descriptions**, that downloads it in one click with progress; the Ask tab offers the same. Online providers are optional. See [On-device model](../../../ai/providers.md#on-device-model-no-key-required).
 
 ### Which model does what
 
@@ -110,7 +110,7 @@ A table or column description that is accepted is also written back to the catal
 
 ### Confidentiality
 
-Marking a column **Confidential** or **Restricted** keeps it from every AI feature, whatever the **Send data values** switch says. The semantic draft and question box, the chart prompt bar, and the dashboard builder and its story get the column's name and type only, never a value, description or synonym. The assistant and the AI features that read a flow (chat, the agent, Simple build, the node actions) leave out its name too, and the name of every column a flow derives from it; see [Columns kept back](../../../ai/index.md#columns-kept-back). It applies as soon as the level is proposed, before anyone accepts it, and a table marked at that level covers all its columns. If the level cannot be read, values are withheld for that table.
+Marking a column **Confidential** or **Restricted** keeps it from every AI feature, whatever the **Send data values** switch says. The semantic draft and question box, the chart prompt bar, and the dashboard builder and its story get the column's name and type only, never a value, description or synonym. The assistant and the AI features that read a flow (chat, the agent, Simple build, the node actions) leave out its name too, and the name of every column a flow derives from it; see [Columns kept back](../../../ai/data-and-privacy.md#columns-kept-back). It applies as soon as the level is proposed, before anyone accepts it, and a table marked at that level covers all its columns. If the level cannot be read, values are withheld for that table.
 
 This does not hide anything from people who can open the schema; they still see every column and value.
 
@@ -278,6 +278,6 @@ The model reads the question and writes a query; Flowfile checks it against the 
 ## See also
 
 - [SQL Editor](sql-editor.md) — the query path metrics run on.
-- [AI Assistant](../../../ai/index.md#ai-in-semantic-models) — what AI may and may not do in a model.
+- [AI Assistant](../../../ai/index.md) — the other AI features, and what is sent to a model.
 - [The Assistant](../../../ai/assistant.md#keep-what-an-answer-teaches) — saving a fact or a join from a judged answer.
 - [Projects & Git](../../projects.md) — tables are saved one file each.

@@ -23,7 +23,10 @@ Remove duplicate rows, keep the orders of more than seven items, and total the i
 --8<-- "docs/examples/sales_pipeline.py:example"
 ```
 
-`result.collect()` returns the five cities. `ff.open_graph_in_editor(result.flow_graph)` opens the same pipeline on the canvas.
+`result.collect()` returns the five cities. `ff.open_graph_in_editor(result.flow_graph)` opens the same pipeline on the canvas:
+
+![The Flowfile designer after a run: a sales pipeline on the canvas, its Group By settings on the right and the five resulting rows below](assets/images/ui/designer-light.png#only-light)
+![The Flowfile designer after a run: a sales pipeline on the canvas, its Group By settings on the right and the five resulting rows below](assets/images/ui/designer-dark.png#only-dark)
 
 The [Quickstart](quickstart.md) builds this flow step by step, on the canvas and in Python. You can also [open it in your browser](assets/try-sales-pipeline.html) or [download it as `.yaml`](assets/flows/sales_pipeline.yaml).
 
