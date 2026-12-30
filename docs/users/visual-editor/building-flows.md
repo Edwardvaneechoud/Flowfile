@@ -128,6 +128,6 @@ Python Script nodes likewise publish named outputs with `flowfile_ctx.publish_ou
 
 ## From here
 
-- Open the finished sales pipeline: in-app via **Create → From template**, [as a download](../../assets/flows/sales_pipeline.yaml), or [live in the browser](../../assets/try-sales-pipeline.html).
+- Open the finished sales pipeline: in-app via **Help & more → Templates**, [as a download](../../assets/flows/sales_pipeline.yaml), or [live in the browser](../../assets/try-sales-pipeline.html).
 - [Worked examples](tutorials/index.md) — complete flows with data and expected results.
 - [Node reference](nodes/index.md) — every node, per category.

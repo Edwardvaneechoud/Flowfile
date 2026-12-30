@@ -1,21 +1,18 @@
 # Python API
 
-Build data pipelines programmatically with Flowfile's Polars-compatible API. Pipelines built this way are version-controllable, reproducible, and open unchanged in the visual editor.
+Build pipelines in Python with an API that follows Polars. Every pipeline also opens in the visual editor.
 
-!!! info "Backend required — not in Flowfile Lite"
-    The Python API runs the full Flowfile engine in-process. It is **not** part of the browser-only [Flowfile Lite](../deployment/lite.md) edition, which is visual-only. Install the [Python package](../deployment/python.md) to use this API.
+Install the [Python package](../deployment/python.md) to use it. It is not part of [Flowfile Lite](../deployment/lite.md).
 
-If you know Polars, most of this API will look familiar: the `FlowFrame` mirrors a Polars `LazyFrame`, and expressions (`ff.col`, `ff.when`, the `.str`/`.dt` namespaces) work the same way. The additions are the parts that connect your code to the rest of Flowfile — cloud and database connectors, the catalog, and opening a pipeline in the visual editor.
+A `FlowFrame` works like a Polars `LazyFrame`, with the same expressions (`ff.col`, `ff.when`, `.str`, `.dt`). Flowfile adds connections to databases and cloud storage, the catalog, and the visual editor.
 
 ## Quick example
-
-This snippet is a repository file executed by CI — it cannot drift from the real API:
 
 ```python
 --8<-- "docs/examples/sales_pipeline.py:example"
 ```
 
-Build the same chain without the final `.collect()` and the pipeline object opens on the canvas via `ff.open_graph_in_editor(pipeline.flow_graph)` — see [Visual UI Integration](reference/visual-ui.md).
+`result.collect()` runs it. `ff.open_graph_in_editor(result.flow_graph)` opens it on the canvas; see [Visual UI Integration](reference/visual-ui.md).
 
 ## Documentation
 
@@ -24,9 +21,9 @@ Install the package and build your first pipeline.
 
 ### [Core Concepts](concepts/index.md)
 
-- [FlowFrame and FlowGraph](concepts/design-concepts.md) — the lazy, graph-connected data model
+- [FlowFrame and FlowGraph](concepts/design-concepts.md) — how code becomes a flow
 - [Expressions](concepts/expressions.md) — Polars-style column operations
-- [Formulas in Python](concepts/formulas.md) — methods that accept the Excel-like [formula language](../formulas/index.md)
+- [Formulas in Python](concepts/formulas.md) — methods that accept the [formula language](../formulas/index.md)
 
 ### [API Reference](reference/index.md)
 
@@ -39,11 +36,8 @@ Install the package and build your first pipeline.
 - [Cloud Storage](reference/cloud-connections.md)
 - [Visual UI Integration](reference/visual-ui.md)
 - [Catalog References](reference/catalog-references.md)
+- [Native Node Classes](reference/native-nodes.md)
 
 ### [Tutorials](tutorials/index.md)
 
-- [Building Flows with Code](tutorials/flowfile_frame_api.md)
-
-## For contributors
-
-To understand how Flowfile works internally or contribute to the project, see the [Developer Documentation](../../for-developers/index.md).
+Ten short lessons, from a first pipeline to running it in production.

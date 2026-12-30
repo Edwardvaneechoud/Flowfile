@@ -3,7 +3,7 @@
 This example cleans a raw sales export once, then forks into three views: a product leaderboard measured against per-line revenue targets, a revenue matrix by city and customer type, and a monthly revenue trend. It's for analysts who have outgrown a single summary and want several angles on the same data without repeating the cleaning each time. It builds on the [five-node sales pipeline](sales-pipeline.md); read that one first if branching flows are new to you.
 
 **Flow:** [`sales_dashboard.yaml`](https://github.com/edwardvaneechoud/Flowfile/blob/main/data/templates/flows/sales_dashboard.yaml) ·
-In-app: Create → From template → "Sales dashboard: rank, pivot, and trend" · Data: `data/templates/supermarket_sales.csv`
+In-app: Help & more → Templates → "Sales dashboard: rank, pivot, and trend" · Data: `data/templates/supermarket_sales.csv`
 
 <details markdown="1" open>
 <summary>See it: the finished dashboard on the canvas</summary>
@@ -89,7 +89,7 @@ The flow shares one cleaned, enriched stream and branches it three ways.
 ## Run it
 
 - **In your browser** — [open it in Flowfile Lite](../../../assets/try-sales-dashboard.html): the flow travels in the link and reads the sample CSV from its public URL. Click **Run** when it loads.
-- **From the template browser** — Create → From template → "Sales dashboard: rank, pivot, and trend". The sample data is wired in; click **Run**.
+- **From the template browser** — Help & more → Templates → "Sales dashboard: rank, pivot, and trend". The sample data is wired in; click **Run**.
 - **Download and open** — grab [`sales_dashboard.yaml`](../../../assets/flows/sales_dashboard.yaml) and open it in the designer. Its Read node points at the sample CSV's public URL, so it runs as-is with an internet connection — or repoint it at a local copy.
 - **Headless** — once saved with a real data path, run it from the command line:
 

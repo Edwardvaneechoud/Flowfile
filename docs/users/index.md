@@ -1,8 +1,6 @@
 # Guides by audience
 
-Flowfile has several entry points into the same tool. Pick the one that matches how you work — every path builds the same flows, and you can switch between them at any point. (Not sure Flowfile is the right shape at all? Start with [What is Flowfile](../what-is-flowfile.md).)
-
-## Find your starting point
+Pick the guide for the work you want to do. They all use the same flows, so you can switch at any time.
 
 <div class="grid cards" markdown>
 
@@ -10,7 +8,7 @@ Flowfile has several entry points into the same tool. Pick the one that matches 
 
     ---
 
-    Messy exports become clean tables others rely on — as visible, re-runnable pipelines.
+    The canvas, formulas, delivering results and scheduling.
 
     [:octicons-arrow-right-24: Build Flows Visually](build-flows-visually.md)
 
@@ -18,23 +16,23 @@ Flowfile has several entry points into the same tool. Pick the one that matches 
 
     ---
 
-    VLOOKUPs, pivot tables, and IF-formulas, translated into flows.
+    VLOOKUP, pivot tables and IF formulas as nodes.
 
     [:octicons-arrow-right-24: Coming from Excel](coming-from-excel.md)
 
--   :material-database: **Your data lives elsewhere**
+-   :material-database: **Work with external data**
 
     ---
 
-    Warehouse, S3, Kafka, GA — work with data where it already is, and stop copying it around by hand.
+    Databases, S3, Kafka, APIs and Google Analytics.
 
-    [:octicons-arrow-right-24: Your Data Lives Elsewhere](data-elsewhere.md)
+    [:octicons-arrow-right-24: Work with External Data](data-elsewhere.md)
 
 -   :material-chart-bar: **Analyze your data**
 
     ---
 
-    From question to chart you trust: shape, publish, query, visualize — and let it refresh itself.
+    Catalog tables, SQL, charts and scheduled refreshes.
 
     [:octicons-arrow-right-24: Analyze Your Data](analyze-your-data.md)
 
@@ -42,7 +40,7 @@ Flowfile has several entry points into the same tool. Pick the one that matches 
 
     ---
 
-    Polars-style code with less I/O boilerplate — and every pipeline gets a canvas.
+    The Polars-style API, connections, the catalog and running in CI.
 
     [:octicons-arrow-right-24: Write Python](write-python.md)
 
@@ -50,7 +48,7 @@ Flowfile has several entry points into the same tool. Pick the one that matches 
 
     ---
 
-    Running it as a shared service: auth, secrets, sharing, backups, day-two operations.
+    Sign-in, secrets, sharing, backups and upgrades.
 
     [:octicons-arrow-right-24: Run Flowfile for a Team](deploy-for-a-team.md)
 
@@ -58,26 +56,19 @@ Flowfile has several entry points into the same tool. Pick the one that matches 
 
     ---
 
-    A custom transformation, built once in the Node Designer — visually, no code file — and reusable in every flow.
+    Make your own node in the Node Designer and use it in every flow.
 
     [:octicons-arrow-right-24: Node Designer](visual-editor/node-designer.md)
 
 </div>
 
-## Visual and code are the same pipeline
+## Canvas and code build the same flow
 
-A flow built on the canvas and a pipeline written in Python construct the same graph underneath:
-
-- Write code, then inspect it on the canvas with `ff.open_graph_in_editor(df.flow_graph)`.
-- Build visually, then [export the flow as Python](visual-editor/tutorials/code-generator.md) — pure-transformation flows export as Polars with no `flowfile` import (some formula, fuzzy-match, or graph nodes pull a small `polars_*` helper); flows with I/O nodes keep an `ff` import for their connections.
-- Hand a visual flow to a colleague who prefers code, or the other way around — both are views of the same graph.
+- Open a Python pipeline on the canvas with `ff.open_graph_in_editor(df.flow_graph)`.
+- [Export a flow as Python](visual-editor/tutorials/code-generator.md). A flow of transformations becomes Polars code without a `flowfile` import. A flow that uses connections keeps the import.
 
 ```python
 --8<-- "docs/examples/sales_pipeline.py:example"
 ```
 
-This is the same pipeline the [Quickstart](../quickstart.md) builds visually — read, deduplicate, filter, aggregate.
-
-## New here?
-
-The [Quickstart](../quickstart.md) installs Flowfile and walks both paths in a few minutes: a visual flow that ends in the catalog, and the Python version of the same pipeline.
+The [Quickstart](../quickstart.md) builds this pipeline both ways.

@@ -8,6 +8,7 @@ End-to-end walkthroughs that build a real flow from start to finish. Each one na
 |---------|-----|-----------|-------|------|
 | [Deduplicate and summarize sales data](sales-pipeline.md) | Analysts new to Flowfile | Beginner | 5 | `data/templates/supermarket_sales.csv` |
 | [Build a sales dashboard from one cleaned table](sales-dashboard.md) | Analysts wanting several views at once | Advanced | 15 | `data/templates/supermarket_sales.csv` |
+| [Explode a bill of materials](bill-of-materials.md) | Analysts with parent → child data | Intermediate | 10 | `data/templates/bom_lines.csv` |
 | [Export to Python](code-generator.md) | Python developers | Beginner | Any | Any flow |
 
 ## Connecting external data
