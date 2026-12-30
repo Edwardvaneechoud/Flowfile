@@ -193,7 +193,7 @@ FLOWFILE_MASTER_KEY=generated-from-setup-wizard
 ```bash
 docker compose up -d      # Start
 docker compose down       # Stop
-docker compose pull       # Update images
+git pull && docker compose up -d --build  # Update
 docker compose logs -f    # View logs
 docker compose restart    # Restart after an .env change
 ```

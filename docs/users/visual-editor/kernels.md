@@ -203,6 +203,16 @@ The same object powers [catalog notebook](catalog/notebooks.md) cells, so it is 
 
 ---
 
+## Polars Code on a multi-user server
+
+On a server that runs with `FLOWFILE_MODE` set to `docker` or `server`, a [Polars code](nodes/transform.md#polars-code) node runs in a kernel of your own, listed among your kernels as **Polars Code**. Flowfile creates and starts it on your first run, and pulls the image if the server does not have it. The same code is allowed as elsewhere, with these differences:
+
+- The kernel holds only the node's inputs and its output, passed as Parquet files. It has none of your files, no catalog tables and no server credentials, and it cannot call Flowfile. Read files and object storage with a reader node before this one.
+- It has 2 CPU and 4 GB of memory unless the server sets other limits.
+- The designer does not run the code to predict columns. This node and the ones after it show their columns after the first run.
+- A row index the code adds is `UInt32`, because the kernel runs Polars' 32-bit index runtime.
+- Without Docker the node fails with `On this server Polars Code runs on a kernel, and Docker is not available`.
+
 ## Using Kernels in the Node Designer
 
 Custom nodes built with the [Node Designer](node-designer.md) can also run on kernels. This lets you create reusable nodes that depend on third-party libraries (e.g. scikit-learn, XGBoost) or that need artifact support.

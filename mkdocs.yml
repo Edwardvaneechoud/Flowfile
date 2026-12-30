@@ -61,6 +61,9 @@ plugins:
   - search
   - redirects:
       redirect_maps:
+        what-is-flowfile.md: index.md
+        what-is-flowfile-plain.md: index.md
+        what-is-flowfile-technical.md: index.md
         for-developers/docker-deployment.md: users/deployment/docker.md
         for-developers/creating-custom-nodes.md: users/visual-editor/creating-custom-nodes.md
         for-developers/custom-node-tutorial.md: users/visual-editor/custom-node-tutorial.md
@@ -107,13 +110,9 @@ markdown_extensions:
 
 
 nav:
-  - Home: index.html
+  - Home: index.md
 
   - Get Started:
-    - What is Flowfile:
-      - Overview: what-is-flowfile.md
-      - For Non-Technical Readers: what-is-flowfile-plain.md
-      - For Technical Readers: what-is-flowfile-technical.md
     - Installation: installation.md
     - Quickstart: quickstart.md
     - Flowfile Lite (Browser): users/deployment/lite.md
@@ -122,7 +121,7 @@ nav:
       - Coming from Excel: users/coming-from-excel.md
       - Build Flows Visually: users/build-flows-visually.md
       - Analyze Your Data: users/analyze-your-data.md
-      - Your Data Lives Elsewhere: users/data-elsewhere.md
+      - Work with External Data: users/data-elsewhere.md
       - Coming from Alteryx: users/coming-from-alteryx.md
       - Write Python: users/write-python.md
       - Run Flowfile for a Team: users/deploy-for-a-team.md
@@ -154,6 +153,7 @@ nav:
       - users/visual-editor/tutorials/index.md
       - Sales Pipeline: users/visual-editor/tutorials/sales-pipeline.md
       - Sales Dashboard: users/visual-editor/tutorials/sales-dashboard.md
+      - Bill of Materials: users/visual-editor/tutorials/bill-of-materials.md
       - Export to Python: users/visual-editor/tutorials/code-generator.md
     - Settings: users/visual-editor/settings.md
 

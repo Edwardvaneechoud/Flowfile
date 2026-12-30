@@ -1,12 +1,12 @@
 # Coming from Alteryx
 
-Flowfile can import an Alteryx Designer workflow (`.yxmd`) and rebuild it as a Flowfile flow. Every tool becomes a Flowfile node, a piece of generated Polars code, or a clearly marked placeholder, and you get a report that says which is which. Nothing is silently guessed: a tool Flowfile cannot reproduce faithfully is marked, never approximated with a green badge.
+Flowfile can import an Alteryx Designer workflow (`.yxmd`) and rebuild it as a Flowfile flow. Every tool becomes a Flowfile node, a piece of generated Polars code, or a clearly marked placeholder, and you get a report that says which is which. A tool that Flowfile cannot reproduce exactly is always marked in the report.
 
 ## How to import
 
-**In the app:** open the **Create** dropdown in the header and choose **Import Alteryx workflow…** (the empty canvas offers the same button), pick a `.yxmd` file, and read the report before you run the flow.
+**In the app:** click the **+** after the flow tabs and choose **Import Alteryx workflow…** (the home page has it too), pick a `.yxmd` file, and read the report before you run the flow.
 
-![The Create dropdown in the Flowfile header with the Import Alteryx workflow entry](../assets/images/alteryx/header-import-button.png)
+<!-- IMAGE-PLACEHOLDER-TO-CHANGE: the + menu after the flow tabs with the Import Alteryx workflow entry (assets/images/alteryx/header-import-button.png shows the old Create dropdown) -->
 
 **From the command line:**
 
