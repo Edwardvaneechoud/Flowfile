@@ -4,7 +4,7 @@ title: Flowfile documentation
 
 # Flowfile documentation
 
-Flowfile is an open-source data platform built on [Polars](https://pola.rs). You build pipelines on a visual canvas or in Python, store the results as versioned tables in a catalog, and run them on a schedule.
+Flowfile is an open-source data platform with deeply integrated [AI](ai/index.md), built on [Polars](https://pola.rs). You build pipelines on a visual canvas or in Python, store the results as versioned tables in a catalog, and run them on a schedule.
 
 ## Install
 
