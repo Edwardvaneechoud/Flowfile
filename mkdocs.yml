@@ -220,6 +220,7 @@ nav:
     - ai/index.md
     - The Assistant: ai/assistant.md
     - Provider Setup: ai/providers.md
+    - Data and Privacy: ai/data-and-privacy.md
 
   - Deploy & Operate:
     - users/deployment/index.md

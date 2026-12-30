@@ -68,8 +68,8 @@ If no credential row exists for a user, Flowfile falls back to the standard prov
 | Card | What it sets |
 |---|---|
 | **Models** | The **Main model** (provider and model) every AI feature uses, and **Models per task**: a provider and model of its own for one task, grouped as **Assistant** (Chat, Auto: chat or agent, Questions about data, Agent, Simple build, Paste, Failed runs), **Flows** (Node settings, Schedules, Node actions, Documentation, Lineage, Next node, Quick command, Code), **Semantic models** (Questions, Suggestions) and **Dashboards** (Charts, Dashboard pages). A task on **Same as main** follows the main model. The assistant's gear button switches the main model too. |
-| **Data sent to the AI** | **Send data values**, which applies to every AI place; see [What is sent](index.md#send-data-values). Greyed out when the server turns it off (`FLOWFILE_AI_SEND_DATA`). |
-| **Building flows** | What Simple build writes (**FlowFrame code** or **Node settings**), the **Agent variant** (**Staged**, the default; **Live (REPL)**; **Single-shot full**) and **Verify plan completion**; see [Agent](index.md#agent-multi-step-builder). |
+| **Data sent to the AI** | **Send data values**, which applies to every AI place; see [Data and Privacy](data-and-privacy.md#send-data-values). Greyed out when the server turns it off (`FLOWFILE_AI_SEND_DATA`). |
+| **Building flows** | The **Build mode** (**Live**, **Staged**, **Single-shot full** or **Simple build**), see [Choose what a message may do](index.md#choose-what-a-message-may-do); the **Simple build output** (**FlowFrame code** or **Node settings**); and **Verify plan completion**, one more model call per run that checks every planned step was applied. |
 
 ## Which provider and model answer
 
@@ -142,7 +142,7 @@ Set it up under **Settings → AI → Providers**, on the **On-device AI** row a
 3. **Manage** expands the row: a plain-language note on what a model this size can and can't do, the full catalog (install another size, switch the active one with **Use**, or delete one), and the context-window setting.
 
 !!! info "What a model this size can and can't do"
-    The on-device models are small (2B to 9B parameters). They are good at chatting about your flow, explaining nodes, writing descriptions, and building a simple flow from one sentence (*Simple build*). They **cannot run the Agent**: *Auto-agent* and *Agent* build step by step through tool calls, which these models don't support, so the assistant offers only *Chat* and *Simple build* while On-device AI is selected. Expect simpler answers than a cloud model, the occasional wrong column name, and slower replies on CPU; Flowfile sends the local model a trimmed view of the flow (at most 12 columns per node) to fit its context, and next-node suggestions miss more often. The same note appears in the app under **Manage** on the row.
+    The on-device models are small (2B to 9B parameters). They are good at chatting about your flow, explaining nodes, writing descriptions, and building a simple flow from one sentence (*Simple build*). They **cannot build step by step**, which needs tool calls, so the assistant offers only **Ask** and **Build** (as *Simple build*) while On-device AI is selected. Expect simpler answers than a cloud model, the occasional wrong column name, and slower replies on CPU; Flowfile sends the local model a trimmed view of the flow (at most 12 columns per node) to fit its context, and next-node suggestions miss more often. The same note appears in the app under **Manage** on the row.
 
 The on-device model always gets data values, whatever **Send data values** says, because what it is sent stays on this computer; only `FLOWFILE_AI_SEND_DATA=0` on the server stops that. A column marked Confidential or Restricted is kept back from it as from every model. On a server with several users only an administrator can install, start, stop, switch or delete it or change its context window; anyone else uses it only while it runs, and gets "The on-device model is not running" otherwise.
 
@@ -160,7 +160,7 @@ The server runs them with thinking switched off, so answers start at the first t
 
 The on-device model gets its own system prompt: a short assist prompt without the cloud footer that asks you to switch to agent mode (there is no agent mode on-device), and a one-line-per-node reference instead of the full one, so the whole prompt is about 3k tokens. If you ask it to build or change something, it describes the steps with the palette labels and points to *Simple build* for generating a whole flow.
 
-*Simple build* asks the model for [FlowFrame code](index.md#simple-build-one-message-one-flow) rather than node settings, which the 4B handles well: a four-step flow comes back in a few seconds on an Apple Silicon laptop, and the code is shown in the chat bubble so you can see what it understood. Flowfile reads the script into nodes without running it.
+*Simple build* asks the model for FlowFrame code rather than node settings, which the 4B handles well: a four-step flow comes back in a few seconds on an Apple Silicon laptop, and the code is shown in the chat bubble so you can see what it understood. Flowfile reads the script into nodes without running it.
 
 Prebuilt runtimes exist for macOS, Linux, and Windows on x64 and arm64; elsewhere the card shows "Not available on this platform".
 
