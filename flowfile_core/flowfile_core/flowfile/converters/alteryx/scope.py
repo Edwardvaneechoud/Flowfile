@@ -94,9 +94,8 @@ PASSES_THROUGH = "the node is a pass-through so the rest of the flow still impor
 BUCKETS: dict[str, str] = {
     "reporting": "Flowfile builds data pipelines, not rendered documents, so this tool's page layout"
     f" has no Flowfile equivalent; {PASSES_THROUGH}",
-    "spatial": "The importer does not convert spatial tools. Flowfile's Spatial nodes (Create points, Buffer,"
-    " Spatial info, Distance, Spatial match and Find nearest) cover the common ones, so where one fits,"
-    f" rebuild this step with it; {PASSES_THROUGH}",
+    "spatial": "Spatial tools are not converted yet, so rebuild this step with Flowfile's Spatial nodes where"
+    f" one matches; {PASSES_THROUGH}",
     "computer_vision": "Flowfile does not read or process images and PDFs, so this tool's output"
     f" cannot be reproduced; {PASSES_THROUGH}",
     "text_mining": "This tool runs a language model Alteryx bundles and Flowfile does not ship, so"

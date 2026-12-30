@@ -1,285 +1,249 @@
 # Spatial
 
-Use these nodes when the *location* of a row matters: which customers live inside a delivery area, which store is closest, how big a region is. You start with ordinary longitude and latitude columns, and no code is needed.
+Spatial actions work with locations and shapes. They turn coordinates into points, draw service areas, measure distances and surfaces, and combine two datasets by location instead of by key.
+
+| Action | What it does |
+|---|---|
+| [Create points](#create-points) | Turn longitude and latitude columns into a point per row |
+| [Buffer](#buffer) | Draw an area around every shape at a set distance |
+| [Spatial info](#spatial-info) | Measure a shape: area, length, centroid, bounding box, point count |
+| [Distance](#distance) | Measure the distance between two shapes in the same row |
+| [Spatial match](#spatial-match) | Match two datasets on how their shapes relate, such as points inside areas |
+| [Find nearest](#find-nearest) | Find the closest rows of a second dataset for every row of the first |
+
+!!! info "Availability"
+    The desktop app and the Docker images include the Spatial nodes. A pip install needs the `geo` extra: `pip install "flowfile[geo]"`. The browser-only [Flowfile Lite](../../deployment/lite.md) build does not include them.
+
+## The pipeline shape
+
+A typical spatial flow assigns locations to areas, here customers to stores:
 
 ![Four small maps, one per Spatial node. Create points turns coordinates into dots for stores and customers. Buffer draws an area around each store. Spatial match splits the customers into those inside an area and those outside every area. Find nearest links each customer outside to the closest store.](../../../assets/images/concepts/spatial-nodes.svg)
 
-| You want to | Use |
-|---|---|
-| Turn longitude and latitude columns into points | [Create points](#create-points) |
-| Draw an area around each location, such as 15 km around a store | [Buffer](#buffer) |
-| Know the size, length or centre of a shape | [Spatial info](#spatial-info) |
-| Know how far apart two locations in the same row are | [Distance](#distance) |
-| Find which area each location lies in | [Spatial match](#spatial-match) |
-| Find the closest store, depot or branch | [Find nearest](#find-nearest) |
+- **Create points** turns the coordinates of the stores and of the customers into points.
+- **Buffer** draws a service area around each store.
+- **Spatial match** splits the customers into those inside a service area and those outside all of them.
+- **Find nearest** assigns the customers outside every area to the closest store.
 
-!!! info "Where these nodes are available"
-    The desktop app and the Docker images include them. For a pip install, run `pip install "flowfile[geo]"`. In [Flowfile Lite](../../deployment/lite.md) they are locked.
+The **Store Service Areas** template (**Help & more → Templates**) contains this flow with sample data, and also uses Spatial info and Distance.
 
-## Try it: which customers does each store serve?
+## Geometry columns
 
-The **Store Service Areas** template uses all six nodes on sample data: 8 stores and 240 customers in the Netherlands. Open it from **Help & more → Templates** and run it.
+Spatial nodes read and write **geometry columns**. A geometry column holds one shape per row: a point, a line or a polygon. The data preview shows shapes as text, with the x coordinate first: `POINT(4.9 52.37)`.
 
-1. **Create points** turns the longitude and latitude of each store into a point. A second one does the same for the customers.
-2. **Buffer** draws a service area of 15 km around each store.
-3. **Spatial info** measures those areas: about 702 km² each.
-4. **Spatial match** checks which customers lie in a service area: 169 do and 71 do not.
-5. **Distance** measures how far those 169 customers are from their store. A **Group by** then sums this up per store.
-6. **Find nearest** finds the closest store for the other 71.
+Create points makes a geometry column from two number columns. Every other Spatial node needs a geometry column as input. Shapes stored as text have to be [converted](#shapes-stored-as-text) first.
 
-The first rows of the summary per store:
+## Coordinate systems
 
-| store_city | customers_in_area | orders_last_year | average_distance_m |
-|---|--:|--:|--:|
-| Eindhoven | 28 | 207 | 8,129 |
-| Arnhem | 24 | 149 | 8,355 |
-| Maastricht | 22 | 166 | 8,856 |
+A geometry column records which coordinate system its numbers are in, as an EPSG code. There are two kinds:
 
-To see the shapes, click the **Buffer** node and set **View** to **Map** in the data preview.
+- A **geographic** system stores longitude and latitude in degrees.
+- A **projected** system stores positions on a flat map of one region, usually in metres.
 
-## Three things to know first
+The settings list these systems, and any other EPSG code can be typed. [epsg.io](https://epsg.io) lists the codes per country.
 
-### A location is stored in a geometry column
+| Code | System | Unit | Use for |
+|---|---|---|---|
+| `EPSG:4326` | WGS 84 | Degrees | Longitude and latitude. The default. |
+| `EPSG:28992` | RD New | Metres | The Netherlands |
+| `EPSG:27700` | British National Grid | Metres | Great Britain |
+| `EPSG:25832` | ETRS89 / UTM 32N | Metres | Central Europe, between 6° and 12° east |
+| `EPSG:3857` | Web Mercator | Metres | Web map backgrounds. Not for measuring: its distances are stretched away from the equator. |
 
-A **geometry column** holds one shape per row: a point, a line or an area (a *polygon*). The data preview shows a shape as text, such as `POINT(4.9 52.37)`, with the longitude first.
+Nodes that compare two geometry columns need both in the same coordinate system.
 
-[Create points](#create-points) makes this column, and the other five nodes need one. So a spatial flow usually starts with **Create points**. If you already have shapes, such as region borders, see [Use shapes you already have](#use-shapes-you-already-have).
+### Units { #coordinate-systems-and-units }
 
-### A coordinate system says what the numbers mean
-
-A **coordinate system** tells Flowfile how to read a pair of numbers. Each one has a code. There are two kinds:
-
-- **Longitude and latitude**, in degrees. The code is `EPSG:4326`. GPS devices, web maps and most address lookups use it, and it is the default here.
-- **A flat grid for one country or region**, usually in metres.
-
-You need a grid in two cases: your source data uses one, or you want to give a **Buffer** its distance in metres.
-
-| Area | Grid in metres |
-|---|---|
-| Netherlands | `EPSG:28992` |
-| Great Britain | `EPSG:27700` |
-| Germany, Denmark | `EPSG:25832` |
-| Somewhere else | Search for the country on [epsg.io](https://epsg.io) and pick a system whose unit is metres |
-
-!!! warning "Do not measure in `EPSG:3857`"
-    The list also offers `EPSG:3857`, the system web maps are drawn in. Its metres are stretched, more so further from the equator. A 20 km buffer measured in it reaches only about 12 km in the Netherlands.
-
-### Results are in metres, except the distance of a Buffer { #coordinate-systems-and-units }
-
-| Node | On longitude and latitude | On a grid |
+| Measurement | Geographic system | Projected system |
 |---|---|---|
-| **Distance**, **Find nearest** | Metres | The grid's unit, usually metres |
-| **Spatial info**: length | Metres | The grid's unit |
-| **Spatial info**: area | Square metres | The grid's unit, squared |
-| **Buffer** | **Degrees**, unless you fill in **Measure in** | The grid's unit |
-
-For kilometres, divide by 1,000 in a [Formula](transform.md#formula) node. For square kilometres, divide by 1,000,000.
+| Distance and length | Metres | The system's unit |
+| Area | Square metres | The system's unit, squared |
+| **Distance** of a Buffer | Degrees, unless **Measure in** is set | The system's unit |
 
 ## ![Create points](../../../assets/images/nodes/geo_create_points.svg){ width="44" height="44" } Create points
 
-Turns two number columns into a point per row. A row with an empty coordinate gets an empty point.
+Adds a point column made from two number columns.
 
 **Settings**
 
 | Setting | Description |
 |---|---|
-| **X column** | The longitude. On a grid, the easting. |
-| **Y column** | The latitude. On a grid, the northing. |
-| **Coordinate system** | The system your two columns are *already* in. Default `EPSG:4326`. Pick one from the list or type a code. This is only a label: it does not convert the numbers. |
+| **X column** | The longitude, or the easting in a projected system. |
+| **Y column** | The latitude, or the northing in a projected system. |
+| **Coordinate system** | The system the two columns are in. Default `EPSG:4326`. It describes the numbers and does not convert them. |
 | **Output column** | Name of the new column. Default `point`. |
 
-!!! tip "X is longitude"
-    People often say "latitude, longitude", but **X column** is the longitude. If the two are swapped, the node still runs and the points land in the wrong place. The [map](#see-the-result-on-a-map) shows it at once.
+**Output.** The input with the point column added. A row with an empty coordinate gets an empty point.
 
-**Example.** With **X column** `lon` and **Y column** `lat`:
+**Example.** Three customers, with **X column** `lon`, **Y column** `lat` and **Output column** `customer_point`:
 
-| city | lon | lat | point |
+| customer | lon | lat | customer_point |
 |---|--:|--:|---|
-| Amsterdam | 4.9 | 52.37 | `POINT(4.9 52.37)` |
-| Utrecht | 5.12 | 52.09 | `POINT(5.12 52.09)` |
-| Rotterdam | 4.48 | 51.92 | `POINT(4.48 51.92)` |
+| C1 | 4.9 | 52.37 | `POINT(4.9 52.37)` |
+| C2 | 5.12 | 52.09 | `POINT(5.12 52.09)` |
+| C3 | 4.48 | 51.92 | `POINT(4.48 51.92)` |
+
+The examples below use these customers and two stores, whose points are in `store_point`: Hilversum at `POINT(5.17 52.22)` and Delft at `POINT(4.36 52.01)`.
 
 ## ![Buffer](../../../assets/images/nodes/geo_buffer.svg){ width="44" height="44" } Buffer
 
-Draws an area around every shape, reaching a set distance from it. Around a point this is a circle, for example the area a store delivers to.
+Adds a polygon that reaches a set distance around each shape. Around a point it is a circle, such as the area a store serves.
 
 **Settings**
 
 | Setting | Description |
 |---|---|
 | **Geometry column** | The shape to draw around. |
-| **Distance** | How far the area reaches. Default `1`. A negative distance shrinks a polygon. |
-| **Measure in** | The grid that sets the unit of **Distance**. Fill this in when your points are in longitude and latitude. The result comes back in the column's own system. |
+| **Distance** | How far the polygon reaches. Default `1`. A negative distance shrinks a polygon. |
+| **Measure in** | Optional. The projected system that sets the unit of **Distance**. |
 | **Output column** | Name of the new column. Default `buffer`. |
 
-!!! warning "Fill in Measure in for longitude and latitude"
-    Without it, **Distance** is in degrees: `5` reaches hundreds of kilometres. For 5 km in the Netherlands, set **Distance** to `5000` and **Measure in** to `EPSG:28992`. The [table above](#a-coordinate-system-says-what-the-numbers-mean) lists more grids.
+!!! warning "Set Measure in for longitude and latitude"
+    Without **Measure in**, the distance is in the unit of the geometry column. On longitude and latitude that is degrees, and `5` reaches hundreds of kilometres.
 
-**Example: 20 km around two depots.** The settings are **Geometry column** `point`, **Distance** `20000`, **Measure in** `EPSG:28992` and **Output column** `zone`.
+**Output.** The input with the polygon column added, in the coordinate system of the geometry column.
 
-| depot | point | zone |
+**Example.** A service area of 20 km around each store, with **Geometry column** `store_point`, **Distance** `20000`, **Measure in** `EPSG:28992` and **Output column** `service_area`:
+
+| store | store_point | service_area |
 |---|---|---|
 | Hilversum | `POINT(5.17 52.22)` | `POLYGON((…))` |
 | Delft | `POINT(4.36 52.01)` | `POLYGON((…))` |
 
 ## ![Spatial info](../../../assets/images/nodes/geo_spatial_info.svg){ width="44" height="44" } Spatial info
 
-Measures a shape and adds one column per measure you tick.
+Adds measurements of a shape as new columns.
 
 **Settings**
 
 | Setting | Description |
 |---|---|
 | **Geometry column** | The shape to measure. |
-| **Add a column for** | What to measure. **Area**, **Length** and **Centroid** are ticked by default. |
+| **Add a column for** | The measurements to add. **Area**, **Length** and **Centroid** are on by default. |
 
-A new column is named after the geometry column and the measure. For a column named `zone`:
+**Output.** The input with one column per measurement, named after the geometry column:
 
-| Measure | New column | What you get |
+| Measurement | Column | Value |
 |---|---|---|
-| **Area** | `zone_area` | The surface of a polygon. `0` for a point or a line. |
-| **Length** | `zone_length` | The length of a line, or the outline of a polygon without its holes. `0` for a point. |
-| **Centroid** | `zone_centroid` | The centre, as a point. |
-| **Bounding box** | `zone_bounding_box` | The smallest upright rectangle that fits around the shape, as a polygon. |
-| **Point count** | `zone_point_count` | How many points the shape is drawn with. |
+| **Area** | `<geometry>_area` | Surface of a polygon, `0` for points and lines. |
+| **Length** | `<geometry>_length` | Length of a line or of a polygon's outer edge, `0` for points. |
+| **Centroid** | `<geometry>_centroid` | Centre of the shape, as a point. |
+| **Bounding box** | `<geometry>_bounding_box` | Smallest upright rectangle around the shape, as a polygon. |
+| **Point count** | `<geometry>_point_count` | Number of points that make up the shape. |
 
-The centroid and the bounding box are geometry columns, so other Spatial nodes can use them.
+**Example.** The service areas, with **Area** and **Length** on (rounded):
 
-**Example.** The zones from the Buffer example, in square metres and metres (rounded). That is about 1,249 km² each:
-
-| depot | zone_area | zone_length |
+| store | service_area_area | service_area_length |
 |---|--:|--:|
 | Hilversum | 1,248,800,000 | 125,473 |
 | Delft | 1,248,700,000 | 125,469 |
 
 ## ![Distance](../../../assets/images/nodes/geo_distance.svg){ width="44" height="44" } Distance
 
-Measures how far apart two shapes in the same row are, in a straight line and not along roads. For lines and polygons it measures between their closest edges, so a point inside a polygon is at distance `0`.
+Adds the straight-line distance between two shapes in the same row. For lines and polygons this is the distance between their closest points, and `0` when they overlap.
 
 **Settings**
 
 | Setting | Description |
 |---|---|
-| **From column** | The first shape. |
-| **To column** | The second shape, in the same coordinate system. |
+| **From column** | The first geometry column. |
+| **To column** | The second geometry column. |
 | **Output column** | Name of the new column. Default `distance`. |
 
-Are the two locations in different tables? Bring them together with a [Join](combine.md#join) first. If you do not know which row belongs to which, use [Find nearest](#find-nearest).
+**Output.** The input with the distance column added.
 
-**Example.** Each customer with the depot assigned to them, in metres (rounded):
+**Example.** Customers with their assigned store, with **From column** `customer_point` and **To column** `store_point` (metres, rounded):
 
-| city | customer | depot | distance |
+| customer | customer_point | store_point | distance |
 |---|---|---|--:|
-| Utrecht | `POINT(5.12 52.09)` | `POINT(5.17 52.22)` | 14,864 |
-| Rotterdam | `POINT(4.48 51.92)` | `POINT(4.36 52.01)` | 12,973 |
+| C2 | `POINT(5.12 52.09)` | `POINT(5.17 52.22)` | 14,864 |
+| C3 | `POINT(4.48 51.92)` | `POINT(4.36 52.01)` | 12,973 |
 
 ## ![Spatial match](../../../assets/images/nodes/geo_spatial_match.svg){ width="44" height="44" } Spatial match
 
-Joins two tables on location instead of on a shared key, for example customers to the delivery area they live in.
-
-Connect two inputs:
-
-- **Target**, the first input: the rows you want an answer for, such as customers.
-- **Universe**, the second input: the rows to compare them with, such as delivery areas.
+Joins two inputs on how their shapes relate, such as customers inside a service area. The first input, **Target**, holds the rows to match. The second, **Universe**, holds the shapes to match them against.
 
 **Settings**
 
 | Setting | Description |
 |---|---|
 | **Target geometry** | The geometry column of the first input. |
-| **Relation** | When two rows match. Default **intersects**. |
-| **Universe geometry** | The geometry column of the second input, in the same coordinate system. |
+| **Relation** | How the shapes must relate. See the table below. Default **intersects**. |
+| **Universe geometry** | The geometry column of the second input. |
 
-Read the relation as a sentence: *target* **is within** *universe*.
+| Relation | Matches when |
+|---|---|
+| **intersects** | The two shapes share at least one point. |
+| **contains** | The universe shape lies inside the target shape. |
+| **is within** | The target shape lies inside the universe shape. A point on the border does not match. |
+| **touches** | The two shapes share a border but do not overlap. |
 
-| Relation | Two rows match when | For example |
-|---|---|---|
-| **intersects** | The shapes touch or overlap anywhere. | Roads that cross a region |
-| **is within** | The target lies inside the universe. A point exactly on the border does not count. | Customers in a delivery area |
-| **contains** | The universe lies inside the target. | Regions with a store in them |
-| **touches** | The shapes share a border but do not overlap. | Neighbouring regions |
+**Output.** Two outputs:
 
-The node has two outputs:
+- **matched**: one row per matching pair, with the target's columns followed by the universe's. A target row that matches several universe rows appears once for each. A universe column whose name the target also has gets the suffix `_right`.
+- **unmatched**: the target rows without a match, including those without a shape.
 
-- **matched**: one row per match, with the columns of both inputs. A customer in three areas gives three rows. If both inputs have a column with the same name, the universe's gets `_right` added.
-- **unmatched**: the target rows without any match, including rows without a location.
-
-**Example: which depot serves which city?** The target is the cities from the Create points example, the universe the 20 km zones from the Buffer example. The settings are **Target geometry** `point`, **Relation** **is within** and **Universe geometry** `zone`.
+**Example.** Customers inside a service area, with **Target geometry** `customer_point`, **Relation** **is within** and **Universe geometry** `service_area`:
 
 === "matched"
 
-    | city | point | depot | zone |
+    | customer | customer_point | store | service_area |
     |---|---|---|---|
-    | Utrecht | `POINT(5.12 52.09)` | Hilversum | `POLYGON((…))` |
-    | Rotterdam | `POINT(4.48 51.92)` | Delft | `POLYGON((…))` |
+    | C2 | `POINT(5.12 52.09)` | Hilversum | `POLYGON((…))` |
+    | C3 | `POINT(4.48 51.92)` | Delft | `POLYGON((…))` |
 
 === "unmatched"
 
-    | city | point |
+    | customer | customer_point |
     |---|---|
-    | Amsterdam | `POINT(4.9 52.37)` |
-
-    Amsterdam lies more than 20 km from both depots.
+    | C1 | `POINT(4.9 52.37)` |
 
 ## ![Find nearest](../../../assets/images/nodes/geo_find_nearest.svg){ width="44" height="44" } Find nearest
 
-Finds the closest rows of a second table for every row of the first, for example the closest depot for each city.
-
-Connect two inputs:
-
-- **Target**, the first input: the rows you want an answer for, such as cities.
-- **Universe**, the second input: the rows to search, such as depots.
+Finds the closest rows of the second input, **Universe**, for every row of the first, **Target**.
 
 **Settings**
 
 | Setting | Description |
 |---|---|
 | **Target geometry** | The geometry column of the first input. |
-| **Universe geometry** | The geometry column of the second input, in the same coordinate system. |
-| **Number of matches** | How many of the closest rows to keep per target row. Default `1`. |
-| **Maximum distance** | Optional. Ignores rows further away than this. A target row with nothing in reach is left out of the result. |
+| **Universe geometry** | The geometry column of the second input. |
+| **Number of matches** | How many universe rows to keep per target row. Default `1`. |
+| **Maximum distance** | Optional. Leaves out universe rows further away than this. |
 | **Distance column** | Name of the distance column. Default `distance`. |
-| **Rank column** | Name of the rank column. Default `nearest_rank`, where `1` is the closest. |
+| **Rank column** | Name of the rank column, where `1` is the closest. Default `nearest_rank`. |
 
-The result has the columns of both inputs, the distance and the rank. If both inputs have a column with the same name, the universe's gets `_right` added. The distance and rank columns need names that neither input uses.
+**Output.** One row per target row and match: the target's columns, the universe's columns, the distance and the rank. A universe column whose name the target also has gets the suffix `_right`. A target row with nothing within the maximum distance is left out.
 
-!!! warning "Slow for two large tables"
-    Every target row is compared with every universe row: 10,000 rows on both sides is 100 million comparisons. [Filter](transform.md#filter-data) the inputs first. **Maximum distance** makes the result smaller, but not the work.
+Every target row is compared with every universe row, so the node is slow on two large inputs. **Maximum distance** does not make it faster; [filter](transform.md#filter-data) the inputs instead.
 
-**Example.** The closest depot per city, in metres (rounded):
+**Example.** The closest store per customer, with **Target geometry** `customer_point` and **Universe geometry** `store_point` (metres, rounded):
 
-| city | point | depot | point_right | distance | nearest_rank |
-|---|---|---|---|--:|--:|
-| Amsterdam | `POINT(4.9 52.37)` | Hilversum | `POINT(5.17 52.22)` | 24,858 | 1 |
-| Utrecht | `POINT(5.12 52.09)` | Hilversum | `POINT(5.17 52.22)` | 14,864 | 1 |
-| Rotterdam | `POINT(4.48 51.92)` | Delft | `POINT(4.36 52.01)` | 12,973 | 1 |
+| customer | store | distance | nearest_rank |
+|---|---|--:|--:|
+| C1 | Hilversum | 24,858 | 1 |
+| C2 | Hilversum | 14,864 | 1 |
+| C3 | Delft | 12,973 | 1 |
 
-With **Maximum distance** `20000`, the Amsterdam row is left out.
+## Map view
 
-## See the result on a map
+The data preview can draw a result on a map. Run the flow in **Development** [mode](../building-flows.md#flow-settings), select a node whose result has a geometry column, and switch **View** from **Table** to **Map**. The map is not available in Performance mode.
 
-1. Set the flow's [execution mode](../building-flows.md#flow-settings) to **Development**. A new flow starts in Performance mode, which draws no map.
-2. Run the flow.
-3. Click a node with a geometry column in its result, and set **View** to **Map** in the data preview.
+Each geometry column is a separate layer, which the buttons above the map show or hide. Hovering over a shape shows the other values of its row. The background map comes from OpenStreetMap and needs an internet connection.
 
-- Each geometry column has its own colour. Click its name above the map to hide or show it.
-- Point at a shape to see the other values of its row.
-- The map shows the first 1,000 rows.
+The map has these limits, and reports above the map what it left out:
 
-The background map comes from OpenStreetMap and needs an internet connection. Without one, the shapes are drawn on a blank background.
+| Limit | Behaviour |
+|---|---|
+| Rows | The first 1,000 rows, or fewer once the shapes hold 250,000 points together. |
+| Large shapes | A shape with more than 20,000 points is drawn as its bounding box. |
+| Coordinate system | Shapes are converted to longitude and latitude for display. A column that cannot be converted is not drawn. |
+| No coordinate system | The numbers are read as longitude and latitude. Shapes outside that range are not drawn. |
+| Encoded shapes | WKB columns, and WKT columns in a projected system, are not drawn. |
 
-??? note "Why is a shape missing from the map?"
+## Shapes stored as text
 
-    The map says above it what it left out. The reasons are:
-
-    - **Its coordinates are not a longitude and latitude.** A column without a coordinate system is read as longitude and latitude, and a shape outside that range is not drawn. Set **Coordinate system** in Create points.
-    - **The column could not be converted.** The map converts every column to longitude and latitude. When that fails, for example on an unknown code, the column is not drawn.
-    - **The shapes are very detailed.** The map stops early once its shapes hold more than 250,000 points together. A single shape with more than 20,000 points is drawn as a rectangle around it.
-    - **The column stores its shapes in an encoded form.** That is WKB, or WKT in another system than longitude and latitude. Convert it with `geo.from_wkb` or `geo.from_wkt`, as described below.
-
-## Use shapes you already have
-
-Region borders and routes often come as text, such as `POLYGON((4 52, 5 52, 5 53, 4 52))`. This format is called WKT. Flowfile reads it as plain text, so convert it to a geometry column with a [Polars code](transform.md#geometry) node. Here the text is in a column named `shape`:
+Region borders and routes are often delivered as WKT, a text format: `POLYGON((4 52, 5 52, 5 53, 4 52))`. A [Polars code](transform.md#geometry) node converts a WKT column, here `shape`, to a geometry column:
 
 ```python
 def add_area(regions: pl.LazyFrame) -> pl.LazyFrame:
@@ -288,22 +252,18 @@ def add_area(regions: pl.LazyFrame) -> pl.LazyFrame:
     )
 ```
 
-`crs` is the coordinate system the text is in. `geo.MultiPolygonXY` is the kind of shape: it takes both `POLYGON` and `MULTIPOLYGON` text. Use `geo.PointXY` for points and `geo.LineStringXY` for lines.
+The second argument is the type of shape: `geo.PointXY`, `geo.LineStringXY`, or `geo.MultiPolygonXY` for both `POLYGON` and `MULTIPOLYGON` text. `crs` is the coordinate system the text is in.
 
-On a multi-user server, `geo` is not available in Polars code yet.
+`geo` is not available in Polars code on a multi-user server.
 
-## When something goes wrong
+## Errors
 
-| What you see | Why | What to do |
+| Message | Cause | Solution |
 |---|---|---|
-| *No geometry column in the input* | The node before it has no geometry column. | Add a **Create points** node first. |
-| *"shape" holds String, not a geometry* | The column holds text or numbers. | Use **Create points**, or [convert the text](#use-shapes-you-already-have). |
-| *"a" is in EPSG:4326 and "b" in EPSG:28992: bring one onto the other first* | The two columns are in different coordinate systems. | Convert one in a [Polars code](transform.md#geometry) node: `input_df.with_columns(geo.to_crs('b', 'EPSG:4326'))`. |
-| *names no coordinate system, so it cannot be moved* | **Measure in** is filled in, but the points have no system. | Set **Coordinate system** in Create points. |
-| The buffer covers a whole country | The distance was read as degrees. | Fill in [Measure in](#buffer). |
-| Points are in the wrong place on the map | Longitude and latitude are swapped, or the wrong system is set. | Check **X column**, **Y column** and **Coordinate system** in Create points. |
-
-In Python, the same six nodes are [methods on a FlowFrame](../../python-api/reference/flowframe-operations.md#spatial).
+| *No geometry column in the input* | The input has no geometry column. | Add a **Create points** node before this one. |
+| *"shape" holds String, not a geometry* | The column holds text or numbers. | Use **Create points**, or [convert the text](#shapes-stored-as-text). |
+| *"a" is in EPSG:4326 and "b" in EPSG:28992* | The two columns are in different coordinate systems. | Convert one in a [Polars code](transform.md#geometry) node: `input_df.with_columns(geo.to_crs('b', 'EPSG:4326'))`. |
+| *"point" names no coordinate system* | **Measure in** is set, but the geometry column has no coordinate system. | Set **Coordinate system** in Create points. |
 
 ---
 

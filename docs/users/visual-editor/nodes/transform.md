@@ -318,9 +318,7 @@ With an [AI provider set up](../../../ai/providers.md), the bar above the editor
 
 <span id="geometry"></span>**Geometry**
 
-The [Spatial](spatial.md) nodes make points, draw areas, measure and match by location without code. Use `geo` for what they do not cover, such as [reading shapes from text](spatial.md#use-shapes-you-already-have) or converting to another coordinate system. `geo` is [GeoPolars](https://github.com/pola-rs/geopolars), an early release.
-
-This adds a point per row and its distance to Utrecht in metres:
+`geo` is [GeoPolars](https://github.com/pola-rs/geopolars), an early release. It covers what the [Spatial](spatial.md) nodes do not, such as [reading shapes stored as text](spatial.md#shapes-stored-as-text) and converting between coordinate systems. This code adds a point per row and its distance to Utrecht in metres:
 
 ```python
 def distance_to_utrecht(cities: pl.LazyFrame) -> pl.LazyFrame:
@@ -330,9 +328,9 @@ def distance_to_utrecht(cities: pl.LazyFrame) -> pl.LazyFrame:
     ).with_columns(metres=geo.distance('place', utrecht))
 ```
 
-- `crs` is the [coordinate system](spatial.md#a-coordinate-system-says-what-the-numbers-mean) the numbers are in. On longitude and latitude (`EPSG:4326`), `distance`, `length` and `area` answer in metres, but `buffer` and `simplify` work in degrees. To work in metres, first convert the column to a grid: `geo.to_crs('place', 'EPSG:28992')`.
-- The nodes after it keep the column. The data preview, CSV and Excel show it as text such as `POINT(5.12 52.09)`.
-- **Write to Catalog** can overwrite a table with a geometry column. It can also append when the new rows have the same kind of shape and the same `crs`. Upsert, update, delete and slowly changing dimension (SCD2) writes are refused; for those, turn the shape into text first with `geo.to_wkt('place').ext.storage()`.
+- `crs` names the [coordinate system](spatial.md#coordinate-systems) of the numbers. On longitude and latitude (`EPSG:4326`), `distance`, `length` and `area` return metres, while `buffer` and `simplify` work in degrees. To use metres there too, convert the column to a projected system first: `geo.to_crs('place', 'EPSG:28992')`.
+- The column stays a geometry in the nodes that follow. The data preview, CSV and Excel show it as text, such as `POINT(5.12 52.09)`.
+- **Write to Catalog** supports a geometry column when overwriting, and when appending rows with the same type of shape and `crs`. Upsert, update, delete and slowly changing dimension (SCD2) writes are refused; convert the shape to text first with `geo.to_wkt('place').ext.storage()`.
 - In your own Python code, import `flowfile` before you read data that holds a geometry: a frame read earlier does not combine with one read later.
 - The desktop app includes it. A pip install needs `pip install "flowfile[geo]"`. On a multi-user server `geo` is not available yet.
 
