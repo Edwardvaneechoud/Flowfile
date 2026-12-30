@@ -1139,6 +1139,132 @@ def test_join_select_is_refused_when_the_input_columns_are_unknown():
     assert "could not tell which input" in row.messages[0]
 
 
+def _joined_behind_a_select(
+    name: str, fields: str, between: str = "", listed: str = "id amt", folder: Path = Path("D:/")
+) -> ConversionResult:
+    """A CSV whose columns the workflow does not show, a Select that lists some, then a Join or an Append Fields.
+
+    ``R_`` in *fields* stands for the prefix the tool gives the fields of its second input.
+    """
+    is_join = name == "Join"
+    left, right, out = ("Left", "Right", "Join") if is_join else ("Targets", "Source", "Output")
+    keys = "".join(f'<JoinInfo connection="{side}"><Field field="id"/></JoinInfo>' for side in (left, right))
+    renames = {"amt": ' rename="amount"'}
+    chosen = "".join(f'<SelectField field="{x}" selected="True"{renames.get(x, "")}/>' for x in listed.split())
+    configurations = {
+        "DbFileInput": f'<File FileFormat="0">{folder / "left.csv"}</File>',
+        "AlteryxSelect": f'<SelectFields>{chosen}<SelectField field="*Unknown" selected="True"/></SelectFields>',
+        "Filter": "<Expression>[amount] &gt; 1</Expression><Mode>Custom</Mode>",
+        "Formula": """<FormulaFields><FormulaField field="twice" expression="[amount] * 2" type="Double"/>
+            </FormulaFields>""",
+        "RecordID": "<FieldName>nr</FieldName><StartValue>1</StartValue>",
+        "GenerateRows": """<UpdateField value="False"/><CreateField_Name>day</CreateField_Name>
+            <CreateField_Type>Int32</CreateField_Type><Expression_Init>1</Expression_Init>
+            <Expression_Cond>[day] &lt;= 2</Expression_Cond><Expression_Loop>[day] + 1</Expression_Loop>""",
+        "TextInput": """<Fields><Field name="id"/><Field name="X"/></Fields>
+            <Data><r><c>1</c><c>right</c></r></Data>""",
+        name: f"""{keys if is_join else "<CartesianMode>Allow</CartesianMode>"}
+            <SelectConfiguration><Configuration outputConnection="{out}"><SelectFields>
+            {fields.replace("R_", "Right_" if is_join else "Source_")}
+            <SelectField field="*Unknown" selected="True"/></SelectFields></Configuration></SelectConfiguration>""",
+    }
+    tools = {1: "DbFileInput", 2: "AlteryxSelect", 4: "TextInput", 5: name}
+    wires = [(1, "Output", 2, "Input"), (4, "Output", 5, right)]
+    if between:
+        tools[3] = between
+        wires += [(2, "Output", 3, "Input"), (3, "True" if between == "Filter" else "Output", 5, left)]
+    else:
+        wires.append((2, "Output", 5, left))
+    nodes = "".join(
+        f"""<Node ToolID="{tool_id}"><GuiSettings Plugin="AlteryxBasePluginsGui.{tool}.{tool}"/>
+        <Properties><Configuration>{configurations[tool]}</Configuration></Properties></Node>"""
+        for tool_id, tool in sorted(tools.items())
+    )
+    connections = "".join(
+        f"""<Connection><Origin ToolID="{origin}" Connection="{anchor}"/>
+        <Destination ToolID="{target}" Connection="{into}"/></Connection>"""
+        for origin, anchor, target, into in wires
+    )
+    document = f"""<AlteryxDocument yxmdVer="2023.1"><Nodes>{nodes}</Nodes>
+        <Connections>{connections}</Connections></AlteryxDocument>"""
+    return convert_yxmd(document.encode(), source_name="behind_a_select.yxmd")
+
+
+def _field(name: str, rename: str = "", keep: bool = True) -> str:
+    return f'<SelectField field="{name}" selected="{keep}" rename="{rename or name}"/>'
+
+
+@pytest.mark.parametrize("name", ["Join", "AppendFields"])
+@pytest.mark.parametrize(
+    ("between", "columns"),
+    [
+        ("", ["id", "total", "X"]),
+        ("Filter", ["id", "total", "X"]),
+        ("Formula", ["id", "total", "twice", "X"]),
+        ("RecordID", ["nr", "id", "total", "X"]),
+        ("GenerateRows", ["id", "total", "day", "X"]),
+    ],
+)
+def test_a_field_selection_behind_a_select_goes_by_the_fields_that_select_lists(tmp_path, name, between, columns):
+    """The columns of the file are unknown, but the fields the Select lists are not."""
+    (tmp_path / "left.csv").write_text("id,amt\n1,5\n")
+    fields = _field("amount", "total") + _field("R_id", keep=False)
+    result = _joined_behind_a_select(name, fields, between, folder=tmp_path)
+    assert (report_row(result, 5).status, report_row(result, 5).messages) == ("converted", [])
+    flow = open_flow(write_flow(result, tmp_path / "flow.yaml"))
+    assert flow.run_graph().success
+    joined = flow.get_node(report_row(result, 5).flowfile_node_ids[0]).get_resulting_data().data_frame.lazy().collect()
+    assert joined.columns == columns
+
+
+@pytest.mark.parametrize("name", ["Join", "AppendFields"])
+@pytest.mark.parametrize("listed", ["id amt", ""])
+@pytest.mark.parametrize("change", [_field("X", keep=False), _field("X", "mine")])
+def test_a_field_the_left_input_may_have_is_not_taken_from_the_right(name, listed, change):
+    """Alteryx gives the plain name to the left input when both have it, and the file on the left may have an `X`."""
+    result = _joined_behind_a_select(name, change + _field("R_id", keep=False), listed=listed)
+    assert report_row(result, 5).status == "partial"
+    assert any("could not tell which input" in message for message in report_row(result, 5).messages)
+
+
+@pytest.mark.parametrize("listed", ["id amt", ""])
+@pytest.mark.parametrize("name", ["Join", "AppendFields"])
+def test_a_field_with_a_prefix_is_the_right_ones_whatever_the_left_has(tmp_path, name, listed):
+    (tmp_path / "left.csv").write_text("id,X,amt\n1,left,5\n")
+    fields = _field("X") + _field("R_id", keep=False) + _field("R_X", "x2")
+    result = _joined_behind_a_select(name, fields, listed=listed, folder=tmp_path)
+    assert report_row(result, 5).status == "converted"
+    flow = open_flow(write_flow(result, tmp_path / "flow.yaml"))
+    assert flow.run_graph().success
+    joined = flow.get_node(report_row(result, 5).flowfile_node_ids[0]).get_resulting_data().data_frame.lazy().collect()
+    assert joined.select("X", "x2").rows() == [("left", "right")]
+
+
+def test_only_a_field_selection_goes_by_what_a_select_lists():
+    """`lon` and `lat` reach the correlation through `*Unknown`, so it may not say that they do not arrive."""
+    tools = {
+        1: ("Mystery", ""),
+        2: ("AlteryxSelect", """<SelectFields><SelectField field="id" selected="True"/>
+            <SelectField field="*Unknown" selected="True"/></SelectFields>"""),
+        3: ("PearsonCorrelation", """<Fields orderChanged="False"><Field name="lon"/><Field name="lat"/>
+            <Field name="*Unknown" selected="False"/></Fields><Covariance value="False"/>"""),
+    }  # fmt: skip
+    nodes = "".join(
+        f"""<Node ToolID="{tool_id}"><GuiSettings Plugin="AlteryxBasePluginsGui.{name}.{name}"/>
+        <Properties><Configuration>{configuration}</Configuration></Properties></Node>"""
+        for tool_id, (name, configuration) in tools.items()
+    )
+    connections = "".join(
+        f"""<Connection><Origin ToolID="{origin}" Connection="Output"/>
+        <Destination ToolID="{origin + 1}" Connection="Input"/></Connection>"""
+        for origin in (1, 2)
+    )
+    document = f"""<AlteryxDocument yxmdVer="2023.1"><Nodes>{nodes}</Nodes>
+        <Connections>{connections}</Connections></AlteryxDocument>"""
+    result = convert_yxmd(document.encode(), source_name="correlation.yxmd")
+    assert report_row(result, 3).status != "placeholder", report_row(result, 3).messages
+
+
 APPEND_FIELDS = b"""<?xml version="1.0"?>
 <AlteryxDocument yxmdVer="2023.1">
   <Nodes>

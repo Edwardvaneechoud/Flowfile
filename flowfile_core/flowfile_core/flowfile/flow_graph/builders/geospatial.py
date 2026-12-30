@@ -22,18 +22,16 @@ if TYPE_CHECKING:
     from flowfile_core.flowfile.flow_graph.graph import FlowGraph
 
 
-def _engine(frame_function: Callable[..., pl.LazyFrame], settings, *inputs: FlowDataEngine) -> FlowDataEngine:
-    """The lazy result of *frame_function* over *inputs*, built from their cached schemas so no input plan is resolved.
+def _engine(frame_function: Callable[..., pl.LazyFrame], settings, main: FlowDataEngine) -> FlowDataEngine:
+    """The lazy result of *frame_function* over *main*, built from its cached schema so its plan is not resolved.
 
-    Every frame function in ``flow_data_engine.geospatial`` takes its frames, then its settings, then a schema per
-    frame.
+    *frame_function* takes the frame, its settings and the frame's schema, and only adds columns, so the result has
+    as many rows as *main*.
     """
-    schemas = [engine._cached_polars_schema() for engine in inputs]
-    frames = [engine.data_frame.lazy() for engine in inputs]
     return FlowDataEngine(
-        frame_function(*frames, settings, *schemas),
-        number_of_records=-1,
-        schema=_derived_schema(lambda *empty: frame_function(*empty, settings), *inputs),
+        frame_function(main.data_frame.lazy(), settings, main._cached_polars_schema()),
+        number_of_records=main.number_of_records,
+        schema=_derived_schema(lambda empty: frame_function(empty, settings), main),
     )
 
 

@@ -16,9 +16,9 @@ import json
 import math
 import re
 import xml.etree.ElementTree as ET
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Hashable, Iterable
 from dataclasses import dataclass, field
-from typing import Literal, NamedTuple
+from typing import Any, Literal, NamedTuple
 
 import polars as pl
 
@@ -104,8 +104,11 @@ UNIVERSE_ANCHOR = "Universe"
 MATCHED_ANCHOR = "Matched"
 UNMATCHED_ANCHOR = "Unmatched"
 CENTROID = "Centroid"
-WALK_LIMIT = 60
-"""How many tools back the plan follows a column, so a very long chain cannot exhaust the stack."""
+WALK_LIMIT = 30
+"""How many questions about the workflow may lead to one another in one go, so a long chain cannot exhaust the stack."""
+
+Step = tuple[int, str, str]
+"""A column as it leaves a tool: the tool's id, its output anchor and the column's name."""
 
 Refusal = tuple[str, str]
 """Why a tool becomes a placeholder: the message and the reason slug of its report row."""
@@ -191,6 +194,60 @@ class Field(NamedTuple):
 # The shape plan
 
 
+class _TooDeep(Exception):
+    """A question led to ``WALK_LIMIT`` others that are still open; *unfinished* names them, the last one deepest."""
+
+    def __init__(self, asked: _Answers, unfinished: list[Hashable]) -> None:
+        super().__init__(unfinished)
+        self.asked, self.unfinished = asked, unfinished
+
+
+class _Answers:
+    """Answers to questions that lead to other questions of the same sort, each worked out once.
+
+    One that leads too deep for Python's stack stops, and the questions it left open are then answered one by one from
+    the far end. So an answer does not depend on which question came first, unless the wires make a loop: a question
+    that leads back to itself gets *in_a_loop*.
+    """
+
+    def __init__(self, work: Callable[[Any], Any], in_a_loop: Any) -> None:
+        self.known: dict[Hashable, Any] = {}
+        self._work, self._in_a_loop = work, in_a_loop
+        self._open: dict[Hashable, None] = {}  # a set that keeps its order
+        self._waiting: list[Hashable] = []
+
+    def ask(self, question: Hashable) -> Any:
+        if question in self.known:
+            return self.known[question]
+        if self._open:
+            return self._answer(question)
+        self._waiting = [question]
+        try:
+            while self._waiting:
+                try:
+                    self._answer(self._waiting[-1])
+                    self._waiting.pop()
+                except _TooDeep as stopped:
+                    if stopped.asked is not self:
+                        raise
+                    self._waiting += stopped.unfinished
+        finally:
+            self._waiting = []
+        return self.known[question]
+
+    def _answer(self, question: Hashable) -> Any:
+        if question in self._open or (self._open and question in self._waiting):
+            return self._in_a_loop
+        if len(self._open) >= WALK_LIMIT:
+            raise _TooDeep(self, [*list(self._open)[1:], question])
+        self._open[question] = None
+        try:
+            self.known[question] = self._work(question)
+        finally:
+            del self._open[question]
+        return self.known[question]
+
+
 class ShapePlan:
     """Which columns the source tools turn into geometry, and what every geometry column holds."""
 
@@ -202,9 +259,8 @@ class ShapePlan:
         """Tool that puts two inputs side by side -> (input anchor, column) -> the name Alteryx gives that column in
         the result, for those a spatial tool reads whose own name does not say which input they come from."""
         self._names: dict[tuple[int, str], tuple[str, str | None]] = {}
-        self._walked: dict[tuple[int, str, str], frozenset[Origin]] = {}
-        self._walking: set[tuple[int, str, str]] = set()
-        self._asked: set[tuple[int, str]] = set()
+        self._steps = _Answers(self._made_at, in_a_loop=frozenset())
+        self._kinds = _Answers(self._kind_added, in_a_loop=None)
         self._spellings: dict[str, set[str]] | None = None
 
     def build(self) -> None:
@@ -255,13 +311,12 @@ class ShapePlan:
         key = (origin.tool_id, origin.column)
         if origin.role != "added":
             return self.columns.get(key)
-        if key in self._asked or len(self._asked) >= WALK_LIMIT:
-            return None
-        self._asked.add(key)
-        tool = self.ctx.tools[origin.tool_id]
-        kind = SPATIAL_TOOLS[tool.tool_name].adds(self.ctx, tool).get(origin.column)
-        self._asked.remove(key)
-        return kind
+        return self._kinds.ask(key)
+
+    def _kind_added(self, key: tuple[int, str]) -> ShapeKind | None:
+        tool_id, column = key
+        tool = self.ctx.tools[tool_id]
+        return SPATIAL_TOOLS[tool.tool_name].adds(self.ctx, tool).get(column)
 
     def shape_of(self, tool_id: int, anchor: str, column: str) -> ShapeKind | None:
         """The one kind of shape arriving in *column*; ``None`` when it is not known or not one."""
@@ -289,7 +344,11 @@ class ShapePlan:
         key = (tool.tool_id, wanted)
         if key not in self._names:
             self._names[key] = (wanted, None)  # ends the walk on a loop of wires
-            self._names[key] = self._free_name(tool, wanted)
+            try:
+                self._names[key] = self._free_name(tool, wanted)
+            except _TooDeep:
+                del self._names[key]
+                raise
         return self._names[key]
 
     def unions(self) -> Iterable[tuple[AlteryxTool, str, frozenset[Origin]]]:
@@ -320,6 +379,7 @@ class ShapePlan:
                 continue
             typed = _typed_kind(self.ctx.tools[origin.tool_id], origin.column)
             self.columns[key] = typed or ("multipolygons" if kind == "polygons" else kind)
+            self._kinds.known.clear()
             claimed = True
         return claimed
 
@@ -398,19 +458,12 @@ class ShapePlan:
 
     def _leaving(self, tool_id: int, anchor: str, column: str) -> frozenset[Origin]:
         """Where *column* as it leaves one output anchor was made."""
-        step = (tool_id, anchor, column)
-        if step in self._walked:
-            return self._walked[step]
-        if step in self._walking:
-            return frozenset()
+        return self._steps.ask((tool_id, anchor, column))
+
+    def _made_at(self, step: Step) -> frozenset[Origin]:
+        tool_id, anchor, column = step
         tool = self.ctx.tools.get(tool_id)
-        if tool is None or len(self._walking) >= WALK_LIMIT:
-            return frozenset({Origin("unknown", tool_id, column)})
-        self._walking.add(step)
-        found = _follow(self, tool, anchor, column)
-        self._walking.remove(step)
-        self._walked[step] = found
-        return found
+        return frozenset({Origin("unknown", tool_id, column)}) if tool is None else _follow(self, tool, anchor, column)
 
 
 def _plan(ctx: EmitContext) -> ShapePlan:
@@ -785,10 +838,11 @@ def _keep_alteryx_names(tool: AlteryxTool, ctx: EmitContext, row: ToolReportRow)
             for other in sides.keys() - {side}:
                 if (other, name) not in wanted and plan.arrives(tool.tool_id, other, name):
                     _rename_in_join(ctx, tool, other, sides[other], _selection_of(tool, name))
-        if ctx.tool_columns.get(tool.tool_id) is not None:
-            ctx.tool_columns[tool.tool_id] = _join_output_columns(
-                settings.left_select.renames, settings.right_select.renames
-            )
+        for columns in (ctx.tool_columns, ctx.listed_columns):
+            if columns.get(tool.tool_id) is not None:
+                columns[tool.tool_id] = _join_output_columns(
+                    settings.left_select.renames, settings.right_select.renames
+                )
     return row
 
 

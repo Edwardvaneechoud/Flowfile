@@ -1,7 +1,7 @@
 import polars as pl
 import pytest
 
-from flowfile_core.flowfile.flow_data_engine.flow_data_engine import FlowDataEngine
+from flowfile_core.flowfile.flow_data_engine.flow_data_engine import CLOUD_PLACEHOLDER_RECORD_COUNT, FlowDataEngine
 from flowfile_core.schemas import transform_schema
 
 
@@ -219,6 +219,13 @@ def test_first_row_promotes_and_drops(context_backend):
     df = result.data_frame.collect() if isinstance(result.data_frame, pl.LazyFrame) else result.data_frame
     assert df.columns == ["1", "x"]
     assert df.rows() == [(2, "y"), (3, "z")]
+
+
+@pytest.mark.parametrize(("count", "expected"), [(3, 2), (0, 0), (-1, None), (CLOUD_PLACEHOLDER_RECORD_COUNT, None)])
+def test_first_row_counts_one_row_less_only_when_the_count_is_known(context_backend, count, expected):
+    engine = FlowDataEngine(pl.LazyFrame({"a": ["x", "y", "z"]}), number_of_records=count)
+    result = engine.apply_dynamic_rename(transform_schema.DynamicRenameInput(rename_mode="first_row"))
+    assert result.known_record_count() == expected
 
 
 def test_first_row_coerces_non_string_values(context_backend):

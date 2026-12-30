@@ -192,6 +192,8 @@ class EmitContext:
     multi_stream_reads: dict[int, dict[str, list[tuple[int, str]]]] = field(default_factory=dict)
     # canvas comments a mapper made; `convert_yxmd` adds them to the ones the text boxes made
     comments: list[schemas.FlowfileComment] = field(default_factory=list)
+    # tool -> the columns it names, for one that also hands on columns the importer does not know
+    listed_columns: dict[int, list[str]] = field(default_factory=dict)
     # `spatial.ShapePlan`, which columns hold shapes; built by the first mapper that asks
     shapes: object | None = None
     next_node_id: int = 0
@@ -1489,15 +1491,11 @@ def map_select(tool: AlteryxTool, ctx: EmitContext) -> ToolReportRow:
     ctx.register_all_inputs(tool.tool_id, node_id)
     listed = {item.old_name for item in select_input}
     arriving = _known_columns(ctx, tool.tool_id, DEFAULT_INPUT_ANCHOR) if keep_missing else []
-    ctx.tool_columns[tool.tool_id] = (
-        None
-        if arriving is None
-        else [
-            *(item.new_name for item in select_input if item.keep),
-            *(name for name in arriving if name not in listed),
-        ]
-        or None
-    )
+    kept = [item.new_name for item in select_input if item.keep]
+    if arriving is None:
+        ctx.tool_columns[tool.tool_id], ctx.listed_columns[tool.tool_id] = None, kept
+    else:
+        ctx.tool_columns[tool.tool_id] = [*kept, *(name for name in arriving if name not in listed)] or None
 
     messages = []
     status: ToolStatus = "converted"
@@ -4088,6 +4086,49 @@ def _known_columns(ctx: EmitContext, tool_id: int, anchor: str) -> list[str] | N
     return _anchor_columns(ctx, tool_id, anchor) if len(ctx.anchor_wires(tool_id, (anchor,))) == 1 else None
 
 
+def _added_columns(ctx: EmitContext, tool: AlteryxTool) -> tuple[list[str], list[str]] | None:
+    """The columns a tool puts in front of and behind the ones it hands on unchanged; ``None`` when it may do more."""
+    config = _config(tool)
+    if tool.tool_name in _ROW_ONLY_TOOLS:
+        return [], []
+    if tool.tool_name == "RecordID":
+        name = [_text(config, "FieldName") or "RecordID"]
+        return ([], name) if _text(config, "Position") == _RECORD_ID_LAST_POSITION else (name, [])
+    if tool.tool_name == "Formula":
+        fields = config.iterfind("FormulaFields/FormulaField")
+        return [], [name for element in fields if (name := element.get("field"))]
+    if tool.tool_name == "GenerateRows" and tool.tool_id in ctx.listed_columns:
+        return [], ctx.listed_columns[tool.tool_id]
+    return None
+
+
+def _listed_columns(ctx: EmitContext, tool_id: int, anchor: str) -> list[str]:
+    """The columns that provably arrive on one anchor when the import does not know them all.
+
+    Only for reading a field selection, which names the fields it means: anything else would take these for all of them.
+    """
+    first: list[str] = []
+    last: list[str] = []
+    seen: set[int] = set()
+    found: list[str] | None = None
+    while found is None and len(wires := ctx.anchor_wires(tool_id, (anchor,))) == 1:
+        found = _anchor_columns(ctx, tool_id, anchor)
+        source = ctx.resolve_output(wires[0].origin_tool_id, wires[0].origin_anchor)
+        tool = ctx.tools.get(source[0]) if source is not None else None
+        if found is not None or tool is None or tool.tool_id in seen:
+            break
+        tool_id, output = source
+        seen.add(tool_id)
+        if tool.tool_name == "Join" and output in ("Left", "Right"):
+            anchor = output
+        elif (added := _added_columns(ctx, tool)) is not None:
+            first, last = [*added[0], *first], [*added[1], *last]
+            anchor = DEFAULT_INPUT_ANCHOR
+        else:
+            found = ctx.listed_columns.get(tool_id, [])
+    return list(dict.fromkeys([*first, *(found or []), *last]))
+
+
 def _join_by_record_position(config: ET.Element) -> bool:
     """Alteryx writes this as an attribute on ``<Configuration>``; the element form is a fixture shape."""
     return _is_true(config.get("joinByRecordPos")) or _is_true(_attribute(config, "JoinByRecordPos", "value"))
@@ -4118,12 +4159,16 @@ def _resolve_join_field(
 
 def _join_select_config(
     config: ET.Element,
-    left_columns: list[str] | None,
-    right_columns: list[str] | None,
+    left_columns: list[str],
+    right_columns: list[str],
     anchor: str = "Join",
     prefixes: tuple[tuple[str, str], ...] = _JOIN_SIDE_PREFIXES,
+    knows: tuple[bool, bool] = (True, True),
 ) -> tuple[list[transform_schema.SelectInput], list[transform_schema.SelectInput], str | None]:
     """Alteryx's join field selection as Flowfile select lists, or a reason it was not converted.
+
+    *knows* says of the left and the right input whether its list holds every column. A field without a prefix is not
+    taken from the right while the left can have it too; one that is kept under its own name needs no answer.
 
     The lists are emitted in full and in upstream order because Flowfile appends columns the
     selection does not mention, which would otherwise reorder the output. Alteryx's own output
@@ -4145,12 +4190,14 @@ def _join_select_config(
     if not entries:
         # Nothing is renamed or dropped, which is already what a Flowfile join does.
         return [], [], None
-    if left_columns is None or right_columns is None:
-        return [], [], "Flowfile could not tell which input each selected field comes from"
-
     chosen: dict[tuple[str, str], tuple[str, bool]] = {}
     for field, new_name, selected in entries:
         resolved = _resolve_join_field(field, left_columns, right_columns, prefixes)
+        in_doubt = not knows[0] if resolved == ("right", field) else resolved is None and not all(knows)
+        if in_doubt:
+            if selected and new_name == field and not field.startswith(tuple(prefix for _side, prefix in prefixes)):
+                continue
+            return [], [], "Flowfile could not tell which input each selected field comes from"
         if resolved is None:
             return [], [], f"the selected field '{field}' does not match a column on either input"
         chosen[resolved] = (new_name, selected)
@@ -4161,6 +4208,20 @@ def _join_select_config(
             new_name, keep = chosen.get((side, column), (column, True))
             selects[side].append(transform_schema.SelectInput(old_name=column, new_name=new_name, keep=keep))
     return selects["left"], selects["right"], None
+
+
+def _record_join_columns(
+    ctx: EmitContext,
+    tool: AlteryxTool,
+    left_select: list[transform_schema.SelectInput],
+    right_select: list[transform_schema.SelectInput],
+    knows_all: bool,
+) -> None:
+    """Note what a Join or an Append Fields hands on, by whether every column of both inputs is known."""
+    names = _join_output_columns(left_select, right_select) if left_select else None
+    ctx.tool_columns[tool.tool_id] = names if knows_all else None
+    if names is not None and not knows_all:
+        ctx.listed_columns[tool.tool_id] = names
 
 
 def _join_settings(
@@ -4217,7 +4278,12 @@ def map_join(tool: AlteryxTool, ctx: EmitContext) -> ToolReportRow:
 
     left_columns = _anchor_columns(ctx, tool.tool_id, "Left")
     right_columns = _anchor_columns(ctx, tool.tool_id, "Right")
-    left_select, right_select, select_refusal = _join_select_config(config, left_columns, right_columns)
+    left_select, right_select, select_refusal = _join_select_config(
+        config,
+        left_columns or _listed_columns(ctx, tool.tool_id, "Left"),
+        right_columns or _listed_columns(ctx, tool.tool_id, "Right"),
+        knows=(bool(left_columns), bool(right_columns)),
+    )
 
     node_ids: list[int] = []
     messages: list[str] = []
@@ -4247,7 +4313,7 @@ def map_join(tool: AlteryxTool, ctx: EmitContext) -> ToolReportRow:
         node_ids.append(anti_right_id)
         messages.append("The unmatched-right (R) output became an anti join with the inputs swapped.")
 
-    ctx.tool_columns[tool.tool_id] = _join_output_columns(left_select, right_select) if left_select else None
+    _record_join_columns(ctx, tool, left_select, right_select, knows_all=bool(left_columns and right_columns))
     # The L and R anchors are anti joins: each passes one input through untouched, so a consumer
     # wired to them must not be told the inner join's projection.
     if wants_left:
@@ -5204,7 +5270,12 @@ def map_append_fields(tool: AlteryxTool, ctx: EmitContext) -> ToolReportRow:
     left_columns = _anchor_columns(ctx, tool.tool_id, "Targets")
     right_columns = _anchor_columns(ctx, tool.tool_id, "Source")
     left_select, right_select, select_refusal = _join_select_config(
-        config, left_columns, right_columns, "Output", _APPEND_SIDE_PREFIXES
+        config,
+        left_columns or _listed_columns(ctx, tool.tool_id, "Targets"),
+        right_columns or _listed_columns(ctx, tool.tool_id, "Source"),
+        "Output",
+        _APPEND_SIDE_PREFIXES,
+        knows=(bool(left_columns), bool(right_columns)),
     )
 
     settings = input_schema.NodeCrossJoin(
@@ -5220,7 +5291,7 @@ def map_append_fields(tool: AlteryxTool, ctx: EmitContext) -> ToolReportRow:
     ctx.register_input(tool.tool_id, DEFAULT_INPUT_ANCHOR, node_id, MAIN)
     ctx.register_input(tool.tool_id, "Targets", node_id, MAIN)
     ctx.register_input(tool.tool_id, "Source", node_id, RIGHT)
-    ctx.tool_columns[tool.tool_id] = _join_output_columns(left_select, right_select) if left_select else None
+    _record_join_columns(ctx, tool, left_select, right_select, knows_all=bool(left_columns and right_columns))
 
     messages: list[str] = []
     status: ToolStatus = "converted"
@@ -6135,7 +6206,10 @@ def map_generate_rows(tool: AlteryxTool, ctx: EmitContext) -> ToolReportRow:
     if not seeded:
         ctx.register_all_inputs(tool.tool_id, node_ids[0])
     ctx.register_all_outputs(tool.tool_id, last_id)
-    ctx.tool_columns[tool.tool_id] = None if known is None and not seeded else [*(known or []), field]
+    if known is None and not seeded:
+        ctx.tool_columns[tool.tool_id], ctx.listed_columns[tool.tool_id] = None, [field]
+    else:
+        ctx.tool_columns[tool.tool_id] = [*(known or []), field]
 
     messages = [
         GENERATE_ROWS_RECORD_COUNT_MESSAGE.format(written="0" if record_count.strip() == "0" else "not written")

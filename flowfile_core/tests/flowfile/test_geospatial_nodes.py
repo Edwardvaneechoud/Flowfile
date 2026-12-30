@@ -799,6 +799,29 @@ def test_a_flow_of_spatial_nodes_predicts_and_runs(spatial_graph):
     assert nearest["Amsterdam"]["point"] == "POINT(4.9 52.37)"
 
 
+@pytest.mark.parametrize("mode", ["Development", "Performance"])
+@pytest.mark.parametrize("location", ["local", "remote"])
+def test_a_node_that_only_adds_columns_knows_how_many_rows_it_has(running_worker, mode, location):
+    """The preview shows 100 rows and says of how many: these nodes keep every row they get."""
+    graph = make_graph(9396)
+    graph.execution_location, graph.flow_settings.execution_mode = location, mode
+    add_manual_input(graph, 1, [{"city": str(row), "lon": 5 + row / 1000, "lat": 52.0} for row in range(120)])
+    _add(graph, 2, "geo_create_points", [1], transform_schema.GeoCreatePointsInput(x_column="lon", y_column="lat"))
+    zone = transform_schema.GeoBufferInput(geometry_column="point", distance=20, output_column_name="zone")
+    _add(graph, 3, "geo_buffer", [2], zone)
+    info = transform_schema.GeoSpatialInfoInput(geometry_column="zone", measures=["centroid"])
+    _add(graph, 4, "geo_spatial_info", [3], info)
+    between = transform_schema.GeoDistanceInput(from_column="point", to_column="zone_centroid")
+    _add(graph, 5, "geo_distance", [4], between)
+    try:
+        run = graph.run_graph()
+        assert run.success, [(r.node_id, r.error) for r in run.node_step_result if not r.success]
+        counts = {node_id: graph.get_node(node_id).results.resulting_data.known_record_count() for node_id in range(1, 6)}
+        assert counts == dict.fromkeys(range(1, 6), 120)
+    finally:
+        graph.close_flow()
+
+
 def test_the_preview_map_reads_a_spatial_result_as_longitude_and_latitude(spatial_graph):
     graph = spatial_graph
     assert graph.run_graph().success

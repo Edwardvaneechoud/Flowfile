@@ -666,6 +666,81 @@ def test_a_very_long_chain_and_a_loop_of_wires_still_convert():
     assert outcome(loop, 2)[0] == "partial"
 
 
+@pytest.mark.parametrize("is_far_one_first", [True, False])
+def test_a_far_reader_does_not_spoil_what_a_near_one_finds(is_far_one_first: bool):
+    """The order of the tools in the file decides which column is followed first."""
+    near, far = 20, 70
+    readers = [info(near, "AreaMi"), buffer(far, "1", "Shape")]
+    between = [passes(number) for number in range(2, far) if number != near]
+    wires = [(number, "Output", number + 1, "Input") for number in range(1, far)]
+    result = workflow([*(readers[::-1] if is_far_one_first else readers), zones(1), *between], *wires)
+    alone = workflow([readers[0], zones(1), *between[: near - 2]], *wires[: near - 1])
+    assert node_types(result, 1) == node_types(alone, 1)
+    assert node_types(result, near) == node_types(alone, near)
+    assert report_row(result, near).messages == report_row(alone, near).messages
+
+
+def test_a_shape_is_followed_through_a_chain_of_any_length():
+    def buffered(length: int) -> ConversionResult:
+        between = [passes(number) for number in range(2, length)]
+        wires = [(number, "Output", number + 1, "Input") for number in range(1, length)]
+        return workflow([buffer(length, "1"), zones(1), *between], *wires)
+
+    long, short = buffered(300), buffered(3)
+    assert node_types(long, 1) == node_types(short, 1) == ["manual_input", "polars_code"]
+    assert report_row(long, 300).messages == report_row(short, 3).messages
+
+
+def test_the_kind_of_a_far_shape_does_not_depend_on_the_order_of_the_tools():
+    """Every buffer goes around the one before it, so the kind of the last is known through all the others."""
+    names = ["Shape", *(f"B{number}" for number in range(2, 72))]
+    chain = [buffer(number, "1", names[number - 2], **{names[number - 1]: "SpatialObj"}) for number in range(2, 72)]
+    wires = [(number, "Output", number + 1, "Input") for number in range(1, 71)]
+    forward, backward = workflow([zones(1), *chain], *wires), workflow([*reversed(chain), zones(1)], *wires)
+    for number in range(1, 72):
+        assert report_row(forward, number).messages == report_row(backward, number).messages
+        assert node_types(forward, number) == node_types(backward, number)
+
+
+def test_branches_that_meet_again_do_not_double_the_work():
+    """Two buffers of one shape meet in a Union, forty times in a row: 2 ** 40 ways back to the source."""
+    tools, wires, last, column = [zones(1)], [], 1, "Shape"
+    for number in range(2, 122, 3):
+        tools += [buffer(number + side, str(side + 1), column, B="SpatialObj") for side in (0, 1)]
+        tools.append(union(number + 2))
+        wires += [(last, "Output", number + side, "Input") for side in (0, 1)]
+        wires += [(number + side, "Output", number + 2, "Input") for side in (0, 1)]
+        last, column = number + 2, "B" if number == 2 else f"B_{(number - 2) // 3}"
+    result = workflow(tools[::-1], *wires)
+    assert "geo_buffer" in node_types(result, 119)
+
+
+def test_what_leaves_one_side_of_a_join_does_not_depend_on_the_other():
+    """The left output holds the columns of the left input alone, which are all known."""
+    select = f"<SelectFields>{selected('zone')}{selected('*Unknown')}</SelectFields>"
+    keys = "".join(f'<JoinInfo connection="{side}"><Field field="zone"/></JoinInfo>' for side in ("Left", "Right"))
+    fields = selected("zone", "area") + selected("Shape", keep=False) + selected("*Unknown")
+    result = workflow(
+        [
+            zones(1),
+            tool(2, "Mystery"),
+            tool(3, "AlteryxSelect", select),
+            tool(4, "Join", keys),
+            customers(5),
+            tool(6, "CreatePoints", CREATE_POINTS),
+            match(7, "Contains", "Shape", "Centroid", fields),
+        ],
+        (1, "Output", 4, "Left"),
+        (2, "Output", 3, "Input"),
+        (3, "Output", 4, "Right"),
+        (4, "Left", 7, "Targets"),
+        (5, "Output", 6, "Input"),
+        (6, "Output", 7, "Universe"),
+    )
+    assert node_types(result, 7) == ["geo_spatial_match", "select"]
+    assert not says(result, 7, "The field selection was not converted")
+
+
 def test_buffers_in_a_loop_or_a_long_chain_still_convert():
     """What a Buffer holds depends on what it is drawn around, which is another Buffer here."""
     both = [buffer(1, "1", "Buffer"), buffer(2, "1", "Buffer")]
