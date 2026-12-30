@@ -91,7 +91,7 @@ The palette groups actions the same way this reference does, under the same head
 
 ## Every action, A to Z
 
-55 actions as of 2026-12. The palette is the live list; this table is generated from the same source (`flowfile_core/flowfile_core/configs/node_store/nodes.py`) and each name matches what the palette shows.
+Actions marked ● also work in [Flowfile Lite](../../deployment/lite.md).
 
 | Action | What it does | Category | Lite |
 |---|---|---|:--:|

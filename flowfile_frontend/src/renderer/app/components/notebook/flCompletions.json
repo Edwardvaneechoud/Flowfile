@@ -1079,7 +1079,7 @@
     {
       "name": "geo_buffer",
       "kind": "method",
-      "signature": "(geometry, distance, *, calculation_crs=None, output_column='buffer', description=None)",
+      "signature": "(geometry, distance, *, unit='meters', calculation_crs=None, output_column='buffer', description=None)",
       "doc_first_line": "Draw a polygon around every geometry, ``distance`` away from it."
     },
     {
@@ -1091,19 +1091,19 @@
     {
       "name": "geo_distance",
       "kind": "method",
-      "signature": "(from_geometry, to_geometry, *, output_column='distance', description=None)",
+      "signature": "(from_geometry, to_geometry, *, unit='meters', output_column='distance', description=None)",
       "doc_first_line": "Measure the distance between two geometry columns, row by row."
     },
     {
       "name": "geo_find_nearest",
       "kind": "method",
-      "signature": "(universe, target_geometry, universe_geometry, *, number_of_matches=1, max_distance=None, distance_column='distance', rank_column='nearest_rank', description=None)",
+      "signature": "(universe, target_geometry, universe_geometry, *, number_of_matches=1, unit='meters', max_distance=None, distance_column='distance', rank_column='nearest_rank', description=None)",
       "doc_first_line": "Find the nearest rows of ``universe`` for every row of this frame (the target)."
     },
     {
       "name": "geo_spatial_info",
       "kind": "method",
-      "signature": "(geometry, measures=('area', 'length', 'centroid'), *, description=None)",
+      "signature": "(geometry, measures=('area', 'length', 'centroid'), *, unit='meters', description=None)",
       "doc_first_line": "Measure a geometry column: one new column per measure, named ``<geometry>_<measure>``."
     },
     {

@@ -37,6 +37,25 @@ def _engine(frame_function: Callable[..., pl.LazyFrame], settings, *inputs: Flow
     )
 
 
+def _matched_and_unmatched(
+    frames_function: Callable[..., tuple[pl.LazyFrame, pl.LazyFrame]],
+    settings,
+    main: FlowDataEngine,
+    right: FlowDataEngine,
+) -> NamedOutputs:
+    """The two lazy results of *frames_function* over *main* and *right*, each with a schema of its own."""
+    schemas = [main._cached_polars_schema(), right._cached_polars_schema()]
+    frames = frames_function(main.data_frame.lazy(), right.data_frame.lazy(), settings, *schemas)
+    outputs = {}
+    for index, name in enumerate(geospatial.MATCH_OUTPUTS):
+
+        def derive(first: pl.LazyFrame, second: pl.LazyFrame, index: int = index) -> pl.LazyFrame:
+            return frames_function(first, second, settings)[index]
+
+        outputs[name] = FlowDataEngine(frames[index], number_of_records=-1, schema=_derived_schema(derive, main, right))
+    return NamedOutputs(outputs)
+
+
 class GeospatialBuildersMixin(GraphMixinBase):
     @with_history_capture(HistoryActionType.UPDATE_SETTINGS)
     def add_geo_create_points(self, settings: input_schema.NodeGeoCreatePoints) -> "FlowGraph":
@@ -143,23 +162,11 @@ class GeospatialBuildersMixin(GraphMixinBase):
         Returns:
             The `FlowGraph` instance for method chaining.
         """
-        match = settings.geo_spatial_match_input
 
         def _func(main: FlowDataEngine, right: FlowDataEngine) -> NamedOutputs:
-            schemas = [main._cached_polars_schema(), right._cached_polars_schema()]
-            frames = geospatial.geo_spatial_match_frames(
-                main.data_frame.lazy(), right.data_frame.lazy(), match, *schemas
+            return _matched_and_unmatched(
+                geospatial.geo_spatial_match_frames, settings.geo_spatial_match_input, main, right
             )
-            outputs = {}
-            for index, name in enumerate(("matched", "unmatched")):
-
-                def derive(first: pl.LazyFrame, second: pl.LazyFrame, index: int = index) -> pl.LazyFrame:
-                    return geospatial.geo_spatial_match_frames(first, second, match)[index]
-
-                outputs[name] = FlowDataEngine(
-                    frames[index], number_of_records=-1, schema=_derived_schema(derive, main, right)
-                )
-            return NamedOutputs(outputs)
 
         self.add_node_step(
             node_id=settings.node_id,
@@ -173,7 +180,9 @@ class GeospatialBuildersMixin(GraphMixinBase):
 
     @with_history_capture(HistoryActionType.UPDATE_SETTINGS)
     def add_geo_find_nearest(self, settings: input_schema.NodeGeoFindNearest) -> "FlowGraph":
-        """Adds a node that finds, for every row of its first input, the nearest rows of its second.
+        """Adds a node that finds, for every row of its first input (target), the nearest rows of its second (universe).
+
+        It has two outputs: each target row with its nearest universe rows, and the target rows with none, unchanged.
 
         Args:
             settings: The find-nearest node configuration.
@@ -182,8 +191,10 @@ class GeospatialBuildersMixin(GraphMixinBase):
             The `FlowGraph` instance for method chaining.
         """
 
-        def _func(main: FlowDataEngine, right: FlowDataEngine) -> FlowDataEngine:
-            return _engine(geospatial.geo_find_nearest_frame, settings.geo_find_nearest_input, main, right)
+        def _func(main: FlowDataEngine, right: FlowDataEngine) -> NamedOutputs:
+            return _matched_and_unmatched(
+                geospatial.geo_find_nearest_frames, settings.geo_find_nearest_input, main, right
+            )
 
         self.add_node_step(
             node_id=settings.node_id,

@@ -1330,6 +1330,15 @@ class ExplodeHierarchyInput(BaseModel):
 
 SpatialMeasure = Literal["area", "length", "centroid", "bounding_box", "point_count"]
 SpatialRelation = Literal["intersects", "contains", "within", "touches"]
+SpatialUnit = Literal["meters", "kilometers", "miles", "feet", "crs"]
+"""What a spatial node measures in: a unit of length over the ground, or ``crs``, the coordinate system's own unit."""
+METRES_PER_UNIT: dict[SpatialUnit, float] = {"meters": 1.0, "kilometers": 1000.0, "miles": 1609.344, "feet": 0.3048}
+SPATIAL_UNIT_WORDS: dict[SpatialUnit, str] = {
+    "meters": "metres",
+    "kilometers": "kilometres",
+    "miles": "miles",
+    "feet": "feet",
+}
 DEFAULT_CRS = "EPSG:4326"
 
 
@@ -1367,28 +1376,38 @@ class GeoCreatePointsInput(BaseModel):
 class GeoBufferInput(BaseModel):
     """Settings for drawing a polygon around every geometry, ``distance`` away from it.
 
-    The distance is in the units of the geometry's coordinate system, degrees for longitude and latitude. With
-    ``calculation_crs`` set, the geometry is moved to that system, buffered there in its units, and moved back.
+    ``distance`` is in ``unit``. Metres, kilometres, miles and feet are measured over the ground, whatever coordinate
+    system the geometry is in. With ``crs`` the distance is in the units of the geometry's coordinate system, degrees
+    for longitude and latitude; ``calculation_crs`` then names another system to measure in: the geometry is moved
+    there, buffered in its units, and moved back. A negative distance shrinks a polygon.
     """
 
     geometry_column: str
     distance: float = 1.0
+    unit: SpatialUnit = "meters"
     calculation_crs: str | None = None
     output_column_name: str = "buffer"
 
     def check(self) -> None:
-        """Raise ``ValueError`` unless the geometry column and the output name are set."""
+        """Raise ``ValueError`` unless the geometry column and the output name are set and the unit fits."""
         _require("Buffer", a_geometry_column=self.geometry_column, an_output_column=self.output_column_name)
+        if self.calculation_crs and self.unit != "crs":
+            raise ValueError(
+                f"Buffer measures {SPATIAL_UNIT_WORDS[self.unit]} over the ground, not in {self.calculation_crs}: "
+                "choose coordinate system units, or leave the coordinate system to measure in empty"
+            )
 
 
 class GeoSpatialInfoInput(BaseModel):
     """Settings for measuring a geometry column: one new column per entry of ``measures``.
 
-    Every new column is named after the geometry column: ``<geometry>_area``, ``<geometry>_centroid``.
+    Every new column is named after the geometry column: ``<geometry>_area``, ``<geometry>_centroid``. A length is in
+    ``unit`` and an area in ``unit`` squared: over the ground, or with ``crs`` flat in the coordinate system's units.
     """
 
     geometry_column: str
     measures: list[SpatialMeasure] = Field(default_factory=lambda: ["area", "length", "centroid"])
+    unit: SpatialUnit = "meters"
 
     def check(self) -> None:
         """Raise ``ValueError`` unless the geometry column is set and something is measured."""
@@ -1398,10 +1417,14 @@ class GeoSpatialInfoInput(BaseModel):
 
 
 class GeoDistanceInput(BaseModel):
-    """Settings for the distance between two geometry columns of the same row."""
+    """Settings for the distance between two geometry columns of the same row.
+
+    The distance is in ``unit``: over the ground, or with ``crs`` flat in the coordinate system's units.
+    """
 
     from_column: str
     to_column: str
+    unit: SpatialUnit = "meters"
     output_column_name: str = "distance"
 
     def check(self) -> None:
@@ -1439,13 +1462,15 @@ class GeoFindNearestInput(BaseModel):
     """Settings for finding, per row of the first input (target), the nearest rows of the second (universe).
 
     Each target row comes out once per universe row among its ``number_of_matches`` nearest, with the distance and
-    its rank (1 is the nearest). ``max_distance`` drops the pairs further apart, so a target with nothing in reach
-    leaves no row.
+    its rank (1 is the nearest). ``max_distance`` drops the pairs further apart. The distance and ``max_distance`` are
+    in ``unit``: over the ground, or with ``crs`` flat in the coordinate system's units. A target row with nothing in
+    reach, or without a geometry, comes out of the second output unchanged.
     """
 
     target_column: str
     universe_column: str
     number_of_matches: int = Field(default=1, ge=1)
+    unit: SpatialUnit = "meters"
     max_distance: float | None = Field(default=None, ge=0)
     distance_column_name: str = "distance"
     rank_column_name: str = "nearest_rank"

@@ -3,6 +3,7 @@ import type {
   NodeBase,
   SpatialMeasure,
   SpatialRelation,
+  SpatialUnit,
   TableExample,
 } from "../../../../../types/node.types";
 import { describeDataType, isGeometryColumn } from "../../../../../utils/geometry";
@@ -24,6 +25,20 @@ export const CRS_OPTIONS: readonly GeoOption[] = [
   { value: "EPSG:28992", description: "Netherlands RD New, metres" },
   { value: "EPSG:27700", description: "British National Grid, metres" },
   { value: "EPSG:25832", description: "ETRS89 / UTM 32N, metres" },
+];
+
+export const DEFAULT_UNIT: SpatialUnit = "meters";
+
+export const UNIT_OPTIONS: readonly (GeoOption & { value: SpatialUnit })[] = [
+  { value: "meters", label: "Metres", description: "" },
+  { value: "kilometers", label: "Kilometres", description: "1,000 metres" },
+  { value: "miles", label: "Miles", description: "1,609.344 metres" },
+  { value: "feet", label: "Feet", description: "0.3048 metres" },
+  {
+    value: "crs",
+    label: "Coordinate system units",
+    description: "Flat, in the system's own units",
+  },
 ];
 
 export const MEASURE_OPTIONS: readonly {

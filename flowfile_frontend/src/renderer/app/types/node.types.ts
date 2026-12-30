@@ -787,9 +787,14 @@ export interface GeoCreatePointsInput {
   output_column_name: string;
 }
 
+/** A named unit is measured over the ground; "crs" is flat, in the coordinate system's own units. */
+export type SpatialUnit = "meters" | "kilometers" | "miles" | "feet" | "crs";
+
 export interface GeoBufferInput {
   geometry_column: string;
   distance: number;
+  unit: SpatialUnit;
+  /** Only with unit "crs". */
   calculation_crs: string | null;
   output_column_name: string;
 }
@@ -799,11 +804,13 @@ export type SpatialMeasure = "area" | "length" | "centroid" | "bounding_box" | "
 export interface GeoSpatialInfoInput {
   geometry_column: string;
   measures: SpatialMeasure[];
+  unit: SpatialUnit;
 }
 
 export interface GeoDistanceInput {
   from_column: string;
   to_column: string;
+  unit: SpatialUnit;
   output_column_name: string;
 }
 
@@ -820,6 +827,7 @@ export interface GeoFindNearestInput {
   universe_column: string;
   number_of_matches: number;
   max_distance: number | null;
+  unit: SpatialUnit;
   distance_column_name: string;
   rank_column_name: string;
 }

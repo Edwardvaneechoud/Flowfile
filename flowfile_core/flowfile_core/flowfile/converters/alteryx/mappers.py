@@ -192,6 +192,8 @@ class EmitContext:
     multi_stream_reads: dict[int, dict[str, list[tuple[int, str]]]] = field(default_factory=dict)
     # canvas comments a mapper made; `convert_yxmd` adds them to the ones the text boxes made
     comments: list[schemas.FlowfileComment] = field(default_factory=list)
+    # `spatial.ShapePlan`, which columns hold shapes; built by the first mapper that asks
+    shapes: object | None = None
     next_node_id: int = 0
     next_comment_id: int = 0
 
@@ -1485,7 +1487,17 @@ def map_select(tool: AlteryxTool, ctx: EmitContext) -> ToolReportRow:
     node_id = ctx.add_node(tool, "select", settings, description=_description(tool))
     ctx.register_all_outputs(tool.tool_id, node_id)
     ctx.register_all_inputs(tool.tool_id, node_id)
-    ctx.tool_columns[tool.tool_id] = [item.new_name for item in select_input if item.keep] or None
+    listed = {item.old_name for item in select_input}
+    arriving = _known_columns(ctx, tool.tool_id, DEFAULT_INPUT_ANCHOR) if keep_missing else []
+    ctx.tool_columns[tool.tool_id] = (
+        None
+        if arriving is None
+        else [
+            *(item.new_name for item in select_input if item.keep),
+            *(name for name in arriving if name not in listed),
+        ]
+        or None
+    )
 
     messages = []
     status: ToolStatus = "converted"
@@ -2106,13 +2118,16 @@ def map_date_time_now(tool: AlteryxTool, ctx: EmitContext) -> ToolReportRow:
     )
 
 
-def _link(ctx: EmitContext, from_id: int, to_id: int, handle: str = PASS_HANDLE) -> None:
-    """Connect two emitted nodes directly (used for 1:N expansions)."""
+def _link(ctx: EmitContext, from_id: int, to_id: int, handle: str = PASS_HANDLE, kind: str = MAIN) -> None:
+    """Connect two emitted nodes directly (used for 1:N expansions); *kind* is the target's slot."""
     nodes = {node.id: node for node in ctx.nodes}
     source, target = nodes[from_id], nodes[to_id]
     source.outputs.append(to_id)
     source.output_handles.append(handle)
-    target.input_ids.append(from_id)
+    if kind == RIGHT:
+        target.right_input_id = from_id
+    else:
+        target.input_ids.append(from_id)
 
 
 DYNAMIC_RENAME_SOURCE_ANCHORS = ("Source", "Right", "R")
@@ -3141,6 +3156,13 @@ def _default_anchor_wires(
 # Unique and Duplicate ones. Nothing that can rename, cast or drop a column belongs here — a
 # Summarize rebuilds the frame, a Join renames its collisions, a Transpose replaces the columns.
 _ROW_ONLY_TOOLS = frozenset({"Filter", "Sort", "Sample", "Unique"})
+# Spatial tools that only add columns, with what the names of those start with.
+_COLUMN_ADDING_TOOLS: dict[str, tuple[str, ...]] = {
+    "CreatePoints": ("Centroid",),
+    "Distance": ("Distance", "Direction"),
+    "SpatialInfo": ("Area", "Centroid", "BR_", "Bounding"),
+    "TradeArea": ("SpatialObject_TradeArea", "RadiusSize"),
+}
 # A budget rather than a rule about workflows: `seen` already ends the aliased cycle a hand-written
 # file could contain, and no real chain of pass-throughs is twenty tools long.
 _TYPE_WALK_HOPS = 20
@@ -3151,13 +3173,16 @@ def _passes_column_through(tool: AlteryxTool, column: str) -> bool:
 
     Only tools this can be *proved* for, from the tool's own XML — being unable to prove it is the
     same answer as changing it. A Record ID adds one column and touches no other, so it answers for
-    everything but the one it writes. A Select has to be read: it can rename, cast and deselect, and
+    everything but the one it writes, and so do the spatial tools that only add columns, for every
+    name that cannot be one of theirs. A Select has to be read: it can rename, cast and deselect, and
     it passes this column through only when it does none of the three to it.
     """
     if tool.tool_name in _ROW_ONLY_TOOLS:
         return True
     if tool.tool_name == "RecordID":
         return column != (_text(_config(tool), "FieldName") or "RecordID")
+    if tool.tool_name in _COLUMN_ADDING_TOOLS:
+        return not column.startswith(_COLUMN_ADDING_TOOLS[tool.tool_name])
     if tool.tool_name != "AlteryxSelect":
         return False
     entries = {element.get("field"): element for element in _config(tool).findall("SelectFields/SelectField")}
@@ -4023,6 +4048,7 @@ def map_union(tool: AlteryxTool, ctx: EmitContext) -> ToolReportRow:
 
 _JOIN_UNKNOWN_FIELD = "*Unknown"
 _JOIN_SIDE_PREFIXES = (("left", "Left_"), ("right", "Right_"))
+_APPEND_SIDE_PREFIXES = (*_JOIN_SIDE_PREFIXES, ("left", "Targets_"), ("right", "Source_"))
 
 
 def _declared_output_columns(tool: AlteryxTool) -> list[str] | None:
@@ -4057,22 +4083,33 @@ def _anchor_columns(ctx: EmitContext, tool_id: int, anchor: str) -> list[str] | 
     return None
 
 
+def _known_columns(ctx: EmitContext, tool_id: int, anchor: str) -> list[str] | None:
+    """The columns arriving on one anchor; ``None`` when they are not known or several wires arrive there."""
+    return _anchor_columns(ctx, tool_id, anchor) if len(ctx.anchor_wires(tool_id, (anchor,))) == 1 else None
+
+
 def _join_by_record_position(config: ET.Element) -> bool:
     """Alteryx writes this as an attribute on ``<Configuration>``; the element form is a fixture shape."""
     return _is_true(config.get("joinByRecordPos")) or _is_true(_attribute(config, "JoinByRecordPos", "value"))
 
 
-def _resolve_join_field(field: str, left_columns: list[str], right_columns: list[str]) -> tuple[str, str] | None:
+def _resolve_join_field(
+    field: str,
+    left_columns: list[str],
+    right_columns: list[str],
+    prefixes: tuple[tuple[str, str], ...] = _JOIN_SIDE_PREFIXES,
+) -> tuple[str, str] | None:
     """``(side, column)`` for one Alteryx join SelectField, or None when it names no known column.
 
-    Alteryx prefixes a field with ``Left_``/``Right_`` only when the bare name also exists on the
-    other side, so a column that really is called ``Right_id`` has to win over the prefix reading.
+    Alteryx prefixes a field with ``Left_``/``Right_`` (``Targets_``/``Source_`` in Append Fields) only
+    when the bare name also exists on the other side, so a column that really is called ``Right_id``
+    has to win over the prefix reading.
     A name on both sides unprefixed is the left one, which is why left is tried first.
     """
     for side, columns in (("left", left_columns), ("right", right_columns)):
         if field in columns:
             return side, field
-    for side, prefix in _JOIN_SIDE_PREFIXES:
+    for side, prefix in prefixes:
         columns = left_columns if side == "left" else right_columns
         if field.startswith(prefix) and field[len(prefix) :] in columns:
             return side, field[len(prefix) :]
@@ -4080,7 +4117,11 @@ def _resolve_join_field(field: str, left_columns: list[str], right_columns: list
 
 
 def _join_select_config(
-    config: ET.Element, left_columns: list[str] | None, right_columns: list[str] | None, anchor: str = "Join"
+    config: ET.Element,
+    left_columns: list[str] | None,
+    right_columns: list[str] | None,
+    anchor: str = "Join",
+    prefixes: tuple[tuple[str, str], ...] = _JOIN_SIDE_PREFIXES,
 ) -> tuple[list[transform_schema.SelectInput], list[transform_schema.SelectInput], str | None]:
     """Alteryx's join field selection as Flowfile select lists, or a reason it was not converted.
 
@@ -4109,7 +4150,7 @@ def _join_select_config(
 
     chosen: dict[tuple[str, str], tuple[str, bool]] = {}
     for field, new_name, selected in entries:
-        resolved = _resolve_join_field(field, left_columns, right_columns)
+        resolved = _resolve_join_field(field, left_columns, right_columns, prefixes)
         if resolved is None:
             return [], [], f"the selected field '{field}' does not match a column on either input"
         chosen[resolved] = (new_name, selected)
@@ -4293,6 +4334,18 @@ def map_file_input(tool: AlteryxTool, ctx: EmitContext) -> ToolReportRow:
     return _flag_connection_source(tool, path, _emit_file_input(tool, ctx))
 
 
+def _received_file(path: str, file_type: str) -> input_schema.ReceivedTable:
+    """The file settings of a Read node for one path as the workflow writes it."""
+    directory, filename = _split_path(path)
+    received = input_schema.ReceivedTable.create_from_path(path, file_type=file_type)
+    received.name = filename
+    received.directory = directory or None
+    if _is_foreign_absolute_path(path):
+        # Resolving a foreign path against this machine's cwd would invent a path that points nowhere.
+        received.abs_file_path = path
+    return received
+
+
 def _emit_file_input(tool: AlteryxTool, ctx: EmitContext) -> ToolReportRow:
     config = _config(tool)
     path, table = _file_element_path(config)
@@ -4303,7 +4356,7 @@ def _emit_file_input(tool: AlteryxTool, ctx: EmitContext) -> ToolReportRow:
             ["This Alteryx Input Data tool reads from a database or connection, not a file."],
             reason="connection_string",
         )
-    directory, filename = _split_path(path)
+    _directory, filename = _split_path(path)
     file_type = _READ_FILE_TYPES.get(_extension(filename))
     if file_type is None:
         return _placeholder_row(
@@ -4325,12 +4378,7 @@ def _emit_file_input(tool: AlteryxTool, ctx: EmitContext) -> ToolReportRow:
             )
 
     excel_header_conflict: str | None = None
-    received = input_schema.ReceivedTable.create_from_path(path, file_type=file_type)
-    received.name = filename
-    received.directory = directory or None
-    if _is_foreign_absolute_path(path):
-        # Resolving a foreign path against this machine's cwd would invent a path that points nowhere.
-        received.abs_file_path = path
+    received = _received_file(path, file_type)
     if sheet:
         received.table_settings.sheet_name = sheet
     if file_type in ("csv", "json"):
@@ -4522,13 +4570,16 @@ def _map_input_rows(config: ET.Element, width: int) -> list[list[str | None]]:
     return rows
 
 
-def map_map_input(tool: AlteryxTool, ctx: EmitContext) -> ToolReportRow:
+def map_map_input(tool: AlteryxTool, ctx: EmitContext, geometry: frozenset[str] = frozenset()) -> ToolReportRow:
     """Alteryx's Map Input holds shapes someone drew on a map; Flowfile keeps them as typed-in rows.
 
     Every column is String, whatever it holds: the tool declares no types, and the shapes are
     Alteryx's own ``{"type":"point","coordinates":[...]}`` literal, which only survives a
     round-trip if it is copied byte for byte. Inferring types here would turn a label like
     ``00123`` into a number, which is the one thing a hand-typed input must not do.
+
+    *geometry* names the columns the caller reports on itself: their shapes are not reported here as
+    staying text.
     """
     config = _config(tool)
     mode = _normalise_mode(_text(config, "Mode"))
@@ -4567,7 +4618,8 @@ def map_map_input(tool: AlteryxTool, ctx: EmitContext) -> ToolReportRow:
     messages: list[str] = []
     status: ToolStatus = "converted"
     reason = "converted"
-    if any(_MAP_INPUT_SPATIAL_RE.match(value or "") for row in rows for value in row):
+    as_text = [index for index, name in enumerate(names) if name not in geometry]
+    if any(_MAP_INPUT_SPATIAL_RE.match(row[index] or "") for row in rows for index in as_text):
         status, reason = "partial", "option_unsupported"
         messages.append(MAP_INPUT_SPATIAL_MESSAGE)
     declared = _attribute(config, "NumRows", "value")
@@ -5151,7 +5203,9 @@ def map_append_fields(tool: AlteryxTool, ctx: EmitContext) -> ToolReportRow:
     # "Targets" is the left input and "Source" the right, matching the anchors registered below.
     left_columns = _anchor_columns(ctx, tool.tool_id, "Targets")
     right_columns = _anchor_columns(ctx, tool.tool_id, "Source")
-    left_select, right_select, select_refusal = _join_select_config(config, left_columns, right_columns, "Output")
+    left_select, right_select, select_refusal = _join_select_config(
+        config, left_columns, right_columns, "Output", _APPEND_SIDE_PREFIXES
+    )
 
     settings = input_schema.NodeCrossJoin(
         flow_id=ctx.flow_id,
@@ -6081,7 +6135,7 @@ def map_generate_rows(tool: AlteryxTool, ctx: EmitContext) -> ToolReportRow:
     if not seeded:
         ctx.register_all_inputs(tool.tool_id, node_ids[0])
     ctx.register_all_outputs(tool.tool_id, last_id)
-    ctx.tool_columns[tool.tool_id] = [*(known or []), field]
+    ctx.tool_columns[tool.tool_id] = None if known is None and not seeded else [*(known or []), field]
 
     messages = [
         GENERATE_ROWS_RECORD_COUNT_MESSAGE.format(written="0" if record_count.strip() == "0" else "not written")

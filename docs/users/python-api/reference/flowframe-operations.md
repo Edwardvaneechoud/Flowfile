@@ -130,11 +130,13 @@ Six methods are the Python form of the [Spatial nodes](../../visual-editor/nodes
 | Method | Result |
 |---|---|
 | `geo_create_points(x, y)` | Adds a point column. `x` is the longitude and `y` the latitude; `crs` is their coordinate system, `"EPSG:4326"` by default. |
-| `geo_buffer(geometry, distance)` | Adds a polygon around each shape. `calculation_crs` sets the projected system to measure `distance` in; without it, the unit is that of the geometry column. |
-| `geo_spatial_info(geometry, measures)` | Adds a `<geometry>_<measure>` column per measure: `"area"`, `"length"`, `"centroid"`, `"bounding_box"` or `"point_count"`. |
+| `geo_buffer(geometry, distance)` | Adds a polygon around each shape. A negative `distance` shrinks a polygon. With `unit="crs"`, `calculation_crs` names another coordinate system to measure in. |
+| `geo_spatial_info(geometry, measures)` | Adds a `<geometry>_<measure>` column per measure: `"area"`, `"length"`, `"centroid"`, `"bounding_box"` or `"point_count"`. The area is in `unit` squared. |
 | `geo_distance(from_geometry, to_geometry)` | Adds the distance between two geometry columns. |
 | `geo_spatial_match(universe, target_geometry, universe_geometry)` | Returns two frames: the matching pairs, and the rows without a match. `relation` is `"intersects"` (the default), `"contains"`, `"within"` or `"touches"`. |
-| `geo_find_nearest(universe, target_geometry, universe_geometry)` | Returns the closest `universe` rows per row, with a `distance` and a `nearest_rank` column. `number_of_matches` and `max_distance` limit the matches. |
+| `geo_find_nearest(universe, target_geometry, universe_geometry)` | Returns two frames: the closest `universe` rows per row, with a `distance` and a `nearest_rank` column, and the rows without a match. `number_of_matches` and `max_distance` limit the matches. |
+
+`geo_buffer()`, `geo_spatial_info()`, `geo_distance()` and `geo_find_nearest()` take a `unit`: `"meters"` (the default), `"kilometers"`, `"miles"` or `"feet"`, measured over the ground, or `"crs"` for the units of the coordinate system. In `geo_find_nearest()` it applies to `max_distance` as well. See [Units](../../visual-editor/nodes/spatial.md#units).
 
 ```python
 --8<-- "docs/examples/spatial_nodes.py:example"

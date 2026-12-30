@@ -384,37 +384,39 @@ NODE_LONG_DESCRIPTIONS: Final[dict[str, str]] = {
     "geo_buffer": (
         "Zones around geometries. Use for trade areas and delivery zones: it adds a polygon ``distance`` "
         "away from every geometry. Needs a geometry column, made by 'geo_create_points' or "
-        "``geo.from_wkt`` in 'polars_code'. ``distance`` is in the units of the "
-        "geometry's coordinate system, which is DEGREES on longitude/latitude (EPSG:4326). To give it in metres set "
-        "``calculation_crs`` to a projected system that covers the data (e.g. EPSG:28992 for the "
-        "Netherlands); the polygon comes back in the original system. Don't use to find what "
+        "``geo.from_wkt`` in 'polars_code'. ``distance`` is in ``unit``: ``meters`` (default), "
+        "``kilometers``, ``miles`` or ``feet``, measured over the ground on any coordinate system. "
+        "``crs`` means the coordinate system's own units, DEGREES on longitude/latitude; only then "
+        "may ``calculation_crs`` name another system to measure in. Don't use to find what "
         "lies within a distance of something — 'geo_find_nearest' with ``max_distance`` does "
         "that directly. Example: "
-        '{"geo_buffer_input": {"geometry_column": "point", "distance": 500, '
-        '"calculation_crs": "EPSG:28992", "output_column_name": "buffer"}}. '
+        '{"geo_buffer_input": {"geometry_column": "point", "distance": 15, '
+        '"unit": "kilometers", "output_column_name": "buffer"}}. '
         "Often paired upstream of 'geo_spatial_match'."
     ),
     "geo_spatial_info": (
         "Area, length, centroid. Adds one ``<geometry_column>_<measure>`` column per entry of "
         "``measures`` (``area``, ``length``, ``centroid``, ``bounding_box``, ``point_count``). "
         "Needs a geometry column, made by 'geo_create_points' or ``geo.from_wkt`` in "
-        "'polars_code'. On longitude/latitude, length is in metres and area in square metres; "
-        "otherwise in the coordinate system's units. ``length`` of a polygon is its outer ring; "
+        "'polars_code'. Length is in ``unit`` (``meters`` by default, ``kilometers``, ``miles``, "
+        "``feet``, or ``crs`` for the coordinate system's own) and area in that unit squared. "
+        "``length`` of a polygon is its outer ring; "
         "a point has no area or length. Don't use for the distance between two geometries — "
         "that's 'geo_distance'. Example: "
-        '{"geo_spatial_info_input": {"geometry_column": "region", "measures": ["area", "centroid"]}}. '
+        '{"geo_spatial_info_input": {"geometry_column": "region", "measures": ["area", "centroid"], '
+        '"unit": "kilometers"}}. '
         "Often paired downstream of 'geo_buffer' or upstream of 'sort' (largest areas first)."
     ),
     "geo_distance": (
-        "Distance between geometries. Measures two columns of the SAME row. Metres on "
-        "longitude/latitude, otherwise the coordinate system's units. Needs two geometry columns "
-        "in one coordinate system, each made by 'geo_create_points' or ``geo.from_wkt`` in "
-        "'polars_code'; two 'geo_create_points' in a row turn origin and destination coordinates "
-        "into both. Don't use to compare rows of two tables — 'geo_find_nearest' does that. "
+        "Distance between geometries. Measures two columns of the SAME row, in ``unit``: "
+        "``meters`` (default), ``kilometers``, ``miles``, ``feet`` or ``crs`` for the coordinate system's "
+        "own. Needs two geometry columns in one coordinate system, each made by 'geo_create_points' "
+        "or ``geo.from_wkt`` in 'polars_code'; two 'geo_create_points' in a row turn origin and "
+        "destination coordinates into both. Don't use to compare rows of two tables — 'geo_find_nearest' does that. "
         "Example: "
         '{"geo_distance_input": {"from_column": "origin", "to_column": "destination", '
-        '"output_column_name": "distance"}}. '
-        "Often followed by 'filter' or a 'formula' that turns metres into kilometres."
+        '"unit": "kilometers", "output_column_name": "distance"}}. '
+        "Often followed by 'filter' or 'sort'."
     ),
     "geo_spatial_match": (
         "Join on location. Rows of two inputs pair up on how their geometries relate instead of on a "
@@ -435,14 +437,15 @@ NODE_LONG_DESCRIPTIONS: Final[dict[str, str]] = {
         "Find the nearest rows. Looks them up in a second input: the closest store per "
         "customer, the three nearest depots. Takes TWO inputs: the LEFT is the target, the RIGHT "
         "the universe. Both need a geometry column in the same coordinate system, made by "
-        "'geo_create_points' or ``geo.from_wkt`` in 'polars_code'. Output: target columns, "
-        "universe columns (a clashing name gets ``_right``), the distance (metres on "
-        "longitude/latitude, else the coordinate system's units) and the rank, 1 being the "
-        "nearest. ``max_distance`` drops pairs further apart, so a target with nothing in reach "
-        "leaves no row. Compares every target row with every universe row, so keep one side "
+        "'geo_create_points' or ``geo.from_wkt`` in 'polars_code'. TWO outputs: output-0 has the "
+        "target columns, universe columns (a clashing name gets ``_right``), the distance and the "
+        "rank, 1 being the nearest; output-1 the target rows with nothing in reach. ``unit`` "
+        "(``meters`` by default, ``kilometers``, ``miles``, ``feet`` or ``crs``) is that of the "
+        "distance and of ``max_distance``, which drops pairs further apart. "
+        "Compares every target row with every universe row, so keep one side "
         "small. Don't use for a distance within one row — that's 'geo_distance'. Example: "
         '{"geo_find_nearest_input": {"target_column": "customer_point", "universe_column": '
-        '"store_point", "number_of_matches": 1, "max_distance": 5000}}. '
+        '"store_point", "number_of_matches": 1, "max_distance": 5, "unit": "kilometers"}}. '
         "Often paired downstream of two 'geo_create_points'."
     ),
     "python_script": (
@@ -1047,26 +1050,24 @@ NODE_USER_INSTRUCTIONS: Final[dict[str, str]] = {
         "wrong place without an error."
     ),
     "geo_buffer": (
-        "Settings panel: the geometry column, the distance, an optional coordinate system to "
-        "measure in, and the name of the new column. Worked example: 'draw a 500 metre zone around "
-        "each Dutch store' → drag 'Create points' first, then 'Buffer' from Spatial, geometry "
-        "column=point, distance=500, measure in EPSG:28992. Pitfall: without a coordinate system "
-        "to measure in, the distance is in the units of the coordinates, so 500 on "
-        "longitude/latitude means 500 degrees."
+        "Settings panel: the geometry column, the distance and its unit, and the name of the new "
+        "column. Worked example: 'draw a 15 km zone around each store' → drag 'Create points' "
+        "first, then 'Buffer' from Spatial, geometry column=point, distance=15, "
+        "unit=Kilometres. Pitfall: the unit 'Coordinate system units' means degrees on "
+        "longitude/latitude; it is the only one with a 'Measure in' setting."
     ),
     "geo_spatial_info": (
         "Settings panel: the geometry column and what to measure (area, length, centroid, bounding "
-        "box, point count). Each choice adds a column named after the geometry column, such as "
+        "box, point count) and the unit. Each choice adds a column named after the geometry column, such as "
         "`region_area`. Worked example: 'how large is each region?' → drag 'Spatial info' from "
-        "Spatial, geometry column=region, measure area. Pitfall: on longitude/latitude areas are in "
-        "square metres and lengths in metres, so divide in a 'Formula' for kilometres; a point has "
-        "no area or length."
+        "Spatial, geometry column=region, measure area, unit=Kilometres for square kilometres. "
+        "Pitfall: an area is in the unit squared; a point has no area or length."
     ),
     "geo_distance": (
-        "Settings panel: the two geometry columns to measure between and the name of the new "
+        "Settings panel: the two geometry columns to measure between, the unit and the name of the new "
         "column. Worked example: 'how far is each delivery from its depot?' → use 'Create points' "
         "twice, once for the delivery and once for the depot coordinates, then drag 'Distance' "
-        "from Spatial and pick the two columns. The result is in metres on longitude/latitude. "
+        "from Spatial, pick the two columns and the unit. "
         "Pitfall: both columns must be in the same row and the same coordinate system; to look up "
         "the closest row of another table use 'Find nearest'."
     ),
@@ -1080,13 +1081,14 @@ NODE_USER_INSTRUCTIONS: Final[dict[str, str]] = {
         "contains instead. Both inputs need a geometry column in the same coordinate system."
     ),
     "geo_find_nearest": (
-        "Settings panel: the geometry column of each input, how many matches to keep per row, an "
-        "optional maximum distance, and the names of the distance and rank columns. Two inputs: "
-        "Target and Universe. Worked example: 'closest store for every customer' → drag 'Find "
+        "Settings panel: the geometry column of each input, how many matches to keep per row, the "
+        "unit, an optional maximum distance in that unit, and the names of the distance and rank columns. Two inputs: "
+        "Target and Universe. Two outputs: matched (each row with its nearest) and unmatched (rows with "
+        "nothing in reach). Worked example: 'closest store for every customer' → drag 'Find "
         "nearest' from Spatial, connect the customers to Target and the stores to Universe, keep 1 "
         "match. Pitfall: every target row is compared with every universe row, so two large inputs "
-        "are slow — filter one first; with a maximum distance, a row with nothing in reach is left "
-        "out. Both inputs need a geometry column in the same coordinate system."
+        "are slow — filter one first. "
+        "Both inputs need a geometry column in the same coordinate system."
     ),
     "python_script": (
         "Settings panel: 'Kernel' (the runtime the script executes in), "

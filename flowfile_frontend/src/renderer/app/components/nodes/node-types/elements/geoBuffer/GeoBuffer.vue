@@ -15,11 +15,7 @@
           :empty-hint="NO_GEOMETRY_HINT"
         />
 
-        <geo-field
-          id="geo-buffer-distance"
-          label="Distance"
-          hint="In the units of the coordinate system it is measured in."
-        >
+        <geo-field id="geo-buffer-distance" label="Distance">
           <el-input-number
             id="geo-buffer-distance"
             v-model="settings.distance"
@@ -28,7 +24,14 @@
           />
         </geo-field>
 
+        <geo-unit-field
+          id="geo-buffer-unit"
+          v-model="settings.unit"
+          crs-hint="Measured flat, in the units of the coordinate system: degrees for longitude and latitude."
+        />
+
         <geo-field
+          v-if="settings.unit === 'crs'"
           id="geo-buffer-crs"
           v-model="settings.calculation_crs"
           label="Measure in"
@@ -36,7 +39,7 @@
           allow-create
           placeholder="The column's own coordinate system"
           :options="CRS_OPTIONS"
-          hint="A buffer is measured in the units of the coordinate system: degrees for longitude/latitude. Name a projected system to buffer in its units, such as metres; the result comes back in the column's own system."
+          hint="The distance is in this system's units. The buffer comes back in the column's own system."
         />
       </div>
 
@@ -60,8 +63,10 @@ import { useNodeSettings } from "../../../../../composables/useNodeSettings";
 import GenericNodeSettings from "../../../baseNode/genericNodeSettings.vue";
 import type { GeoBufferInput, NodeData, NodeGeoBuffer } from "../../../../../types/node.types";
 import GeoField from "../geoShared/GeoField.vue";
+import GeoUnitField from "../geoShared/GeoUnitField.vue";
 import {
   CRS_OPTIONS,
+  DEFAULT_UNIT,
   NO_GEOMETRY_HINT,
   createNodeBase,
   geometryOptions,
@@ -73,6 +78,7 @@ import {
 const createSettings = (): GeoBufferInput => ({
   geometry_column: "",
   distance: 1,
+  unit: DEFAULT_UNIT,
   calculation_crs: null,
   output_column_name: "buffer",
 });
@@ -92,7 +98,7 @@ const { saveSettings, pushNodeData, handleGenericSettingsUpdate } = useNodeSetti
   onBeforeSave: () => {
     if (!nodeGeoBuffer.value) return false;
     const input = nodeGeoBuffer.value.geo_buffer_input;
-    input.calculation_crs = normalizeCrs(input.calculation_crs);
+    input.calculation_crs = input.unit === "crs" ? normalizeCrs(input.calculation_crs) : null;
     const error = missingSettingsError("Buffer", {
       "a geometry column": input.geometry_column,
       "a distance": input.distance,

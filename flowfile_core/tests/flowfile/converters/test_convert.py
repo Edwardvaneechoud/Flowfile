@@ -1356,7 +1356,7 @@ def test_an_out_of_scope_node_says_why_instead_of_promising_a_rebuild(out_of_sco
     assert node["description"] == sentence
     assert not node["description"].startswith("⚠")
     code = node["setting_input"]["polars_code_input"]["polars_code"]
-    assert code.startswith(f"# Alteryx tool 'Buffer' (ToolID 2): {sentence}")
+    assert code.startswith(f"# Alteryx tool 'Smooth' (ToolID 2): {sentence}")
     assert "could not be converted automatically" not in code
     assert "rebuild the logic here" not in code
 
@@ -2103,24 +2103,151 @@ TWO_RIGHT_WIRES_ON_ONE_JOIN = _join_wires(_wire_xml(711, "Left") + _wire_xml(712
 TWO_LEFT_WIRES_AND_NO_RIGHT_ON_ONE_JOIN = _join_wires(_wire_xml(711, "Left") + _wire_xml(712, "Left"))
 
 
-def test_both_halves_of_a_filter_reach_one_union_as_two_edges(tmp_path: Path):
+def run_and_collect(result: ConversionResult, tool_id: int, target: Path) -> pl.DataFrame:
+    """Open the converted flow, run it and return the rows of the first node of one Alteryx tool."""
+    flow = open_flow(write_flow(result, target))
+    run_info = flow.run_graph()
+    assert run_info.success, [step.error for step in run_info.node_step_result if not step.success]
+    node = flow.get_node(report_row(result, tool_id).flowfile_node_ids[0])
+    return node.get_resulting_data().data_frame.lazy().collect()
+
+
+def test_both_halves_of_a_filter_reach_one_union_as_two_streams(tmp_path: Path):
     """The output handle is part of an edge's identity; without it document order picks a winner.
 
-    Two wires on one anchor of an N-ary target is not a full slot: arity is asked per slot.
+    Two wires on one anchor of an N-ary target is not a full slot: arity is asked per slot. A saved
+    flow keeps one output per source and target, so the second half needs a node of its own.
     """
     result = convert_yxmd(FILTER_BOTH_ANCHORS_INTO_ONE_UNION, source_name="filter_union.yxmd")
     rows = {row.alteryx_tool_id: row for row in result.report.rows}
     nodes = dumped_nodes(result)
-    filter_id = rows[742].flowfile_node_ids[0]
-    union_id = rows[743].flowfile_node_ids[0]
-    assert nodes[filter_id]["outputs"] == [union_id, union_id]
+    filter_id, carrier_id = rows[742].flowfile_node_ids
+    (union_id,) = rows[743].flowfile_node_ids
+    assert nodes[filter_id]["outputs"] == [union_id, carrier_id]
     assert nodes[filter_id]["output_handles"] == ["output-0", "output-1"]
-    assert nodes[union_id]["input_ids"] == [filter_id, filter_id]
+    assert nodes[carrier_id]["type"] == "select"
+    assert nodes[carrier_id]["description"] == "Passes on the 'False' output of ToolID 742 unchanged"
+    assert (nodes[carrier_id]["input_ids"], nodes[carrier_id]["outputs"]) == ([filter_id], [union_id])
+    assert nodes[union_id]["input_ids"] == [filter_id, carrier_id]
     assert nodes[union_id]["right_input_id"] is None
+    assert (rows[742].status, rows[743].status) == ("converted", "converted")
     assert full_input_messages(result) == []
-    flow = open_flow(write_flow(result, tmp_path / "flow.yaml"))
-    run_info = flow.run_graph()
-    assert run_info.success, [step.error for step in run_info.node_step_result if not step.success]
+    assert run_and_collect(result, 743, tmp_path / "flow.yaml")["CrateId"].to_list() == [1, -2]
+
+
+def _one_tool_into(target: str, wires: list[tuple[int, str, int, str]], source: str = "") -> bytes:
+    """Four crates into ToolID 2 (a Filter unless *source* is given), then *wires* into ToolID 5.
+
+    ToolID 4 is a Block Until Done, which emits no node.
+    """
+    source = source or (
+        '<Node ToolID="2"><GuiSettings Plugin="AlteryxBasePluginsGui.Filter.Filter" />'
+        "<Properties><Configuration><Expression>[CrateId] &lt; 3</Expression></Configuration></Properties></Node>"
+    )
+    connections = "\n".join(
+        f'<Connection><Origin ToolID="{origin}" Connection="{origin_anchor}" />'
+        f'<Destination ToolID="{destination}" Connection="{destination_anchor}" /></Connection>'
+        for origin, origin_anchor, destination, destination_anchor in wires
+    )
+    return f"""<?xml version="1.0"?>
+<AlteryxDocument yxmdVer="2021.4">
+  <Nodes>
+    <Node ToolID="1"><GuiSettings Plugin="AlteryxBasePluginsGui.TextInput.TextInput" />
+      <Properties><Configuration>
+        <Fields><Field name="CrateId" /><Field name="Grower" /></Fields>
+        <Data>
+          <r><c>1</c><c>Okonjo</c></r><r><c>2</c><c>Salgado</c></r>
+          <r><c>3</c><c>Vetle</c></r><r><c>4</c><c>Ibarra</c></r>
+        </Data>
+      </Configuration></Properties></Node>
+    {source}
+    <Node ToolID="4"><GuiSettings Plugin="AlteryxBasePluginsGui.BlockUntilDone.BlockUntilDone" />
+      <Properties><Configuration /></Properties></Node>
+    {target}
+  </Nodes>
+  <Connections>
+    {connections}
+  </Connections>
+</AlteryxDocument>
+""".encode()
+
+
+UNION_TARGET = (
+    '<Node ToolID="5"><GuiSettings Plugin="AlteryxBasePluginsGui.Union.Union" />'
+    "<Properties><Configuration><Mode>ByName</Mode></Configuration></Properties></Node>"
+)
+APPEND_TARGET = (
+    '<Node ToolID="5"><GuiSettings Plugin="AlteryxBasePluginsGui.AppendFields.AppendFields" />'
+    "<Properties><Configuration><CartesianMode>Allow</CartesianMode></Configuration></Properties></Node>"
+)
+INTO_THE_FILTER = (1, "Output", 2, "Input")
+
+
+@pytest.mark.parametrize(
+    ("wires", "expected"),
+    [
+        pytest.param(
+            [(2, "False", 5, "Input"), (2, "True", 5, "Input")],
+            [(3, "Vetle"), (4, "Ibarra"), (1, "Okonjo"), (2, "Salgado")],
+            id="false_wired_first",
+        ),
+        pytest.param(
+            [(2, "True", 5, "Input"), (2, "False", 4, "Input"), (4, "Output", 5, "Input")],
+            [(1, "Okonjo"), (2, "Salgado"), (3, "Vetle"), (4, "Ibarra")],
+            id="false_through_a_no_op_tool",
+        ),
+    ],
+)
+def test_both_halves_of_a_filter_keep_their_rows_in_a_union(
+    tmp_path: Path, wires: list[tuple[int, str, int, str]], expected: list[tuple[int, str]]
+):
+    result = convert_yxmd(_one_tool_into(UNION_TARGET, [INTO_THE_FILTER, *wires]), source_name="halves.yxmd")
+    assert (report_row(result, 2).status, report_row(result, 5).status) == ("converted", "converted")
+    assert run_and_collect(result, 5, tmp_path / "flow.yaml").rows() == expected
+
+
+def test_both_halves_of_a_filter_keep_their_side_in_append_fields(tmp_path: Path):
+    """The second half sits in the right-hand slot, which read the first half's rows as well."""
+    wires = [INTO_THE_FILTER, (2, "True", 5, "Targets"), (2, "False", 5, "Source")]
+    result = convert_yxmd(_one_tool_into(APPEND_TARGET, wires), source_name="append.yxmd")
+    nodes = dumped_nodes(result)
+    filter_id, carrier_id = report_row(result, 2).flowfile_node_ids
+    append = nodes[report_row(result, 5).flowfile_node_ids[0]]
+    assert (append["input_ids"], append["right_input_id"]) == ([filter_id], carrier_id)
+    rows = run_and_collect(result, 5, tmp_path / "flow.yaml").rows()
+    assert sorted(rows) == [
+        (1, "Okonjo", 3, "Vetle"),
+        (1, "Okonjo", 4, "Ibarra"),
+        (2, "Salgado", 3, "Vetle"),
+        (2, "Salgado", 4, "Ibarra"),
+    ]
+
+
+def test_three_outputs_of_one_tool_into_one_union_return_every_row_once(tmp_path: Path):
+    """Each output after the first gets its own Select, at its own place on the canvas."""
+    samples = """<Node ToolID="2"><GuiSettings><Position x="100" y="100" /></GuiSettings>
+      <Properties><Configuration>
+        <Value name="estimation pct">50</Value>
+        <Value name="validation pct">25</Value>
+        <Value name="rand seed">7</Value>
+      </Configuration></Properties>
+      <EngineSettings Macro="Create_Samples.yxmc" /></Node>"""
+    wires = [INTO_THE_FILTER, *((2, anchor, 5, "Input") for anchor in ("Estimation", "Validation", "Holdout"))]
+    result = convert_yxmd(_one_tool_into(UNION_TARGET, wires, source=samples), source_name="samples.yxmd")
+    nodes = dumped_nodes(result)
+    split_id, *carriers = report_row(result, 2).flowfile_node_ids
+    assert nodes[split_id]["output_handles"] == ["output-0", "output-1", "output-2"]
+    assert nodes[report_row(result, 5).flowfile_node_ids[0]]["input_ids"] == [split_id, *carriers]
+    assert len({(nodes[node_id]["x_position"], nodes[node_id]["y_position"]) for node_id in carriers}) == 2
+    assert sorted(run_and_collect(result, 5, tmp_path / "flow.yaml")["CrateId"].to_list()) == [1, 2, 3, 4]
+
+
+def test_the_two_halves_of_a_filter_into_two_tools_need_no_extra_node():
+    second = UNION_TARGET.replace('ToolID="5"', 'ToolID="6"')
+    wires = [INTO_THE_FILTER, (2, "True", 5, "Input"), (2, "False", 6, "Input")]
+    result = convert_yxmd(_one_tool_into(UNION_TARGET + second, wires), source_name="apart.yxmd")
+    assert len(report_row(result, 2).flowfile_node_ids) == 1
+    assert node_of_type(dumped_nodes(result), "select") == []
 
 
 # A Join's right-hand wire lives in ``right_input_id``, so the two slots are counted — and

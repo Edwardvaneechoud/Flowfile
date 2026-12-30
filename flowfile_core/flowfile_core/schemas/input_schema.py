@@ -2315,16 +2315,22 @@ class NodeGeoCreatePoints(NodeSingleInput):
         return f"{c.x_column}, {c.y_column} -> {c.output_column_name}"
 
 
+def _in_unit(unit: transform_schema.SpatialUnit) -> str:
+    """The words a spatial node's description puts after a size: `` kilometres``, or nothing for ``crs``."""
+    word = transform_schema.SPATIAL_UNIT_WORDS.get(unit)
+    return f" {word}" if word else ""
+
+
 class NodeGeoBuffer(NodeSingleInput):
     """Settings for a node that draws a polygon around every geometry at a distance."""
 
     geo_buffer_input: transform_schema.GeoBufferInput
 
     def get_default_description(self) -> str:
-        """Describes the distance, the geometry column and the coordinate system it is measured in."""
+        """Describes the distance and its unit, the geometry column and the coordinate system it is measured in."""
         b = self.geo_buffer_input
         measured = f" in {b.calculation_crs}" if b.calculation_crs else ""
-        return f"{b.distance:g} around {b.geometry_column}{measured}"
+        return f"{b.distance:g}{_in_unit(b.unit)} around {b.geometry_column}{measured}"
 
 
 class NodeGeoSpatialInfo(NodeSingleInput):
@@ -2333,9 +2339,13 @@ class NodeGeoSpatialInfo(NodeSingleInput):
     geo_spatial_info_input: transform_schema.GeoSpatialInfoInput
 
     def get_default_description(self) -> str:
-        """Describes the geometry column and what is measured on it."""
+        """Describes the geometry column, what is measured on it and the unit of an area or a length."""
         s = self.geo_spatial_info_input
-        return f"{', '.join(s.measures)} of {s.geometry_column}"
+        squared = {frozenset({"area"}): " square", frozenset({"area", "length"}): " (square)"}
+        measured = frozenset({"area", "length"} & set(s.measures))
+        word = _in_unit(s.unit) if measured else ""
+        in_unit = word and f" in{squared.get(measured, '')}{word}"
+        return f"{', '.join(s.measures)} of {s.geometry_column}{in_unit}"
 
 
 class NodeGeoDistance(NodeSingleInput):
@@ -2344,9 +2354,10 @@ class NodeGeoDistance(NodeSingleInput):
     geo_distance_input: transform_schema.GeoDistanceInput
 
     def get_default_description(self) -> str:
-        """Describes the two geometry columns."""
+        """Describes the two geometry columns and the unit."""
         d = self.geo_distance_input
-        return f"{d.from_column} to {d.to_column}"
+        word = _in_unit(d.unit)
+        return f"{d.from_column} to {d.to_column}{word and f' in{word}'}"
 
 
 class NodeGeoSpatialMatch(NodeMultiInput):
@@ -2368,7 +2379,7 @@ class NodeGeoFindNearest(NodeMultiInput):
     def get_default_description(self) -> str:
         """Describes how many neighbours are kept and within what distance."""
         f = self.geo_find_nearest_input
-        reach = f" within {f.max_distance:g}" if f.max_distance is not None else ""
+        reach = f" within {f.max_distance:g}{_in_unit(f.unit)}" if f.max_distance is not None else ""
         return f"Nearest {f.number_of_matches} of {f.universe_column} to {f.target_column}{reach}"
 
 

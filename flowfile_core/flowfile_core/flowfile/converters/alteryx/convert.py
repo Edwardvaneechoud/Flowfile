@@ -14,12 +14,17 @@ from typing import TextIO
 import yaml
 
 from flowfile_core.flowfile.converters.alteryx.mappers import (
+    ANTI_DX,
+    ANTI_DY,
     DEFAULT_INPUT_ANCHOR,
     DEFAULT_OUTPUT_ANCHOR,
     MAIN,
+    PASS_HANDLE,
     POS_SCALE,
     RIGHT,
+    TOOL_MAPPERS,
     EmitContext,
+    _link,
     accepts_another_input,
     comment_bounds,
     comment_text,
@@ -39,16 +44,19 @@ from flowfile_core.flowfile.converters.alteryx.report import (
     build_coverage,
 )
 from flowfile_core.flowfile.converters.alteryx.scope import census_tool_name
+from flowfile_core.flowfile.converters.alteryx.spatial import SPATIAL_MAPPERS, flag_mixed_unions
 from flowfile_core.flowfile.converters.alteryx.tool_identity import tool_key
 from flowfile_core.flowfile.converters.alteryx.yxmd_parser import AlteryxConnection, AlteryxWorkflow, parse_yxmd
 from flowfile_core.flowfile.utils import create_unique_id
-from flowfile_core.schemas import schemas
+from flowfile_core.schemas import input_schema, schemas
 from shared._version import get_version
 
 X_OFFSET = 60
 Y_OFFSET = 100
 SYNTHETIC_X_STEP = 300
 SYNTHETIC_Y_STEP = 200
+
+TOOL_MAPPERS.update(SPATIAL_MAPPERS)
 
 __all__ = ["build_report", "convert_yxmd", "dump_flow_yaml", "emit_tools"]
 
@@ -225,6 +233,36 @@ def _starving_anchors(
     )
 
 
+def _feeds_through_another_output(source: schemas.FlowfileNode, target_id: int, handle: str) -> bool:
+    """Whether *target_id* already reads this node through an output other than *handle*."""
+    return any(
+        output_id == target_id and used != handle
+        for output_id, used in zip(source.outputs, source.output_handles, strict=True)
+    )
+
+
+def _carry_output(
+    ctx: EmitContext, connection: AlteryxConnection, rows: dict[int, ToolReportRow], source_id: int, handle: str
+) -> int:
+    """Emit a Select that keeps every column behind one output, and return its node id.
+
+    It gives that output a node of its own, listed on the row of the tool the data comes from.
+    """
+    tool_id, anchor = ctx.resolve_output(connection.origin_tool_id, connection.origin_anchor)
+    row = rows[tool_id]
+    node_id = ctx.add_node(
+        ctx.tools[tool_id],
+        "select",
+        input_schema.NodeSelect(flow_id=ctx.flow_id, node_id=ctx.new_node_id(), keep_missing=True, select_input=[]),
+        dx=ANTI_DX,
+        dy=ANTI_DY * len(row.flowfile_node_ids),
+        description=f"Passes on the '{anchor}' output of ToolID {tool_id} unchanged",
+    )
+    _link(ctx, source_id, node_id, handle)
+    row.flowfile_node_ids.append(node_id)
+    return node_id
+
+
 def _wire(ctx: EmitContext, workflow: AlteryxWorkflow, rows: dict[int, ToolReportRow]) -> None:
     """Translate Alteryx wires into Flowfile edges via the anchor registries.
 
@@ -234,10 +272,12 @@ def _wire(ctx: EmitContext, workflow: AlteryxWorkflow, rows: dict[int, ToolRepor
     would change the data, while a message on both rows only changes what the user is told.
 
     An edge is identified by its output handle as well as its ends, so a Filter's True and False
-    anchors into one target stay two streams rather than one wire seen twice. The targets of a
-    single wire are deduplicated too, because ``register_all_inputs`` names one node once per
-    anchor. A refusal covers the whole connection: one Alteryx tool can stand on several Flowfile
-    nodes — a Unique and its Dupes branch — and they have to agree about what reached them.
+    anchors into one target stay two streams rather than one wire seen twice. A Flowfile node reads
+    one output per source node, so the second of those streams goes through a Select of its own;
+    laid directly, both edges would load as the same output. The targets of a single wire are
+    deduplicated too, because ``register_all_inputs`` names one node once per anchor. A refusal
+    covers the whole connection: one Alteryx tool can stand on several Flowfile nodes — a Unique
+    and its Dupes branch — and they have to agree about what reached them.
     Fullness is asked of the slot the wire resolves to, not of the node: a second wire onto a
     Join's right-hand anchor would overwrite the first silently, and two wires onto its left anchor
     would fill both ports and leave the real right-hand wire reported as the dropped one. The main
@@ -332,16 +372,20 @@ def _wire(ctx: EmitContext, workflow: AlteryxWorkflow, rows: dict[int, ToolRepor
             continue
         for target_id, kind in fresh:
             seen.add((source_id, handle, target_id, kind))
+            from_id, from_handle = source_id, handle
+            if _feeds_through_another_output(nodes[source_id], target_id, handle):
+                from_id, from_handle = _carry_output(ctx, connection, rows, source_id, handle), PASS_HANDLE
+                nodes[from_id] = ctx.nodes[-1]
             target = nodes[target_id]
             if kind == RIGHT:
-                target.right_input_id = source_id
+                target.right_input_id = from_id
             else:
-                target.input_ids.append(source_id)
+                target.input_ids.append(from_id)
             held_key = (target_id, kind, *anchor_key)
             anchor_wired[held_key] = anchor_wired.get(held_key, 0) + 1
             wired_from.setdefault((target_id, kind), []).append((connection.origin_tool_id, connection.dest_anchor))
-            nodes[source_id].outputs.append(target_id)
-            nodes[source_id].output_handles.append(handle)
+            nodes[from_id].outputs.append(target_id)
+            nodes[from_id].output_handles.append(from_handle)
 
 
 def _emit_comments(
@@ -452,6 +496,7 @@ def emit_tools(workflow: AlteryxWorkflow) -> tuple[EmitContext, dict[int, ToolRe
     ctx = _build_context(workflow)
     rows_by_tool = {tool.tool_id: get_mapper(tool)(tool, ctx) for tool in workflow.tools}
     _report_multi_stream_reads(ctx, rows_by_tool)
+    flag_mixed_unions(ctx, rows_by_tool)
     return ctx, rows_by_tool
 
 

@@ -3417,6 +3417,7 @@ class FlowFrame:
         geometry: str,
         distance: float,
         *,
+        unit: Literal["meters", "kilometers", "miles", "feet", "crs"] = "meters",
         calculation_crs: str | None = None,
         output_column: str = "buffer",
         description: str | None = None,
@@ -3428,11 +3429,15 @@ class FlowFrame:
         geometry:
             The geometry column to draw around.
         distance:
-            How far out the polygon reaches, in the units of the coordinate system it is measured in:
+            How far out the polygon reaches, in ``unit``. A negative distance shrinks a polygon; one that
+            shrinks away gives null.
+        unit:
+            ``"meters"``, ``"kilometers"``, ``"miles"`` and ``"feet"`` are measured over the ground, whatever
+            coordinate system the geometry is in. ``"crs"`` means the units of the coordinate system:
             degrees for longitude and latitude.
         calculation_crs:
-            A coordinate system to measure in instead of the column's own, such as a national grid in
-            metres. The geometry is moved there, buffered, and moved back.
+            With ``unit="crs"`` only: a coordinate system to measure in instead of the column's own. The
+            geometry is moved there, buffered in its units, and moved back.
         output_column:
             Name of the new geometry column.
         description:
@@ -3446,6 +3451,7 @@ class FlowFrame:
         buffer = transform_schema.GeoBufferInput(
             geometry_column=geometry,
             distance=distance,
+            unit=unit,
             calculation_crs=calculation_crs,
             output_column_name=output_column,
         )
@@ -3470,6 +3476,7 @@ class FlowFrame:
             "centroid",
         ),
         *,
+        unit: Literal["meters", "kilometers", "miles", "feet", "crs"] = "meters",
         description: str | None = None,
     ) -> FlowFrame:
         """Measure a geometry column: one new column per measure, named ``<geometry>_<measure>``.
@@ -3479,11 +3486,14 @@ class FlowFrame:
         geometry:
             The geometry column to measure.
         measures:
-            - ``"area"`` and ``"length"`` — in square metres and metres on longitude and latitude, else in
-              the units of the coordinate system. A point has neither; a polygon's length is its outer ring.
+            - ``"area"`` and ``"length"`` — in ``unit`` squared and in ``unit``. A point has neither; a
+              polygon's length is its outer ring.
             - ``"centroid"`` — the centre, as a point geometry.
             - ``"bounding_box"`` — the smallest upright rectangle around the geometry, as a polygon.
             - ``"point_count"`` — how many coordinates the geometry is made of.
+        unit:
+            ``"meters"``, ``"kilometers"``, ``"miles"`` and ``"feet"`` are measured over the ground;
+            ``"crs"`` is flat, in the units of the coordinate system.
         description:
             Optional node description shown in the visual designer.
 
@@ -3492,7 +3502,7 @@ class FlowFrame:
         FlowFrame
             The input with the measured columns added.
         """
-        info = transform_schema.GeoSpatialInfoInput(geometry_column=geometry, measures=list(measures))
+        info = transform_schema.GeoSpatialInfoInput(geometry_column=geometry, measures=list(measures), unit=unit)
         info.check()
         new_node_id = generate_node_id()
         settings = input_schema.NodeGeoSpatialInfo(
@@ -3510,6 +3520,7 @@ class FlowFrame:
         from_geometry: str,
         to_geometry: str,
         *,
+        unit: Literal["meters", "kilometers", "miles", "feet", "crs"] = "meters",
         output_column: str = "distance",
         description: str | None = None,
     ) -> FlowFrame:
@@ -3520,8 +3531,11 @@ class FlowFrame:
         from_geometry, to_geometry:
             The two geometry columns, in the same coordinate system. Two points are measured directly;
             any other pair along the shortest line between the two shapes.
+        unit:
+            ``"meters"``, ``"kilometers"``, ``"miles"`` and ``"feet"`` are measured over the ground;
+            ``"crs"`` is flat, in the units of the coordinate system.
         output_column:
-            Name of the new column: metres on longitude and latitude, else the coordinate system's units.
+            Name of the new column.
         description:
             Optional node description shown in the visual designer.
 
@@ -3531,7 +3545,7 @@ class FlowFrame:
             The input with the distance column added.
         """
         distance = transform_schema.GeoDistanceInput(
-            from_column=from_geometry, to_column=to_geometry, output_column_name=output_column
+            from_column=from_geometry, to_column=to_geometry, unit=unit, output_column_name=output_column
         )
         distance.check()
         new_node_id = generate_node_id()
@@ -3545,10 +3559,23 @@ class FlowFrame:
         self.flow_graph.add_geo_distance(settings)
         return self._create_child_frame(new_node_id)
 
-    def _connect_universe(self, universe: FlowFrame, new_node_id: int) -> None:
-        """Wire this frame as the target and *universe* as the second input of a two-input spatial node."""
+    def _matched_and_unmatched(self, universe: FlowFrame, new_node_id: int) -> tuple[FlowFrame, FlowFrame]:
+        """Wire this frame as the target and *universe* as the second input of a spatial node; its two outputs."""
         self._add_connection(self.node_id, new_node_id, "main", output_handle=self.output_handle)
         universe._add_connection(universe.node_id, new_node_id, "right", output_handle=universe.output_handle)
+        node = self.flow_graph.get_node(new_node_id)
+        matched, unmatched = (
+            FlowFrame(
+                data=materialise(node, handle).data_frame,
+                flow_graph=self.flow_graph,
+                node_id=new_node_id,
+                parent_node_id=self.node_id,
+                output_handle=handle,
+                deferred=self._deferred or universe._deferred,
+            )
+            for handle in ("output-0", "output-1")
+        )
+        return matched, unmatched
 
     def geo_spatial_match(
         self,
@@ -3594,20 +3621,7 @@ class FlowFrame:
             description=description,
         )
         self.flow_graph.add_geo_spatial_match(settings)
-        self._connect_universe(universe, new_node_id)
-        node = self.flow_graph.get_node(new_node_id)
-        frames = [
-            FlowFrame(
-                data=materialise(node, handle).data_frame,
-                flow_graph=self.flow_graph,
-                node_id=new_node_id,
-                parent_node_id=self.node_id,
-                output_handle=handle,
-                deferred=self._deferred or universe._deferred,
-            )
-            for handle in ("output-0", "output-1")
-        ]
-        return frames[0], frames[1]
+        return self._matched_and_unmatched(universe, new_node_id)
 
     def geo_find_nearest(
         self,
@@ -3616,11 +3630,12 @@ class FlowFrame:
         universe_geometry: str,
         *,
         number_of_matches: int = 1,
+        unit: Literal["meters", "kilometers", "miles", "feet", "crs"] = "meters",
         max_distance: float | None = None,
         distance_column: str = "distance",
         rank_column: str = "nearest_rank",
         description: str | None = None,
-    ) -> FlowFrame:
+    ) -> tuple[FlowFrame, FlowFrame]:
         """Find the nearest rows of ``universe`` for every row of this frame (the target).
 
         Every target row is measured against every universe row, so this is slow for two large frames.
@@ -3633,10 +3648,13 @@ class FlowFrame:
             The geometry column of each frame, in the same coordinate system.
         number_of_matches:
             How many nearest universe rows to keep per target row.
+        unit:
+            What the distance and ``max_distance`` are in. ``"meters"``, ``"kilometers"``, ``"miles"`` and
+            ``"feet"`` are measured over the ground; ``"crs"`` is flat, in the units of the coordinate system.
         max_distance:
-            Leave out the pairs further apart than this; ``None`` keeps them all. In the distance's unit.
+            Leave out the pairs further apart than this; ``None`` keeps them all.
         distance_column:
-            Name of the distance column: metres on longitude and latitude, else the coordinate system's units.
+            Name of the distance column.
         rank_column:
             Name of the rank column: 1 is the nearest.
         description:
@@ -3644,15 +3662,17 @@ class FlowFrame:
 
         Returns
         -------
-        FlowFrame
-            One row per target row and near universe row: the target's columns, then the universe's
-            (``_right`` added on a name the target already has), the distance and the rank. A target row
-            with nothing in reach leaves no row.
+        tuple[FlowFrame, FlowFrame]
+            ``(matched, unmatched)``. ``matched`` has one row per target row and near universe row: the
+            target's columns, then the universe's (``_right`` added on a name the target already has), the
+            distance and the rank. ``unmatched`` has the target rows with nothing in reach or without a
+            geometry, unchanged.
         """
         nearest = transform_schema.GeoFindNearestInput(
             target_column=target_geometry,
             universe_column=universe_geometry,
             number_of_matches=number_of_matches,
+            unit=unit,
             max_distance=max_distance,
             distance_column_name=distance_column,
             rank_column_name=rank_column,
@@ -3668,14 +3688,7 @@ class FlowFrame:
             description=description,
         )
         self.flow_graph.add_geo_find_nearest(settings)
-        self._connect_universe(universe, new_node_id)
-        return FlowFrame(
-            data=materialise(self.flow_graph.get_node(new_node_id)).data_frame,
-            flow_graph=self.flow_graph,
-            node_id=new_node_id,
-            parent_node_id=self.node_id,
-            deferred=self._deferred or universe._deferred,
-        )
+        return self._matched_and_unmatched(universe, new_node_id)
 
     def dynamic_rename(
         self,

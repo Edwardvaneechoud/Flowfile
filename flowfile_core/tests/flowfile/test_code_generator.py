@@ -777,11 +777,13 @@ def test_spatial_nodes_flowframe_export_calls_the_native_methods():
     verify_code_contains(
         code,
         '.geo_create_points("lon", "lat")',
-        '.geo_buffer("point", 20000.0, calculation_crs="EPSG:28992", output_column="zone")',
-        '.geo_spatial_info("zone", ["area", "length", "point_count"])',
+        '.geo_buffer("point", 20.0, unit="kilometers", output_column="zone")',
+        '.geo_buffer("point", 0.5, unit="crs")',
+        '.geo_buffer("grid", 100.0, unit="crs", calculation_crs="EPSG:32631", output_column="around")',
+        '.geo_spatial_info("zone", ["area", "length", "point_count"], unit="miles")',
         '"point", "zone", relation="within")',
-        '"point", "point", number_of_matches=2, max_distance=40000.0)',
-        '.geo_distance("point", "zone", output_column="to_edge")',
+        '"point", "point", number_of_matches=2, unit="kilometers", max_distance=20.0)',
+        '.geo_distance("point", "zone", unit="feet", output_column="to_edge")',
     )
 
 

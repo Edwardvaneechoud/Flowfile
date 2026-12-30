@@ -48,17 +48,29 @@ The settings list these systems, and any other EPSG code can be typed. [epsg.io]
 | `EPSG:28992` | RD New | Metres | The Netherlands |
 | `EPSG:27700` | British National Grid | Metres | Great Britain |
 | `EPSG:25832` | ETRS89 / UTM 32N | Metres | Central Europe, between 6° and 12° east |
-| `EPSG:3857` | Web Mercator | Metres | Web map backgrounds. Not for measuring: its distances are stretched away from the equator. |
+| `EPSG:3857` | Web Mercator | Metres | Web map backgrounds. Its metres are stretched away from the equator, so a distance in **Coordinate system units** is not a distance over the ground. |
 
 Nodes that compare two geometry columns need both in the same coordinate system.
 
-### Units { #coordinate-systems-and-units }
+## Units
 
-| Measurement | Geographic system | Projected system |
-|---|---|---|
-| Distance and length | Metres | The system's unit |
-| Area | Square metres | The system's unit, squared |
-| **Distance** of a Buffer | Degrees, unless **Measure in** is set | The system's unit |
+Buffer, Spatial info, Distance and Find nearest have a **Unit** setting:
+
+| Unit | How it is measured |
+|---|---|
+| **Metres**, **Kilometres**, **Miles**, **Feet** | Over the ground, in every coordinate system. The geometry column has to name its coordinate system. Default **Metres**. |
+| **Coordinate system units** | Flat, in the unit of the geometry column's own system. In `EPSG:28992` that is metres. In a geographic system it is degrees, which only Buffer accepts. |
+
+An area is in the unit squared, such as square kilometres.
+
+Measurements over the ground follow the shape of the earth and ignore heights. They have these limits:
+
+| Case | Accuracy |
+|---|---|
+| Buffer around a point | Within 0.05% of the distance, up to 100 km and latitude 65. |
+| Buffer around a tall shape | The shape is measured at its middle latitude. At latitude 52, the edge is 1% off at the north and south ends of a shape 100 km tall, and 3% off for one 300 km tall. For a country 8° tall, such as mainland France, it is up to 8% off. Each part of a multi-part shape is measured at its own latitude. |
+| Distance or Find nearest to a line or polygon | Within 0.02% up to 125 km and latitude 65. Longer distances come out too long: at latitude 52 by 0.5% at 1,000 km, 2% at 2,000 km and more than 10% at 3,750 km. Find nearest can then rank the wrong shape first. Between two points every distance is exact. |
+| Shapes across the 180° meridian or a pole | Not supported. The result can be wrong without an error. The distance between two points is correct there. |
 
 ## ![Create points](../../../assets/images/nodes/geo_create_points.svg){ width="44" height="44" } Create points
 
@@ -70,7 +82,7 @@ Adds a point column made from two number columns.
 |---|---|
 | **X column** | The longitude, or the easting in a projected system. |
 | **Y column** | The latitude, or the northing in a projected system. |
-| **Coordinate system** | The system the two columns are in. Default `EPSG:4326`. It describes the numbers and does not convert them. |
+| **Coordinate system** | The system the two columns are in. Default `EPSG:4326`. It describes the numbers and does not convert them. Without one, the other nodes can only measure in **Coordinate system units**. |
 | **Output column** | Name of the new column. Default `point`. |
 
 **Output.** The input with the point column added. A row with an empty coordinate gets an empty point.
@@ -94,16 +106,14 @@ Adds a polygon that reaches a set distance around each shape. Around a point it 
 | Setting | Description |
 |---|---|
 | **Geometry column** | The shape to draw around. |
-| **Distance** | How far the polygon reaches. Default `1`. A negative distance shrinks a polygon. |
-| **Measure in** | Optional. The projected system that sets the unit of **Distance**. |
+| **Distance** | How far the polygon reaches, in the unit below. Default `1`. A negative distance shrinks a polygon. |
+| **Unit** | The [unit](#units) of the distance. Default **Metres**. |
+| **Measure in** | Optional, shown for **Coordinate system units** only. Another coordinate system to measure the distance in. |
 | **Output column** | Name of the new column. Default `buffer`. |
 
-!!! warning "Set Measure in for longitude and latitude"
-    Without **Measure in**, the distance is in the unit of the geometry column. On longitude and latitude that is degrees, and `5` reaches hundreds of kilometres.
+**Output.** The input with the polygon column added, in the coordinate system of the geometry column. A shape that a negative distance shrinks away completely gets an empty value.
 
-**Output.** The input with the polygon column added, in the coordinate system of the geometry column.
-
-**Example.** A service area of 20 km around each store, with **Geometry column** `store_point`, **Distance** `20000`, **Measure in** `EPSG:28992` and **Output column** `service_area`:
+**Example.** A service area of 20 km around each store, with **Geometry column** `store_point`, **Distance** `20`, **Unit** **Kilometres** and **Output column** `service_area`:
 
 | store | store_point | service_area |
 |---|---|---|
@@ -120,6 +130,7 @@ Adds measurements of a shape as new columns.
 |---|---|
 | **Geometry column** | The shape to measure. |
 | **Add a column for** | The measurements to add. **Area**, **Length** and **Centroid** are on by default. |
+| **Unit** | The [unit](#units) of the length. The area is in this unit squared. Default **Metres**. |
 
 **Output.** The input with one column per measurement, named after the geometry column:
 
@@ -131,12 +142,12 @@ Adds measurements of a shape as new columns.
 | **Bounding box** | `<geometry>_bounding_box` | Smallest upright rectangle around the shape, as a polygon. |
 | **Point count** | `<geometry>_point_count` | Number of points that make up the shape. |
 
-**Example.** The service areas, with **Area** and **Length** on (rounded):
+**Example.** The service areas, with **Area** and **Length** on and **Unit** **Kilometres** (rounded):
 
 | store | service_area_area | service_area_length |
 |---|--:|--:|
-| Hilversum | 1,248,800,000 | 125,473 |
-| Delft | 1,248,700,000 | 125,469 |
+| Hilversum | 1,256.6 | 125.7 |
+| Delft | 1,256.6 | 125.7 |
 
 ## ![Distance](../../../assets/images/nodes/geo_distance.svg){ width="44" height="44" } Distance
 
@@ -148,16 +159,17 @@ Adds the straight-line distance between two shapes in the same row. For lines an
 |---|---|
 | **From column** | The first geometry column. |
 | **To column** | The second geometry column. |
+| **Unit** | The [unit](#units) of the distance. Default **Metres**. |
 | **Output column** | Name of the new column. Default `distance`. |
 
 **Output.** The input with the distance column added.
 
-**Example.** Customers with their assigned store, with **From column** `customer_point` and **To column** `store_point` (metres, rounded):
+**Example.** Customers with their assigned store, with **From column** `customer_point`, **To column** `store_point` and **Unit** **Kilometres** (rounded):
 
 | customer | customer_point | store_point | distance |
 |---|---|---|--:|
-| C2 | `POINT(5.12 52.09)` | `POINT(5.17 52.22)` | 14,864 |
-| C3 | `POINT(4.48 51.92)` | `POINT(4.36 52.01)` | 12,973 |
+| C2 | `POINT(5.12 52.09)` | `POINT(5.17 52.22)` | 14.9 |
+| C3 | `POINT(4.48 51.92)` | `POINT(4.36 52.01)` | 13.0 |
 
 ## ![Spatial match](../../../assets/images/nodes/geo_spatial_match.svg){ width="44" height="44" } Spatial match
 
@@ -210,20 +222,33 @@ Finds the closest rows of the second input, **Universe**, for every row of the f
 | **Universe geometry** | The geometry column of the second input. |
 | **Number of matches** | How many universe rows to keep per target row. Default `1`. |
 | **Maximum distance** | Optional. Leaves out universe rows further away than this. |
+| **Unit** | The [unit](#units) of the maximum distance and of the distance column. Default **Metres**. |
 | **Distance column** | Name of the distance column. Default `distance`. |
 | **Rank column** | Name of the rank column, where `1` is the closest. Default `nearest_rank`. |
 
-**Output.** One row per target row and match: the target's columns, the universe's columns, the distance and the rank. A universe column whose name the target also has gets the suffix `_right`. A target row with nothing within the maximum distance is left out.
+**Output.** Two outputs:
+
+- **matched**: one row per target row and match, with the target's columns, the universe's columns, the distance and the rank. A universe column whose name the target also has gets the suffix `_right`.
+- **unmatched**: the target rows with no universe row within the maximum distance, and those without a shape.
 
 Every target row is compared with every universe row, so the node is slow on two large inputs. **Maximum distance** does not make it faster; [filter](transform.md#filter-data) the inputs instead.
 
-**Example.** The closest store per customer, with **Target geometry** `customer_point` and **Universe geometry** `store_point` (metres, rounded):
+**Example.** The closest store within 20 km of each customer, with **Target geometry** `customer_point`, **Universe geometry** `store_point`, **Maximum distance** `20` and **Unit** **Kilometres** (rounded):
 
-| customer | store | distance | nearest_rank |
-|---|---|--:|--:|
-| C1 | Hilversum | 24,858 | 1 |
-| C2 | Hilversum | 14,864 | 1 |
-| C3 | Delft | 12,973 | 1 |
+=== "matched"
+
+    | customer | customer_point | store | store_point | distance | nearest_rank |
+    |---|---|---|---|--:|--:|
+    | C2 | `POINT(5.12 52.09)` | Hilversum | `POINT(5.17 52.22)` | 14.9 | 1 |
+    | C3 | `POINT(4.48 51.92)` | Delft | `POINT(4.36 52.01)` | 13.0 | 1 |
+
+=== "unmatched"
+
+    | customer | customer_point |
+    |---|---|
+    | C1 | `POINT(4.9 52.37)` |
+
+Without a maximum distance, C1 matches Hilversum at 24.9 km.
 
 ## Map view
 
@@ -263,7 +288,10 @@ The second argument is the type of shape: `geo.PointXY`, `geo.LineStringXY`, or 
 | *No geometry column in the input* | The input has no geometry column. | Add a **Create points** node before this one. |
 | *"shape" holds String, not a geometry* | The column holds text or numbers. | Use **Create points**, or [convert the text](#shapes-stored-as-text). |
 | *"a" is in EPSG:4326 and "b" in EPSG:28992* | The two columns are in different coordinate systems. | Convert one in a [Polars code](transform.md#geometry) node: `input_df.with_columns(geo.to_crs('b', 'EPSG:4326'))`. |
-| *"point" names no coordinate system* | **Measure in** is set, but the geometry column has no coordinate system. | Set **Coordinate system** in Create points. |
+| *"point" names no coordinate system* | The unit is metres, kilometres, miles or feet, or **Measure in** is set, but the geometry column has no coordinate system. | Set **Coordinate system** in Create points, or measure in **Coordinate system units** with **Measure in** empty. |
+| *"point" is in longitude and latitude, which has no unit of length* | **Unit** is **Coordinate system units** on a geographic system. | Choose metres, kilometres, miles or feet. |
+| *(4.9, 95) lies outside the bounds of the CRS*, or *failed to reproject (4.9, 95)* | The numbers do not fit the coordinate system of the column, such as a latitude above 90. | Set the right **Coordinate system** in Create points, or [filter](transform.md#filter-data) the rows out. |
+| *Find nearest cannot add the column "distance"* | An input already has a column with that name. | Change **Distance column** or **Rank column**. |
 
 ---
 
