@@ -66,6 +66,10 @@ class NodeType(str, Enum):
     GEO_DISTANCE = "geo_distance"
     GEO_SPATIAL_MATCH = "geo_spatial_match"
     GEO_FIND_NEAREST = "geo_find_nearest"
+    GEO_GENERALIZE = "geo_generalize"
+    GEO_SPATIAL_PROCESS = "geo_spatial_process"
+    GEO_BUILD_SHAPES = "geo_build_shapes"
+    GEO_MAKE_GRID = "geo_make_grid"
     PYTHON_SCRIPT = "python_script"
     POLARS_CODE = "polars_code"
     SQL_QUERY = "sql_query"
@@ -125,6 +129,10 @@ NodeTypeLiteral: TypeAlias = Literal[
     "geo_distance",
     "geo_spatial_match",
     "geo_find_nearest",
+    "geo_generalize",
+    "geo_spatial_process",
+    "geo_build_shapes",
+    "geo_make_grid",
     "python_script",
     "polars_code",
     "sql_query",

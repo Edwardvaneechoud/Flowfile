@@ -56,6 +56,10 @@ NODE_TYPE_TO_SETTINGS_CLASS = {
     "geo_distance": input_schema.NodeGeoDistance,
     "geo_spatial_match": input_schema.NodeGeoSpatialMatch,
     "geo_find_nearest": input_schema.NodeGeoFindNearest,
+    "geo_generalize": input_schema.NodeGeoGeneralize,
+    "geo_spatial_process": input_schema.NodeGeoSpatialProcess,
+    "geo_build_shapes": input_schema.NodeGeoBuildShapes,
+    "geo_make_grid": input_schema.NodeGeoMakeGrid,
     "python_script": input_schema.NodePythonScript,
     "polars_code": input_schema.NodePolarsCode,
     "sql_query": input_schema.NodeSqlQuery,
@@ -721,6 +725,18 @@ class NodeTag(str, Enum):
     INTERSECTS = "intersects"
     NEAREST = "nearest"
     CLOSEST = "closest"
+    SIMPLIFY = "simplify"
+    OUTLINE = "outline"
+    INTERSECTION = "intersection"
+    OVERLAP = "overlap"
+    CUT = "cut"
+    LINE = "line"
+    COMBINE = "combine"
+    POLYGON = "polygon"
+    CONVEX_HULL = "convex hull"
+    GRID = "grid"
+    CELL = "cell"
+    TILE = "tile"
 
     # Identifiers & ordering
     RECORD_ID = "record id"
