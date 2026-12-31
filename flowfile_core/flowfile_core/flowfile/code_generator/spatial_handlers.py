@@ -55,13 +55,24 @@ def _flowfile_moved(column, dtype, crs):
         flat = pl.when(geo.x(flat).is_finite() & geo.y(flat).is_finite()).then(flat)
     return flat if _flowfile_crs(dtype) == crs else geo.to_crs(flat, crs)'''
 
+_REFUSE_DEGREES_HELPER = '''\
+def _flowfile_refuse_degrees(column, dtype):
+    """Stop when a column is in longitude and latitude, whose own unit measures no length."""
+    if pl.select(geo.is_geographic(pl.lit(None, dtype=dtype))).item():
+        raise ValueError(
+            f'"{column}" is in longitude and latitude, which has no unit of length: '
+            "choose metres, kilometres, miles or feet"
+        )'''
+
 _DISTANCE_EXPR_HELPERS = (
     _CRS_HELPER,
     _MOVED_HELPER,
+    _REFUSE_DEGREES_HELPER,
     f'''\
 def _flowfile_to_measure(column, dtype, points, metres):
     """A geometry column in the coordinate system _flowfile_geo_distance measures it in."""
     if metres is None:
+        _flowfile_refuse_degrees(column, dtype)
         return pl.col(column)
     return _flowfile_moved(column, dtype, {_literal(DEGREES)} if points else {_literal(MERCATOR)})''',
     f'''\
@@ -146,6 +157,8 @@ def _flowfile_spatial_info(frame, column, measures, metres):
         "point_count": geo.count_coordinates(geometry).cast(pl.Int64),
     }}
     if "area" in measures or "length" in measures:
+        if metres is None:
+            _flowfile_refuse_degrees(column, dtype)
         shape = geometry if metres is None else _flowfile_moved(column, dtype, {_literal(DEGREES)})
         method, unit = ("planar", 1.0) if metres is None else ("auto", metres)
         outline = shape
@@ -291,7 +304,7 @@ class SpatialHandlersMixin(ConverterMixinBase):
     ) -> None:
         input_df = input_vars.get("main", "df")
         s = settings.geo_spatial_info_input
-        self._spatial_helpers(_CRS_HELPER, _MOVED_HELPER, _SPATIAL_INFO_HELPER)
+        self._spatial_helpers(_CRS_HELPER, _MOVED_HELPER, _REFUSE_DEGREES_HELPER, _SPATIAL_INFO_HELPER)
         values = (s.geometry_column, list(dict.fromkeys(s.measures)), transform_schema.METRES_PER_UNIT.get(s.unit))
         args = ", ".join(_literal(value) for value in values)
         self._add_code(f"{var_name} = {input_df}.pipe(_flowfile_spatial_info, {args})")

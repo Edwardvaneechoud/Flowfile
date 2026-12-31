@@ -4122,7 +4122,7 @@ def _listed_columns(ctx: EmitContext, tool_id: int, anchor: str) -> list[str]:
         if tool.tool_name == "Join" and output in ("Left", "Right"):
             anchor = output
         elif (added := _added_columns(ctx, tool)) is not None:
-            first, last = [*added[0], *first], [*added[1], *last]
+            first, last = [*first, *added[0]], [*added[1], *last]
             anchor = DEFAULT_INPUT_ANCHOR
         else:
             found = ctx.listed_columns.get(tool_id, [])

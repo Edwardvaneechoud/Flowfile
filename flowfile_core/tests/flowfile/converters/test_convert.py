@@ -1217,6 +1217,40 @@ def test_a_field_selection_behind_a_select_goes_by_the_fields_that_select_lists(
     assert joined.columns == columns
 
 
+def test_the_last_of_two_record_ids_keeps_the_first_place_behind_a_join(tmp_path):
+    """Each Record ID puts its column in front, so the later one comes first."""
+    (tmp_path / "left.csv").write_text("id,amt\n1,5\n")
+
+    def node(tool_id: int, name: str, configuration: str) -> str:
+        return f"""<Node ToolID="{tool_id}"><GuiSettings Plugin="AlteryxBasePluginsGui.{name}.{name}"/>
+            <Properties><Configuration>{configuration}</Configuration></Properties></Node>"""
+
+    keys = "".join(f'<JoinInfo connection="{side}"><Field field="id"/></JoinInfo>' for side in ("Left", "Right"))
+    selection = _field("early", "first_nr") + _field("Right_id", keep=False)
+    nodes = [
+        node(1, "DbFileInput", f'<File FileFormat="0">{tmp_path / "left.csv"}</File>'),
+        node(2, "RecordID", "<FieldName>early</FieldName><StartValue>1</StartValue>"),
+        node(3, "RecordID", "<FieldName>late</FieldName><StartValue>1</StartValue>"),
+        node(4, "TextInput", """<Fields><Field name="id"/><Field name="X"/></Fields>
+            <Data><r><c>1</c><c>right</c></r></Data>"""),
+        node(5, "Join", f"""{keys}<SelectConfiguration><Configuration outputConnection="Join"><SelectFields>{selection}
+            <SelectField field="*Unknown" selected="True"/></SelectFields></Configuration></SelectConfiguration>"""),
+    ]
+    wires = [(1, 2, "Input"), (2, 3, "Input"), (3, 5, "Left"), (4, 5, "Right")]
+    connections = "".join(
+        f"""<Connection><Origin ToolID="{origin}" Connection="Output"/>
+        <Destination ToolID="{target}" Connection="{into}"/></Connection>"""
+        for origin, target, into in wires
+    )
+    document = f"""<AlteryxDocument yxmdVer="2023.1"><Nodes>{"".join(nodes)}</Nodes>
+        <Connections>{connections}</Connections></AlteryxDocument>"""
+    result = convert_yxmd(document.encode(), source_name="two_record_ids.yxmd")
+    flow = open_flow(write_flow(result, tmp_path / "flow.yaml"))
+    assert flow.run_graph().success
+    joined = flow.get_node(report_row(result, 5).flowfile_node_ids[0]).get_resulting_data().data_frame.lazy().collect()
+    assert joined.columns == ["late", "first_nr", "id", "amt", "X"]
+
+
 @pytest.mark.parametrize("name", ["Join", "AppendFields"])
 @pytest.mark.parametrize("listed", ["id amt", ""])
 @pytest.mark.parametrize("change", [_field("X", keep=False), _field("X", "mine")])

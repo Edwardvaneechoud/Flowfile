@@ -199,3 +199,30 @@ def test_the_canvas_notebook_writes_every_spatial_node_as_code_it_can_read_back(
     assert "nearest_8_matched, nearest_8_unmatched = " in cells[8].code
     assert "nearest_8_unmatched.geo_spatial_info(" in cells[12].code
     assert ".geo_spatial_match(" in cells[7].code and "spatial_match_7_matched.geo_distance(" in cells[10].code
+
+
+@pytest.mark.parametrize("node", ["distance", "info", "nearest"])
+def test_the_exported_code_refuses_to_measure_in_degrees_as_the_node_does(node):
+    """An exported script would otherwise answer in degrees where the node stops."""
+    graph = make_graph(9395, execution_location="local")
+    try:
+        points = transform_schema.GeoCreatePointsInput(x_column="lon", y_column="lat")
+        add_manual_input(graph, 1, CITIES)
+        _add(graph, 2, "geo_create_points", [1], points)
+        add_manual_input(graph, 3, DEPOTS)
+        _add(graph, 4, "geo_create_points", [3], points)
+        if node == "distance":
+            settings = transform_schema.GeoDistanceInput(from_column="point", to_column="point", unit="crs")
+            _add(graph, 5, "geo_distance", [2], settings)
+        elif node == "info":
+            settings = transform_schema.GeoSpatialInfoInput(geometry_column="point", measures=["length"], unit="crs")
+            _add(graph, 5, "geo_spatial_info", [2], settings)
+        else:
+            settings = transform_schema.GeoFindNearestInput(target_column="point", universe_column="point", unit="crs")
+            _add(graph, 5, "geo_find_nearest", [2, 4], settings)
+        namespace: dict = {}
+        exec(export_flow_to_polars(graph), namespace)
+        with pytest.raises(ValueError, match="longitude and latitude, which has no unit of length"):
+            namespace["run_etl_pipeline"]()
+    finally:
+        graph.close_flow()
