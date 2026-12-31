@@ -20,6 +20,8 @@ import type { AssistantCommandType, AssistantContext, AssistantHost, FlowRekey }
 export const COMMAND_TIMEOUT_MS = 10_000;
 /** How long the app window may wait on the person's answer about unsaved work before a new node. */
 export const START_NEW_TIMEOUT_MS = 10 * 60_000;
+/** How long a run may take to start: the app window saves the open settings and core claims the run. */
+export const RUN_FLOW_TIMEOUT_MS = 10 * 60_000;
 
 /** `app`: in main, brought forward; `background`: in main, left as is; `here`: in the AI window. */
 export const COMMAND_PLACE: Record<AssistantCommandType, "app" | "background" | "here"> = {
@@ -176,8 +178,11 @@ export function createRemoteAssistantHost(options: RemoteHostOptions): RemoteAss
       });
     });
   };
-  const awaitAck = (make: (id: string) => PopoutCommand, focus: boolean): Promise<void> =>
-    awaitAnswer(make, focus).then(() => undefined);
+  const awaitAck = (
+    make: (id: string) => PopoutCommand,
+    focus: boolean,
+    limitMs?: number,
+  ): Promise<void> => awaitAnswer(make, focus, limitMs).then(() => undefined);
 
   /** One call on the main window's draft, its answer checked against what that call can answer. */
   const draftCall = async <T>(
@@ -199,7 +204,8 @@ export function createRemoteAssistantHost(options: RemoteHostOptions): RemoteAss
         options.focusSelf?.();
         return Promise.resolve();
       }
-      return awaitAck((id) => commandMessage(id, command), place === "app");
+      const limitMs = command.type === "runFlow" ? RUN_FLOW_TIMEOUT_MS : undefined;
+      return awaitAck((id) => commandMessage(id, command), place === "app", limitMs);
     },
     onFlowRekeyed: (callback) => {
       rekeyListeners.add(callback);

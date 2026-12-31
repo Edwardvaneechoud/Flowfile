@@ -1,4 +1,6 @@
-// The flows whose runs the person lets the assistant start without asking, kept for the browser session.
+// The flows whose runs the person lets the assistant start without asking, kept for the browser session
+// under that person's name.
+import { aiStorageOwner } from "../../stores/aiStorageOwner";
 import { isPositiveInteger } from "../../stores/stateGuards";
 
 export const RUN_PERMISSION_KEY = "flowfile.ai.runAllowed.v1";
@@ -11,18 +13,24 @@ const store = (): Storage | null => {
   }
 };
 
+/** What the person here allowed: nothing while no one is signed in, or when another person allowed it. */
 const read = (): number[] => {
+  const owner = aiStorageOwner();
+  if (owner === null) return [];
   try {
-    const parsed: unknown = JSON.parse(store()?.getItem(RUN_PERMISSION_KEY) ?? "[]");
-    return Array.isArray(parsed) ? parsed.filter(isPositiveInteger) : [];
+    const kept = JSON.parse(store()?.getItem(RUN_PERMISSION_KEY) ?? "null");
+    if (!Array.isArray(kept?.flowIds) || kept.owner !== owner) return [];
+    return kept.flowIds.filter(isPositiveInteger);
   } catch {
     return [];
   }
 };
 
 const write = (flowIds: number[]): void => {
+  const owner = aiStorageOwner();
+  if (owner === null) return;
   try {
-    store()?.setItem(RUN_PERMISSION_KEY, JSON.stringify(flowIds));
+    store()?.setItem(RUN_PERMISSION_KEY, JSON.stringify({ owner, flowIds }));
   } catch {
     /* storage refused: the person is asked again next time */
   }

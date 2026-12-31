@@ -1,5 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { fakeStorage } from "../../__fixtures__/mount";
+
+const who = vi.hoisted(() => ({ owner: "ann" as string | null | undefined }));
+vi.mock("../../stores/aiStorageOwner", () => ({ aiStorageOwner: () => who.owner }));
+
 import {
   allowRuns,
   forgetAllowedRuns,
@@ -8,7 +12,10 @@ import {
   runsAllowed,
 } from "./runPermission";
 
-beforeEach(() => vi.stubGlobal("sessionStorage", fakeStorage()));
+beforeEach(() => {
+  who.owner = "ann";
+  vi.stubGlobal("sessionStorage", fakeStorage());
+});
 afterEach(() => vi.unstubAllGlobals());
 
 describe("the runs a person allowed for the session", () => {
@@ -17,7 +24,24 @@ describe("the runs a person allowed for the session", () => {
     allowRuns(3);
     allowRuns(3);
     expect([runsAllowed(3), runsAllowed(4)]).toEqual([true, false]);
-    expect(sessionStorage.getItem(RUN_PERMISSION_KEY)).toBe("[3]");
+    expect(sessionStorage.getItem(RUN_PERMISSION_KEY)).toBe('{"owner":"ann","flowIds":[3]}');
+  });
+
+  it("holds only for the person who allowed it, also when no session end was seen", () => {
+    allowRuns(3);
+    who.owner = "bob";
+    expect(runsAllowed(3)).toBe(false);
+    allowRuns(4);
+    expect([runsAllowed(3), runsAllowed(4)]).toEqual([false, true]);
+    who.owner = null;
+    allowRuns(5);
+    expect([runsAllowed(4), runsAllowed(5)]).toEqual([false, false]);
+  });
+
+  it("works on the desktop, where no one signs in", () => {
+    who.owner = undefined;
+    allowRuns(3);
+    expect(runsAllowed(3)).toBe(true);
   });
 
   it("follows a flow to its new id after a Save As", () => {
@@ -35,7 +59,13 @@ describe("the runs a person allowed for the session", () => {
   });
 
   it("reads anything it did not write as nothing allowed", () => {
-    for (const kept of ["{", '{"3": true}', '["3", -1, 0, 2.5]', "null"]) {
+    for (const kept of [
+      "{",
+      "[3]",
+      '{"owner":"ann","flowIds":3}',
+      '{"owner":"ann","flowIds":["3",-1,0,2.5]}',
+      "null",
+    ]) {
       sessionStorage.setItem(RUN_PERMISSION_KEY, kept);
       expect(runsAllowed(3)).toBe(false);
     }

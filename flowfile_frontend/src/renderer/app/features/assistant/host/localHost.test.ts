@@ -14,7 +14,8 @@ const state = vi.hoisted(() => ({
     isRunning: false,
     isDrawerOpen: false,
     openAiDrawer: (() => undefined) as () => void,
-    requestRun: (() => undefined) as () => void,
+    requestRun: (() => undefined) as (settled: RunSettled) => void,
+    runSettled: null as RunSettled | null,
     noteExecutionMode: (() => undefined) as (flowId: number, mode: string) => void,
   },
   node: {
@@ -102,7 +103,7 @@ vi.mock("../../../views/CatalogView/semantic/semanticFormat", () => ({
 }));
 
 import { assistantHost, setAssistantHost, setAssistantRouter, type AssistantHost } from "./index";
-import { RUN_START_WAIT_MS } from "./localHost";
+import type { RunSettled } from "../../../stores/editor-store";
 
 const node = (id: number, label: string, x = 0) =>
   reactive({
@@ -133,6 +134,7 @@ beforeEach(() => {
       isDrawerOpen: false,
       openAiDrawer: vi.fn(),
       requestRun: vi.fn(),
+      runSettled: null,
       noteExecutionMode: vi.fn(),
     }),
     node: reactive({
@@ -293,9 +295,9 @@ describe("the local assistant host", () => {
   });
 
   it("runs the Designer's flow through the toolbar's Run, and answers once core took the run", async () => {
-    state.editor.requestRun = vi.fn(() => {
-      state.results.runPending[1] = true;
-      queueMicrotask(() => (state.editor.isRunning = true));
+    state.editor.requestRun = vi.fn((settled) => {
+      state.editor.runSettled = null;
+      queueMicrotask(() => settled(true));
     });
     await assistantHost().run({ type: "runFlow", flowId: 1 });
     expect(state.editor.requestRun).toHaveBeenCalledTimes(1);
@@ -312,24 +314,44 @@ describe("the local assistant host", () => {
     );
     expect(state.editor.requestRun).not.toHaveBeenCalled();
 
-    // core refused the run: the toolbar marks it as starting and then drops the mark
+    // the toolbar took the request and says how its start ended
     state.editor.isRunning = false;
-    state.editor.requestRun = vi.fn(() => {
-      state.results.runPending[1] = true;
-      queueMicrotask(() => delete state.results.runPending[1]);
-    });
+    const answers = (started: boolean | undefined) =>
+      vi.fn((settled: RunSettled) => {
+        state.editor.runSettled = null;
+        queueMicrotask(() => settled(started));
+      });
+    state.editor.requestRun = answers(false);
     await expect(host.run({ type: "runFlow", flowId: 1 })).rejects.toThrow(
       "The run did not start.",
     );
+    state.editor.requestRun = answers(undefined);
+    await expect(host.run({ type: "runFlow", flowId: 1 })).rejects.toThrow(
+      "The flow is running already.",
+    );
 
-    // the open settings panel could not be saved: the toolbar never marks a run
+    // no toolbar on screen takes the request
+    state.editor.requestRun = vi.fn((settled) => (state.editor.runSettled = settled));
+    await expect(host.run({ type: "runFlow", flowId: 1 })).rejects.toThrow(
+      "The run did not start.",
+    );
+    expect(state.editor.runSettled).toBeNull();
+  });
+
+  it("waits for a slow start, whatever happens to the mark of a starting run", async () => {
     vi.useFakeTimers();
     try {
-      state.editor.requestRun = vi.fn();
-      const refused = host.run({ type: "runFlow", flowId: 1 });
-      const told = expect(refused).rejects.toThrow("The run did not start.");
-      await vi.advanceTimersByTimeAsync(RUN_START_WAIT_MS);
-      await told;
+      let settle: RunSettled = () => undefined;
+      state.editor.requestRun = vi.fn((settled) => (settle = settled));
+      state.results.runPending[1] = true;
+      const ended = vi.fn();
+      const run = assistantHost().run({ type: "runFlow", flowId: 1 }).then(ended);
+      delete state.results.runPending[1];
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(ended).not.toHaveBeenCalled();
+      settle(true);
+      await run;
+      expect(ended).toHaveBeenCalledTimes(1);
     } finally {
       vi.useRealTimers();
     }

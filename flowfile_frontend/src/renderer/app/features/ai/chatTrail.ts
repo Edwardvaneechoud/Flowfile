@@ -164,6 +164,25 @@ export const RUN_DENIED = "The flow was not run.";
 /** What the app says once it set the mode a message ordered. */
 export const modeSetText = (mode: ExecutionMode): string =>
   `This flow now runs in ${mode} mode: ${MODE_KEEPS[mode]}.`;
+const MODE_SET_LINES = [modeSetText("Development"), modeSetText("Performance")];
+/** Whether a message is the app's own line about a run or a mode, which never holds data values. */
+export const isRunLine = (message: Pick<ChatMessage, "role" | "content" | "runOffer">): boolean =>
+  message.runOffer === true ||
+  (message.role === "assistant" && MODE_SET_LINES.includes(message.content));
+const RUN_YES =
+  /^(yes|yep|yeah|sure|ok|okay|go|go ahead|do it|run it|allow|allow once|ja|ja graag|doe maar)( please)?$/;
+const RUN_NO = /^(no|nope|no thanks|don't|do not|deny|cancel|nee)$/;
+/** The button a message typed right after "Run this flow?" stands for; null for anything else. */
+export const typedRunAnswer = (text: string): "once" | "deny" | null => {
+  const said = text
+    .toLowerCase()
+    .replace(/\u2019/g, "'")
+    .replace(/[.,!]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (RUN_YES.test(said)) return "once";
+  return RUN_NO.test(said) ? "deny" : null;
+};
 // What the window showing the app answers when it cannot run a flow or set its mode.
 export const FLOW_NOT_IN_DESIGNER = "That flow is not open in the Designer.";
 export const FLOW_ALREADY_RUNNING = "The flow is running already.";

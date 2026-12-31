@@ -109,6 +109,8 @@ import {
   runOfferText,
   runStartedText,
   modeSetText,
+  isRunLine,
+  typedRunAnswer,
   runRefusalText,
   RUN_DENIED,
   RUN_NOT_STARTED,
@@ -1127,7 +1129,7 @@ export const useAiStore = defineStore("ai", () => {
   /** A reply that may hold data values: written with them, or from a request that carried one that
    * was (`fromValues`). A reply kept from before replies carried a record counts as holding them. */
   const _holdsValues = (m: ChatMessage): boolean =>
-    !m.sent || m.sent.level === "values" || m.fromValues === true;
+    !isRunLine(m) && (!m.sent || m.sent.level === "values" || m.fromValues === true);
 
   /** The earlier turns a request may carry, as it sends them, of the trail before position `end`:
    * settled, non-empty ones; of the replies, one written with values only when values may go to that
@@ -2155,6 +2157,21 @@ export const useAiStore = defineStore("ai", () => {
     };
     messages.value.push(userMessage);
 
+    // A typed yes or no to the app's question whether to run the flow is its button.
+    const runAnswer =
+      wantsClassification &&
+      previous?.runOffer &&
+      !previous.runOfferDone &&
+      previous.runFlowId !== undefined &&
+      previous.runFlowId === designerFlowId.value
+        ? typedRunAnswer(text)
+        : null;
+    if (runAnswer && previous?.runFlowId !== undefined) {
+      previous.runOfferDone = true;
+      const offer = _pushRunOffer(previous.runFlowId, previous.runMode);
+      return answerRunOffer(offer.id, runAnswer);
+    }
+
     let routed: Awaited<ReturnType<typeof routeMessage>> | null = null;
     if (wantsClassification) {
       // While the router is asked the chat shows it is working; Stop or a trail swap ends the wait.
@@ -2222,8 +2239,14 @@ export const useAiStore = defineStore("ai", () => {
       }
       // core says it only with the page's flow in the row
       if (result?.undo && contextFlowId.value !== null) return _offerUndo();
-      // a run is the person's to allow; only the mode is set without asking. Never with the on-device model.
-      if (result?.flowRun && contextFlowId.value !== null && !settings.isLocalSelected) {
+      // a run is the person's to allow; only the mode is set without asking, and never in Ask mode.
+      // Neither with the on-device model.
+      if (
+        result?.flowRun &&
+        contextFlowId.value !== null &&
+        !settings.isLocalSelected &&
+        (result.flowRun.run || mode.value !== "chat")
+      ) {
         return _routedRun(result.flowRun);
       }
       // A request for a custom node is asked about first; a "yes" right after that question builds it.
@@ -2555,8 +2578,24 @@ export const useAiStore = defineStore("ai", () => {
     }
   };
 
+  /** Adds the app's question whether it may run a flow, in `runMode` when the request named one. */
+  const _pushRunOffer = (runFlowId: number, runMode?: ChatMessage["runMode"]): ChatMessage => {
+    const offer: ChatMessage = {
+      id: nextMessageId(),
+      createdAt: Date.now(),
+      role: "assistant",
+      content: runOfferText(runMode),
+      runOffer: true,
+      runFlowId,
+      ...(runMode ? { runMode } : {}),
+    };
+    messages.value.push(offer);
+    return offer;
+  };
+
   /** The app's answer to "run the flow" or "switch to development mode": no model is asked. A mode is
-   * set at once; a run is asked about first, unless the person allowed runs of this flow this session. */
+   * set at once; a run is asked about first, unless the person allowed runs of this flow this session.
+   * In Ask mode a run that also changes the mode is always asked about. */
   const _routedRun = async (asked: RoutedRun): Promise<void> => {
     const flowId = contextFlowId.value;
     if (flowId === null) return;
@@ -2576,17 +2615,9 @@ export const useAiStore = defineStore("ai", () => {
       });
       return;
     }
-    const offer: ChatMessage = {
-      id: nextMessageId(),
-      createdAt: Date.now(),
-      role: "assistant",
-      content: runOfferText(asked.mode ?? undefined),
-      runOffer: true,
-      runFlowId: flowId,
-      ...(asked.mode ? { runMode: asked.mode } : {}),
-    };
-    messages.value.push(offer);
-    if (runsAllowed(flowId)) await answerRunOffer(offer.id, "once");
+    const offer = _pushRunOffer(flowId, asked.mode ?? undefined);
+    const asksFirst = mode.value === "chat" && asked.mode !== null;
+    if (runsAllowed(flowId) && !asksFirst) await answerRunOffer(offer.id, "once");
   };
 
   // The run being started, so a second click does nothing.

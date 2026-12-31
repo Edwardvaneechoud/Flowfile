@@ -13,6 +13,9 @@ import { FLOWLESS_FLOW_ID, type PopoutKind } from "../../lib/popoutWindow";
 // One leave attempt at a time: a double-click must not save (or refuse) the same drawer three times.
 let leaveInFlight: Promise<boolean> | null = null;
 
+/** Whether core took the run; undefined when another start was already on its way. */
+export type RunSettled = (started: boolean | undefined) => void;
+
 export const useEditorStore = defineStore("editor", {
   state: () => ({
     // Drawer state
@@ -71,6 +74,8 @@ export const useEditorStore = defineStore("editor", {
 
     // Incremented to ask RightActionCluster to run the flow (Results' "Run flow").
     runRequest: 0,
+    // Told how the requested start ended; RightActionCluster takes it with the request.
+    runSettled: null as RunSettled | null,
     // The execution mode the assistant saved for a flow; HeaderButtons takes it into its settings copy.
     executionModeNote: null as { flowId: number; mode: ExecutionMode; token: number } | null,
     // Incremented to ask RightActionCluster to retry a lost run status (Results' "Retry status").
@@ -356,7 +361,10 @@ export const useEditorStore = defineStore("editor", {
       this.flowSettingsOpenRequest += 1;
     },
 
-    requestRun() {
+    /** Asks the toolbar to run the flow; `settled` hears whether core took the run. */
+    requestRun(settled: RunSettled | null = null) {
+      this.runSettled?.(undefined);
+      this.runSettled = settled;
       this.runRequest += 1;
     },
 

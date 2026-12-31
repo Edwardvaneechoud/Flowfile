@@ -89,7 +89,7 @@ The assistant only makes new tables. A second run of the flow stops at that node
 
 ## Run a flow
 
-With a flow open in the Designer, type "run the flow". The assistant asks before it starts the run. This needs a provider model: with the on-device model selected, use **Run** in the toolbar.
+With a flow open in the Designer, type "run the flow". The assistant asks before it starts the run. Use a button, or type "yes" or "no". This needs a provider model: with the on-device model selected, use **Run** in the toolbar.
 
 | Button | What it does |
 |---|---|
@@ -99,7 +99,7 @@ With a flow open in the Designer, type "run the flow". The assistant asks before
 
 The run is the one **Run** in the toolbar starts, so its progress and outcome show under **Results** and **Logs**.
 
-Name a mode and the assistant sets it before the run: "run it in debug mode" switches the flow to **Development** mode, which keeps each node's data to look at, and "run it in performance mode" switches it to **Performance** mode. "Switch to development mode" changes only the [execution mode](../users/visual-editor/building-flows.md#flow-settings) and runs nothing. A mode is changed without a question.
+Name a mode and the assistant sets it before the run: "run it in debug mode" switches the flow to **Development** mode, which keeps each node's data to look at, and "run it in performance mode" switches it to **Performance** mode. "Switch to development mode" changes only the [execution mode](../users/visual-editor/building-flows.md#flow-settings) and runs nothing. In **Auto** mode the assistant changes the mode without a question. In **Ask** mode a request to change only the mode is answered in words, and a run that also changes the mode is always asked about first.
 
 A message that also changes the flow, such as "add a filter and run it", is handled as a change. Accept the change, then ask for the run.
 

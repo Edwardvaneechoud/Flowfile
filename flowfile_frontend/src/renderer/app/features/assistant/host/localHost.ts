@@ -47,9 +47,6 @@ type NodeFetch = (
 
 const text = (value: unknown): string | null => (typeof value === "string" && value ? value : null);
 
-/** How long the toolbar's Run may take to reach core before the assistant is told it did not start. */
-export const RUN_START_WAIT_MS = 8_000;
-
 /** The host over `pinia`'s stores; `routerOf` is read on each use (none: nothing routes). */
 export function createLocalAssistantHost(
   pinia: Pinia,
@@ -249,27 +246,18 @@ export function createLocalAssistantHost(
         if (context.designerFlowId !== flowId) throw new Error(FLOW_NOT_IN_DESIGNER);
         const editor = editorStore();
         if (editor.isRunning) throw new Error(FLOW_ALREADY_RUNNING);
-        const results = useResultsStore(pinia);
-        // The toolbar's Run marks the run as starting, then core takes it or the mark is dropped.
         await new Promise<void>((resolve, reject) => {
-          let marked = false;
-          const settle = (started: boolean) => {
-            clearTimeout(timer);
-            stop();
+          const settled = (started: boolean | undefined) => {
             if (started) resolve();
-            else reject(new Error(RUN_NOT_STARTED));
+            else reject(new Error(started === false ? RUN_NOT_STARTED : FLOW_ALREADY_RUNNING));
           };
-          const timer = setTimeout(() => settle(false), RUN_START_WAIT_MS);
-          const stop = watch(
-            () => [editor.isRunning, !!results.runPending[flowId]] as const,
-            ([running, pending]) => {
-              if (running) return settle(true);
-              if (pending) marked = true;
-              else if (marked) settle(false);
-            },
-            { flush: "sync" },
-          );
-          editor.requestRun();
+          editor.requestRun(settled);
+          // A toolbar on screen takes the request in this tick.
+          void nextTick(() => {
+            if (editor.runSettled !== settled) return;
+            editor.runSettled = null;
+            settled(false);
+          });
         });
         return;
       }

@@ -4585,6 +4585,7 @@ describe("useAiStore - run the flow", () => {
 
   beforeEach(() => {
     vi.stubGlobal("sessionStorage", fakeStorage());
+    mockSymbols.signedIn.user = "ann";
     fake = fakeAssistantHost({ routeName: "designer", flowId: 1, designerFlowId: 1 });
     setAssistantHost(fake.host);
     mockSymbols.routeMessage.mockResolvedValue(routed({ run: true, mode: null }));
@@ -4592,7 +4593,68 @@ describe("useAiStore - run the flow", () => {
 
   afterEach(() => {
     setAssistantHost(null);
+    mockSymbols.signedIn.user = null;
     vi.unstubAllGlobals();
+  });
+
+  it("changes no mode in Ask mode, and there asks before a run that changes it", async () => {
+    mockSymbols.routeMessage.mockResolvedValue(routed({ run: false, mode: "Performance" }));
+    const store = _withProvider();
+    store.setMode("chat");
+    await store.sendMessage("should I switch this to performance mode?");
+    expect(fake.commands).toEqual([]);
+    expect(mockSymbols.streamChat).toHaveBeenCalledTimes(1);
+
+    mockSymbols.routeMessage.mockResolvedValue(routed({ run: true, mode: null }));
+    await store.sendMessage("run the flow");
+    await store.answerRunOffer(store.messages.at(-1)!.id, "flow");
+    expect(fake.commands).toEqual([{ type: "runFlow", flowId: 1 }]);
+    mockSymbols.routeMessage.mockResolvedValue(routed({ run: true, mode: "Performance" }));
+    await store.sendMessage("run it in performance mode");
+    expect(store.messages.at(-1)).toMatchObject({ runOffer: true, runMode: "Performance" });
+    expect(store.messages.at(-1)!.runOfferDone).toBeUndefined();
+    expect(fake.commands).toHaveLength(1);
+  });
+
+  it("takes a typed yes or no as the button, and routes anything else", async () => {
+    const store = _withProvider();
+    await store.sendMessage("run the flow");
+    await store.sendMessage("Yes, please!");
+    expect(mockSymbols.routeMessage).toHaveBeenCalledTimes(1);
+    expect(fake.commands).toEqual([{ type: "runFlow", flowId: 1 }]);
+    expect(store.messages.map((m) => m.content)).toEqual([
+      "run the flow",
+      "Run this flow?",
+      "Yes, please!",
+      "The flow is running.",
+    ]);
+    expect(store.messages[1].runOfferDone).toBe(true);
+
+    await store.sendMessage("run it again");
+    await store.sendMessage("no");
+    expect(store.messages.at(-1)!.content).toBe("The flow was not run.");
+    expect(fake.commands).toHaveLength(1);
+
+    await store.sendMessage("yes");
+    expect(mockSymbols.routeMessage).toHaveBeenCalledTimes(3);
+  });
+
+  it("sends its own run and mode lines to later requests as holding no values", async () => {
+    const store = _withProvider();
+    await store.sendMessage("run the flow");
+    mockSymbols.routeMessage.mockResolvedValue(routed({ run: false, mode: "Performance" }));
+    await store.sendMessage("switch to performance mode");
+    await store.sendMessage("and again");
+    expect(mockSymbols.routeMessage.mock.calls[2][0].history).toEqual([
+      expect.objectContaining({ role: "user", content: "run the flow" }),
+      expect.objectContaining({ role: "assistant", content: "Run this flow?", values: false }),
+      expect.objectContaining({ role: "user", content: "switch to performance mode" }),
+      expect.objectContaining({
+        role: "assistant",
+        content: "This flow now runs in Performance mode: no data is kept per step.",
+        values: false,
+      }),
+    ]);
   });
 
   it("asks before it runs the flow, with no model call, and runs nothing when denied", async () => {
