@@ -349,6 +349,8 @@ class FlowRegistrationOut(BaseModel):
     flow_uuid: str | None = None
     latest_version: int | None = None
     author_name: str | None = None
+    # Only in the answer to an edit of the description: whether the flow's file took it too.
+    description_in_file: bool | None = None
 
     model_config = {"from_attributes": True}
 

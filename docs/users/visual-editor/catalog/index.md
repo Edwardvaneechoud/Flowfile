@@ -165,7 +165,7 @@ The description belongs to the flow's file, and the catalog shows a copy:
 
 - Applying an edit here also changes the file, and the flow if it is open. Unsaved work on the canvas stays unsaved.
 - Saving the flow in the designer updates the catalog.
-- If the file cannot be changed, for example because it is missing or read-only, only the catalog changes.
+- If the file cannot be changed, for example because it is missing or read-only, only the catalog changes, and a message says so. The next save of the flow may then replace your text.
 
 The first paragraph is the summary. **Filter catalog…** above the tree finds a flow by its name or its summary, and shows the summary under each flow it finds. A catalog's own page lists its flows with their summaries.
 

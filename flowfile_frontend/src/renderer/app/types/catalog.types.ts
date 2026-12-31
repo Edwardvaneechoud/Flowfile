@@ -262,6 +262,8 @@ export interface FlowRegistration {
   flow_uuid?: string | null;
   latest_version?: number | null;
   author_name?: string | null;
+  // Only in the answer to an edit of the description: whether the flow's file took it too.
+  description_in_file?: boolean | null;
 }
 
 export type FlowCodeFormat = "yaml" | "notebook" | "flowframe" | "polars";

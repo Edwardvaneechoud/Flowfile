@@ -9,11 +9,13 @@ import type { FlowSettings } from "../../types";
 
 const mocks = vi.hoisted(() => ({
   updateFlow: vi.fn(),
+  warn: vi.fn(),
   shown: {} as Record<string, any>,
 }));
 
 vi.stubGlobal("localStorage", fakeStorage());
 vi.stubGlobal("sessionStorage", fakeStorage());
+vi.mock("element-plus", () => ({ ElMessage: { warning: mocks.warn } }));
 vi.mock("../../services/auth.service", () => ({ default: {} }));
 vi.mock("../../services/axios.config", () => ({ default: {}, mutationGeneration: () => 0 }));
 vi.mock("../../api/catalog.api", () => ({ CatalogApi: { updateFlow: mocks.updateFlow } }));
@@ -43,6 +45,7 @@ const mount = async (shown = row()) => {
 
 beforeEach(() => {
   mocks.updateFlow.mockReset();
+  mocks.warn.mockReset();
 });
 
 describe("CatalogFlowDescription", () => {
@@ -70,5 +73,19 @@ describe("CatalogFlowDescription", () => {
       expect(shown).toMatchObject({ description: "New\n\nMore", summary: "New" });
     }
     expect(descriptions.flows[70].description).toBe("New\n\nMore");
+  });
+
+  it("says when only the catalog took the text", async () => {
+    await mount();
+    for (const [inFile, warnings] of [
+      [true, 0],
+      [undefined, 0],
+      [false, 1],
+    ] as const) {
+      mocks.updateFlow.mockResolvedValue({ ...row(), description_in_file: inFile });
+      await mocks.shown.save("New");
+      expect(mocks.warn).toHaveBeenCalledTimes(warnings);
+    }
+    expect(mocks.warn.mock.calls[0][0]).toContain("the flow's file could not be changed");
   });
 });

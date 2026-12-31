@@ -649,8 +649,20 @@ class TestEditingInTheCatalog:
         reg_id = add_row(path)
         before = path.read_bytes()
         path.chmod(0o444)
-        assert self.put(reg_id, description="Row only.").status_code == 200
+        assert self.put(reg_id, description="Row only.").json()["description_in_file"] is False
         assert (path.read_bytes(), row_text(reg_id)) == (before, "Row only.")
+
+        path.chmod(0o644)
+        open_in_editor(path).save()
+        assert (file_text(path), row_text(reg_id)) == ("Before.", "Before."), "the file is the truth"
+
+    def test_the_answer_says_whether_the_file_took_the_description(self, folder):
+        path = write_flow(folder / "answered.yaml")
+        reg_id = add_row(path)
+        assert self.put(reg_id, description="In both.").json()["description_in_file"] is True
+        assert self.put(reg_id, name="answered again").json()["description_in_file"] is None
+        path.unlink()
+        assert self.put(reg_id, description="Row only.").json()["description_in_file"] is False
 
     @pytest.mark.parametrize(
         "name",

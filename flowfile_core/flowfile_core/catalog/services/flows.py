@@ -231,8 +231,9 @@ class FlowRegistrationService:
 
         A ``description`` (``""`` clears it) is written into the flow's file as well, and into the flow where it is
         open, before the row changes. A file that cannot take it, or that the caller may not change
-        (``may_write_file`` off), leaves the row alone described. Without one the file is not touched. ``editor``
-        is who wrote it (``describe_flow_file``).
+        (``may_write_file`` off), leaves the row alone described, which ``description_in_file`` of the answer says:
+        what the file holds replaces the row's text at the flow's next save. Without one the file is not touched.
+        ``editor`` is who wrote it (``describe_flow_file``).
         """
         flow = self.repo.get_flow(registration_id)
         if flow is None:
@@ -250,7 +251,9 @@ class FlowRegistrationService:
                 clash = self.repo.get_flow_by_name(target_name, target_ns)
                 if clash is not None and clash.id != registration_id:
                     raise FlowExistsError(target_name, target_ns)
+        in_file = None
         if description is not None:
+            # File first on purpose: it is the truth, so a row that then fails to commit is put right by the next save.
             in_file = may_write_file and flow_description.describe_flow_file(flow.flow_path, description, editor)
             for row in {flow, *(self.repo.list_flows_by_path(flow.flow_path) if in_file else ())}:
                 row.description = description or None
@@ -259,7 +262,9 @@ class FlowRegistrationService:
         if namespace_id is not None:
             flow.namespace_id = namespace_id
         flow = self.repo.update_flow(flow)
-        return self.enrich_flow_registration(flow, requesting_user_id)
+        updated = self.enrich_flow_registration(flow, requesting_user_id)
+        updated.description_in_file = in_file
+        return updated
 
     def delete_flow(self, registration_id: int, delete_file: bool = False) -> None:
         """Delete a flow and its related favourites/follows.

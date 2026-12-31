@@ -2,7 +2,7 @@
 
 From `flowfile_frontend/CLAUDE.md`. Core's side is `core/flow-description.md`.
 
-**One editor** (`components/flowDescription/FlowDescriptionEditor.vue`) shows, edits and offers to write a description. Its host says how it is stored: `OpenFlowDescription.vue` (the About panel and the top section of Flow Settings) sends `POST /editor/flow_description/`, `CatalogFlowDescription.vue` (the flow's catalog page) sends `PUT /catalog/flows/{id}` with only `description`.
+**One editor** (`components/flowDescription/FlowDescriptionEditor.vue`) shows, edits and offers to write a description. Its host says how it is stored: `OpenFlowDescription.vue` (the About panel and the top section of Flow Settings) sends `POST /editor/flow_description/`, `CatalogFlowDescription.vue` (the flow's catalog page) sends `PUT /catalog/flows/{id}` with only `description`, and warns when the answer says the flow's file did not take it (`description_in_file`).
 Everything is left-aligned, Edit directly beside the heading, at the maintainer's request.
 **What is stored** is kept per open flow in `stores/flow-description-store.ts`. The store has no watch on the graph: `HeaderButtons.loadFlowSettings`, the silent save and the flow tabs' reads (load, tab switch, the debounced dirty refresh after every edit, undo, redo and foreign change) pass what they read to `note(settings, read)`. Take `startRead()` before the request, so a slow answer never puts back an older text.
 The route's answer has no history, so `saveToFlow` reads `GET /editor/history_status/` after it, and drops that answer when another mutation was sent meanwhile.
