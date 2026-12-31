@@ -58,6 +58,7 @@ class HistoryManager:
         "_is_restoring",
         "_saved_snapshot_hash",
         "_saved_undescribed_hash",
+        "_catalog_description",
         "_dirty",
     )
 
@@ -75,6 +76,8 @@ class HistoryManager:
         self._saved_snapshot_hash: int | None = None
         # The same save point without its description (see note_saved_description)
         self._saved_undescribed_hash: int | None = None
+        # The text taken from the catalog that the file could not take (see note_catalog_description)
+        self._catalog_description: str | None = None
         # Maintained at the end of every mutation/undo/redo/save so reads stay cheap; None = recompute on read
         self._dirty: bool | None = False
 
@@ -388,6 +391,7 @@ class HistoryManager:
             saved = HistorySnapshot(flow_graph.get_flowfile_data().model_dump(), keep_payload=False)
             self._saved_snapshot_hash = saved.persisted_hash
             self._saved_undescribed_hash = saved.undescribed_hash
+            self._catalog_description = None
             self._dirty = False
             logger.debug("History: marked current state as saved")
         except Exception as e:
@@ -402,7 +406,26 @@ class HistoryManager:
         """
         if self._saved_undescribed_hash is not None:
             self._saved_snapshot_hash = described_hash(self._saved_undescribed_hash, description)
+        self._catalog_description = None
         self.refresh_dirty_from(flow_graph)
+
+    def note_catalog_description(self, flow_graph: "FlowGraph", description: str) -> None:
+        """The flow took ``description`` from the catalog, which holds it, while its file could not.
+
+        The save point stays, so the flow has something left to save.
+        """
+        self._catalog_description = description
+        self.refresh_dirty_from(flow_graph)
+
+    def has_unsaved_description(self, flow_graph: "FlowGraph") -> bool:
+        """Whether the flow holds a description of its own: neither the save point's nor one taken from the catalog.
+        Without a save point, whether it has any."""
+        description = flow_graph.flow_settings.description
+        if description is not None and description == self._catalog_description:
+            return False
+        if self._saved_undescribed_hash is None:
+            return bool(description)
+        return described_hash(self._saved_undescribed_hash, description) != self._saved_snapshot_hash
 
     def has_unsaved_changes(self, flow_graph: "FlowGraph") -> bool:
         """Check whether the current flow state differs from the last save point.

@@ -390,6 +390,11 @@ def register_flow(flow_data: schemas.FlowSettings, current_user=Depends(get_curr
         The ID of the newly registered flow.
     """
     user_id = current_user.id if current_user else None
+    if flow_data.description is not None:
+        try:
+            flow_data = flow_data.model_copy(update={"description": clean_flow_description(flow_data.description)})
+        except ValueError as e:
+            raise HTTPException(422, str(e)) from None
     fields = schemas.FlowSettings.model_fields
     flow_data = flow_data.model_copy(
         update={

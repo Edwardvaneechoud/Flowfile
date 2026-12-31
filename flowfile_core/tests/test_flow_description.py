@@ -268,6 +268,20 @@ class TestEditorRoute:
         assert refused.status_code == 422
         assert refused.json()["detail"] == "A flow description can hold at most 10,000 characters."
 
+    def test_a_new_session_keeps_to_the_same_limit(self):
+        def register(description):
+            return client.post("/flow/register/", json={"name": "described", "description": description})
+
+        refused = register("x" * (MAX_DESCRIPTION_LENGTH + 1))
+        assert (refused.status_code, refused.json()["detail"]) == (
+            422,
+            "A flow description can hold at most 10,000 characters.",
+        )
+        for given, kept in ((None, None), ("", ""), ("  Sums sales.\n", "Sums sales.")):
+            answer = register(given)
+            assert answer.status_code == 200, answer.text
+            assert session(answer.json()).settings()["description"] == kept
+
     def test_a_flow_that_is_not_open_is_a_404(self):
         assert client.post("/editor/flow_description/", json={"flow_id": 5, "description": "x"}).status_code == 404
 
@@ -517,6 +531,7 @@ class TestEditingInTheCatalog:
         graph.save_flow(str(path))
         saved, before = path.read_bytes(), document(path)
         os.chmod(path, 0o640)
+        mode = path.stat().st_mode
         reg_id = add_row(path, "Before.")
 
         response = self.put(reg_id, description=TRICKY)
@@ -526,7 +541,7 @@ class TestEditingInTheCatalog:
         assert after["flowfile_settings"].pop("description") == TRICKY
         before["flowfile_settings"].pop("description")
         assert after == before
-        assert path.stat().st_mode & 0o777 == 0o640
+        assert path.stat().st_mode == mode
         assert [p.name for p in folder.iterdir() if p.name.endswith(".tmp")] == []
 
         assert self.put(reg_id, description="Before.").status_code == 200
@@ -562,6 +577,60 @@ class TestEditingInTheCatalog:
         assert (file_text(path), row_text(reg_id)) == ("From the catalog.",) * 2
         assert [n["id"] for n in document(path)["nodes"]] == [1, 2]
 
+    def test_an_unsaved_description_it_replaces_comes_back_with_undo(self, folder):
+        path = write_flow(folder / "unsaved.yaml", "Saved.")
+        reg_id = add_row(path, "Saved.")
+        editor = open_in_editor(path)
+        editor.describe("Not saved yet.")
+        assert self.put(reg_id, description="From the catalog.").status_code == 200
+        assert state(editor) == ("From the catalog.", False)
+        history = editor.history()
+        assert (history["undo_count"], history["undo_description"]) == (2, "Edit flow description in the catalog")
+
+        editor.undo()
+        assert state(editor) == ("Not saved yet.", True)
+        assert file_text(path) == "From the catalog."
+        editor.redo()
+        assert state(editor) == ("From the catalog.", False)
+        editor.undo()
+        editor.save()
+        assert (file_text(path), row_text(reg_id)) == ("Not saved yet.",) * 2
+
+    def test_an_unsaved_description_survives_an_edit_the_file_cannot_take(self, folder):
+        path = write_flow(folder / "gone_unsaved.yaml", "Saved.")
+        reg_id = add_row(path, "Saved.")
+        editor = open_in_editor(path)
+        editor.describe("Not saved yet.")
+        path.unlink()
+        for text in ("Row only.", "Row again."):
+            assert self.put(reg_id, description=text).status_code == 200
+            assert state(editor) == (text, True)
+            assert editor.history()["undo_count"] == 2, "replacing the catalog's own text is no step"
+        editor.undo()
+        assert state(editor) == ("Not saved yet.", True)
+
+    def test_a_failing_step_leaves_the_unsaved_description_unsaved(self, folder, monkeypatch):
+        editor = open_in_editor(write_flow(folder / "failing_step.yaml", "Saved."))
+        editor.describe("Not saved yet.")
+
+        def fail(*args, **kwargs):
+            raise RuntimeError("no step")
+
+        with monkeypatch.context() as patched:
+            patched.setattr(type(editor.flow._history_manager), "record", fail)
+            with pytest.raises(RuntimeError):
+                editor.flow.take_catalog_description("From the catalog.", in_file=True)
+        assert state(editor) == ("Not saved yet.", True)
+
+    def test_the_same_text_as_the_unsaved_one_is_no_step(self, folder):
+        path = write_flow(folder / "same.yaml", "Saved.")
+        reg_id = add_row(path, "Saved.")
+        editor = open_in_editor(path)
+        editor.describe("Both.")
+        assert self.put(reg_id, description="Both.").status_code == 200
+        assert state(editor) == ("Both.", False)
+        assert editor.history()["undo_count"] == 1
+
     def test_a_missing_file_describes_the_row_and_the_open_flow(self, folder):
         path = write_flow(folder / "gone.yaml")
         reg_id = add_row(path)
@@ -583,7 +652,15 @@ class TestEditingInTheCatalog:
         assert self.put(reg_id, description="Row only.").status_code == 200
         assert (path.read_bytes(), row_text(reg_id)) == (before, "Row only.")
 
-    @pytest.mark.parametrize("name", ["legacy.flowfile", "broken.yaml", "no_flow.yaml", "<kernel:abc>"])
+    @pytest.mark.parametrize(
+        "name",
+        [
+            "legacy.flowfile",
+            "broken.yaml",
+            "no_flow.yaml",
+            pytest.param("<kernel:abc>", marks=pytest.mark.skipif(os.name == "nt", reason="no file name on Windows")),
+        ],
+    )
     def test_a_file_that_is_no_flow_document_describes_the_row(self, folder, name):
         path = folder / name
         path.write_bytes(b"\x80\x04: [" if name != "no_flow.yaml" else b"just: text\n")

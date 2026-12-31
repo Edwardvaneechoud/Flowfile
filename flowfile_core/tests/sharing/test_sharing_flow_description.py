@@ -1,11 +1,14 @@
 """Descriptions on a multi-user server: only who manages a flow edits its text, and nobody reaches another
 person's file or a file outside the flow folders by registering it."""
 
+from pathlib import Path
+
 import pytest
 import yaml
 
 from flowfile_core.database import models as db_models
 from flowfile_core.database.connection import get_db_context
+from flowfile_core.flowfile.flow_description import file_description
 from shared.storage_config import storage
 from tests.sharing.test_sharing_catalog_write_paths import (  # noqa: F401
     flow_session_cleanup,
@@ -164,13 +167,21 @@ def test_a_manager_describes_the_flow_the_owner_has_open(users, client_for, tmp_
     assert (_file_text(path), _open_text(alice, flow_id)) == ("Bob's.", "Bob's.")
 
 
-def test_a_file_outside_the_flow_folders_is_not_written(users, client_for, tmp_path):
+@pytest.mark.parametrize("through_a_link", [False, True])
+def test_a_file_outside_the_flow_folders_is_neither_read_nor_written(
+    users, client_for, tmp_path, tmp_flow_path, through_a_link  # noqa: F811
+):
     outside = tmp_path / "elsewhere.yaml"
-    outside.write_text("flowfile_settings:\n  description: null\nnodes: []\n", encoding="utf-8")
+    outside.write_text("flowfile_settings:\n  description: Not to be read.\nnodes: []\n", encoding="utf-8")
     assert not outside.is_relative_to(storage.flows_directory)
     before = outside.read_bytes()
+    path = str(outside)
+    if through_a_link:
+        path = tmp_flow_path("leads_outside")
+        Path(path).symlink_to(outside)
+    assert file_description(path) is None
     with get_db_context() as db:
-        row = db_models.FlowRegistration(name="old row", flow_path=str(outside), owner_id=users["alice"].id)
+        row = db_models.FlowRegistration(name="old row", flow_path=path, owner_id=users["alice"].id)
         db.add(row)
         db.commit()
         reg_id = row.id

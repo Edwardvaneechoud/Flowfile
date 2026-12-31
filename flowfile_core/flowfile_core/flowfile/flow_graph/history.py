@@ -4,7 +4,7 @@ import asyncio
 import functools
 import os
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
 from typing import TYPE_CHECKING, Any, NamedTuple
 
@@ -428,17 +428,23 @@ class GraphHistoryMixin(GraphMixinBase):
         self._bump_revision("saved")
 
     def take_catalog_description(self, description: str, in_file: bool) -> None:
-        """Take a description written in the catalog while the flow is open; no undo step, the canvas untouched.
+        """Take a description written in the catalog while the flow is open; the canvas is untouched.
 
         ``in_file`` says the flow's file holds it too, so the save point moves with it and a clean flow stays clean.
-        Otherwise the flow has something left to save.
+        Otherwise the flow has something left to save. It is no undo step, except where it replaces a description
+        somebody typed here and never saved: no file or registration holds that one, so undo has to bring it back.
         """
         with self.edit_lock():
-            self.flow_settings.description = description
+            if self.flow_settings.description != description and self._history_manager.has_unsaved_description(self):
+                step = self.transaction("Edit flow description in the catalog", HistoryActionType.UPDATE_SETTINGS)
+            else:
+                step = nullcontext()
+            with step:
+                self.flow_settings.description = description
             if in_file:
                 self._history_manager.note_saved_description(self, description)
             else:
-                self._history_manager.refresh_dirty_from(self)
+                self._history_manager.note_catalog_description(self, description)
             self._bump_revision("graph")
 
     def has_unsaved_changes(self) -> bool:

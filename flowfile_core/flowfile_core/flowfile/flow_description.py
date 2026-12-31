@@ -34,9 +34,11 @@ from sqlalchemy.orm import Session
 from flowfile_core.auth import sharing
 from flowfile_core.database.connection import get_db_context
 from flowfile_core.database.models import FlowRegistration, User
+from flowfile_core.fileExplorer.funcs import local_filesystem_roots
 from flowfile_core.schemas.flow_description import MAX_DESCRIPTION_LENGTH
 from shared.flow_merge.conflict import is_conflicted
-from shared.storage_config import require_flow_in_storage
+from shared.path_utils import contained_path
+from shared.storage_config import flow_storage_directories, is_server_mode, require_flow_in_storage
 
 if TYPE_CHECKING:
     from flowfile_core.flowfile.flow_graph import FlowGraph
@@ -46,6 +48,19 @@ logger = logging.getLogger(__name__)
 _LOADER = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
 _FORMATS = (".yaml", ".yml", ".json")
 _file_lock = threading.Lock()
+
+
+def _flow_file(flow_path: str) -> Path:
+    """The resolved flow file at ``flow_path``, by the rule of ``require_flow_in_storage`` (``ValueError``).
+
+    It comes out of ``contained_path``, as a saved flow's path does: on a server from one of the flow folders, else
+    from one of the machine's own drives. CodeQL knows that check, and not the one ``require_flow_in_storage`` makes.
+    """
+    resolved = require_flow_in_storage(Path(flow_path))
+    for folder in flow_storage_directories() if is_server_mode() else local_filesystem_roots():
+        if (contained := contained_path(folder, resolved)) is not None:
+            return Path(contained)
+    raise ValueError("the flow's file is on none of this machine's drives")
 
 
 def _read_document(path: Path) -> dict | None:
@@ -76,7 +91,7 @@ def file_description(flow_path: str | None) -> str | None:
     if not flow_path:
         return None
     try:
-        return document_description(_read_document(require_flow_in_storage(Path(flow_path))))
+        return document_description(_read_document(_flow_file(flow_path)))
     except Exception:
         logger.info("Could not read the description in flow file '%s'", flow_path, exc_info=True)
         return None
@@ -100,7 +115,7 @@ def _write_file_description(flow_path: str, description: str) -> bool:
     from flowfile_core.flowfile.flow_graph.persistence import flow_document_text
 
     try:
-        path = require_flow_in_storage(Path(flow_path))
+        path = _flow_file(flow_path)
         with _file_lock:
             document = _read_document(path)
             if document is None:
