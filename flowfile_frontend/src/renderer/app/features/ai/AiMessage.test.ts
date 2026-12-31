@@ -129,6 +129,33 @@ describe("AiMessage", () => {
   });
 });
 
+describe("the question whether a flow may be run", () => {
+  it("offers its three answers until one was given, on its own flow only", async () => {
+    const message = reactive(reply({ typedReply: false, runOffer: true, runFlowId: 1 }));
+    const pressed = vi.fn();
+    const el = await mountIn(AiMessage, { props: { message, onAnswerRun: pressed } });
+    expect(
+      ["chat-run-deny", "chat-run-once", "chat-run-flow"].map((id) => text(find(el, id))),
+    ).toEqual(["Deny", "Allow once", "Always allow in this flow"]);
+    find(el, "chat-run-deny")!.click();
+    find(el, "chat-run-once")!.click();
+    find(el, "chat-run-flow")!.click();
+    expect(pressed.mock.calls).toEqual([
+      [3, "deny"],
+      [3, "once"],
+      [3, "flow"],
+    ]);
+
+    message.runFlowId = 2;
+    await settle();
+    expect(find(el, "chat-run-once")).toBeNull();
+
+    Object.assign(message, { runFlowId: 1, runOfferDone: true });
+    await settle();
+    expect(find(el, "chat-run-once")).toBeNull();
+  });
+});
+
 describe("AiAssistantTrigger", () => {
   it("shows a mark while a proposal waits in the open flow", async () => {
     const el = await mountIn(AiAssistantTrigger);

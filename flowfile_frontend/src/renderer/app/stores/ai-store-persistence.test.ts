@@ -1053,6 +1053,16 @@ describe("one serializer for storage and the handoff", () => {
         undoFlowId: 4,
         undoOfferDone: true,
       },
+      { ...message, id: 4, role: "assistant", runOffer: true, runFlowId: 4 },
+      {
+        ...message,
+        id: 5,
+        role: "assistant",
+        runOffer: true,
+        runFlowId: 4,
+        runMode: "Development",
+        runOfferDone: true,
+      },
     ];
     const wire = JSON.parse(JSON.stringify(serializeChat({ messages, agentModeAccepted: null })));
     expect(parseChat(wire)?.messages).toEqual(messages);

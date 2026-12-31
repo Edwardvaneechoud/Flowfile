@@ -591,6 +591,16 @@ watch(
   () => openSettingsModal(),
 );
 
+// The assistant saved another execution mode: the copy the settings form posts back follows it.
+watch(
+  () => editorStore.executionModeNote,
+  (note) => {
+    if (!note || !flowSettings.value || flowSettings.value.flow_id !== note.flowId) return;
+    flowSettings.value.execution_mode = note.mode;
+    editorStore.bumpGraphVersion();
+  },
+);
+
 // Another client started or finished a run (the change feed): re-read the run state the
 // way a flow load does, which starts or stops the polling and picks up the result.
 watch(

@@ -664,7 +664,9 @@ async def test_the_router_reads_more_of_a_long_chat_on_a_cloud_model_and_is_told
     assert sent["local"][-2].content.endswith("an order to build it is still 'build'.)")
     # one system message, the first: the on-device model's template takes no other
     assert [m.role for m in sent["local"]].count("system") == 1
-    assert sent["local"][0].content == sent["fake"][0].content
+    # and it is the cloud model's but for the run of a flow, which the on-device model is not asked
+    assert sent["fake"][0].content == intent_router.system_prompt()
+    assert sent["local"][0].content == intent_router.system_prompt(runs=False)
 
 
 def _most_tokens(messages: list[Message]) -> float:
@@ -839,6 +841,9 @@ _FLOW = (
     "UNDO RULE.", 'user: "top 10 customers"', 'user: "oops, revert the last change"', "STATEMENT RULE.",
     'user: "for us a late delivery is one that takes more than five days"', "SAVE RULE.",
     'user: "keep this as a catalog table called returns_per_week"',
+    "RUN RULE.", 'user: "run the flow"', 'user: "switch this flow to performance mode"',
+    'user: "add a sort on order date and run it"', '| "run" | "mode"',
+    'Only with "run" or "mode" the reply also has "mode"',
 )
 _CHAT = (
     "Short-imperative rule.", "right after the app's line that the data question", "points back at the table(s) the reply",
@@ -894,7 +899,8 @@ def test_what_a_chat_adds_comes_after_everything_a_first_message_gets(
 ) -> None:
     first = intent_router.system_prompt(has_flow, page, kinds, chat=False)
     after_a_chat = intent_router.system_prompt(has_flow, page, kinds, chat=True)
-    shape = intent_router._REPLY_SHAPE
+    # the kinds of a run are in the reply shape only where a flow can be open
+    shape = intent_router._REPLY_SHAPE if has_flow is not False else intent_router._REPLY_SHAPE_WITHOUT_RUNS
     conversation = "CONVERSATION RULE. The earlier turns"
 
     assert first.endswith(shape) and after_a_chat.endswith(shape) and first.count(shape) == 1
@@ -977,7 +983,8 @@ async def test_a_rule_about_a_line_of_the_note_goes_under_that_line_and_with_no_
 
 def test_every_rule_and_example_is_sent_when_nothing_is_known_and_the_system_messages_stay_few() -> None:
     whole = intent_router.system_prompt()
-    assert whole == "".join(intent_router._PARTS[1::2])
+    # all of it but the reply shape of where no run can be ordered, which takes the other's place there
+    assert whole == "".join(intent_router._PARTS[1::2]).removesuffix(intent_router._REPLY_SHAPE_WITHOUT_RUNS)
     states = [
         (has_flow, page, kinds, chat)
         for has_flow in (True, False)
@@ -1034,6 +1041,78 @@ def test_an_undo_is_acted_on_only_when_sure_and_with_a_flow_open() -> None:
 
     assert said(0.9, True)
     assert not said(0.4, True) and not said(0.9, False) and not said(0.9, None)
+
+
+@pytest.mark.parametrize("chat", [True, False])
+def test_the_on_device_model_and_a_page_with_no_flow_get_no_word_of_a_run(chat: bool) -> None:
+    told = intent_router.system_prompt(True, "designer", (), chat)
+    on_device = intent_router.system_prompt(True, "designer", (), chat, runs=False)
+    no_flow = intent_router.system_prompt(False, "catalog", (), chat)
+
+    assert "RUN RULE." in told and told.endswith(intent_router._REPLY_SHAPE)
+    for prompt in (on_device, no_flow):
+        assert "RUN RULE." not in prompt and '"run"' not in prompt and '"mode"' not in prompt
+        assert prompt.endswith(intent_router._REPLY_SHAPE_WITHOUT_RUNS) and "<<" not in prompt
+    # the rule and the two kinds in the shape are all the on-device model is not given
+    rule = told[told.index("RUN RULE.") : told.index("SAVE RULE.")]
+    assert on_device == told.replace(rule, "").replace(
+        intent_router._REPLY_SHAPE, intent_router._REPLY_SHAPE_WITHOUT_RUNS
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("name", "told"), [("openai", True), ("local", False)])
+async def test_the_run_rule_goes_to_every_model_but_the_on_device_one(
+    monkeypatch: pytest.MonkeyPatch, name: str, told: bool
+) -> None:
+    from flowfile_core.ai.local_model import manager
+
+    monkeypatch.setattr(manager, "get_ctx_size", lambda: 32_768)
+    provider = _FakeProvider(content=_payload("chat", 0.9, "..."))
+    provider.name = name
+    await classify_intent("run the flow", provider=provider, has_flow=True, page_name="designer")
+    assert ("RUN RULE." in provider.last_call_kwargs["messages"][0].content) is told
+
+
+def test_a_run_and_a_mode_change_are_acted_on_only_when_sure_and_with_a_flow_open() -> None:
+    def said(kind: str, confidence: float, has_flow: bool | None, mode: str | None = None) -> tuple[bool, bool]:
+        read = IntentClassification(kind=kind, confidence=confidence, reason="-", execution_mode=mode)
+        assert verdict_for(read, has_flow=has_flow) == "chat"
+        return (
+            intent_router.is_run_request(read, has_flow=has_flow),
+            intent_router.is_mode_request(read, has_flow=has_flow),
+        )
+
+    assert said("run", 0.9, True) == (True, False)
+    assert said("run", 0.9, True, "Development") == (True, False)
+    assert said("mode", 0.9, True, "Performance") == (False, True)
+    # a mode change that names no mode has nothing to set
+    assert said("mode", 0.9, True) == (False, False)
+    for kind in ("run", "mode"):
+        for confidence, has_flow in ((0.4, True), (0.9, False), (0.9, None)):
+            assert said(kind, confidence, has_flow, "Development") == (False, False)
+
+
+@pytest.mark.parametrize(
+    ("kind", "mode", "read"),
+    [
+        ("run", None, None),
+        ("run", "development", "Development"),
+        ("run", " Debug ", "Development"),
+        ("run", "PERFORMANCE", "Performance"),
+        ("mode", "performance", "Performance"),
+        ("mode", "fast", None),
+        ("mode", 1, None),
+        # only a run or a mode change carries one
+        ("build", "development", None),
+        ("chat", "performance", None),
+    ],
+)
+def test_the_mode_is_read_only_with_a_run_or_a_mode_change(kind: str, mode: Any, read: str | None) -> None:
+    payload = {"kind": kind, "confidence": 0.9, "reason": "-", "mode": mode}
+    classification = intent_router._read_payload(payload, True)
+    assert classification is not None
+    assert (classification.kind, classification.execution_mode) == (kind, read)
 
 
 @pytest.mark.parametrize(

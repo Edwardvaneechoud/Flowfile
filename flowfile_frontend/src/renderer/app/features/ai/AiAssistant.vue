@@ -1033,6 +1033,7 @@ const showStandaloneThinking = computed<boolean>(() => {
             @hand-to-new-flow="handleHandToNewFlow"
             @build-instead="aiStore.buildInstead"
             @take-back="aiStore.takeBack"
+            @answer-run="aiStore.answerRunOffer"
           />
           <AiAgentRun
             v-else

@@ -489,6 +489,12 @@ const answerFields = (obj: Record<string, unknown>): Partial<ChatMessage> => {
     if (typeof obj.undoDiffId === "string") out.undoDiffId = obj.undoDiffId;
     if (obj.undoOfferDone === true) out.undoOfferDone = true;
   }
+  if (obj.runOffer === true && isPositiveInteger(obj.runFlowId)) {
+    out.runOffer = true;
+    out.runFlowId = obj.runFlowId;
+    if (obj.runMode === "Development" || obj.runMode === "Performance") out.runMode = obj.runMode;
+    if (obj.runOfferDone === true) out.runOfferDone = true;
+  }
   if (obj.fromValues === true) out.fromValues = true;
   if (obj.verdict === "right" || obj.verdict === "not_right") out.verdict = obj.verdict;
   if (typeof obj.verdictNote === "string") out.verdictNote = obj.verdictNote;

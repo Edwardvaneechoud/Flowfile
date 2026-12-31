@@ -83,4 +83,24 @@ describe("the router's answer", () => {
       [false, false, false],
     ]);
   });
+
+  it("reads a run and a mode change only from a chat verdict, and a mode change only with its mode", async () => {
+    const route = { verdict: "chat", confidence: 0.9, reason: "-", latency_ms: 3 };
+    const run = await answered({ ...route, kind: "run", execution_mode: null });
+    const debugRun = await answered({ ...route, kind: "run", execution_mode: "Development" });
+    const mode = await answered({ ...route, kind: "mode", execution_mode: "Performance" });
+    const noMode = await answered({ ...route, kind: "mode" });
+    const unknown = await answered({ ...route, kind: "run", execution_mode: "Turbo" });
+    const chat = await answered({ ...route, kind: "chat", execution_mode: "Development" });
+    const agent = await answered({ ...route, verdict: "agent", kind: "run" });
+    expect([run, debugRun, mode, noMode, unknown, chat, agent].map((r) => r.flowRun)).toEqual([
+      { run: true, mode: null },
+      { run: true, mode: "Development" },
+      { run: false, mode: "Performance" },
+      undefined,
+      { run: true, mode: null },
+      undefined,
+      undefined,
+    ]);
+  });
 });

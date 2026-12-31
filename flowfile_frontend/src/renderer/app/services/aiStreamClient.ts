@@ -16,6 +16,7 @@
 
 import { flowfileCorebaseURL } from "../../config/constants";
 import { isSent, type Sent } from "../features/ai/frame/sentLine";
+import type { ExecutionMode } from "../types/flow.types";
 import authService from "./auth.service";
 
 export interface ChatMessageBody extends TurnMarks {
@@ -880,7 +881,15 @@ export type RouteKind =
   | "catalog"
   | "dashboard"
   | "node"
-  | "undo";
+  | "undo"
+  | "run"
+  | "mode";
+
+/** What the person ordered of the open flow's runs: a run now, in `mode` when it names one, or only the mode. */
+export interface RoutedRun {
+  run: boolean;
+  mode: ExecutionMode | null;
+}
 
 export interface RouteResponseBody {
   verdict: RouteVerdict;
@@ -908,6 +917,8 @@ export interface RouteResponseBody {
   confirmsNode: boolean;
   /** The message asks to take the last change back, which the app offers itself. */
   undo?: boolean;
+  /** The message orders the open flow to be run, or how it runs, which the app does itself. */
+  flowRun?: RoutedRun;
 }
 
 interface PyRouteResponseBody {
@@ -922,7 +933,19 @@ interface PyRouteResponseBody {
   catalog?: boolean;
   dashboard?: boolean;
   node?: boolean;
+  execution_mode?: string | null;
 }
+
+/** The run or mode change core read, or nothing: a mode change always names its mode. */
+const routedRun = (raw: PyRouteResponseBody): RoutedRun | undefined => {
+  if (raw.verdict !== "chat" || (raw.kind !== "run" && raw.kind !== "mode")) return undefined;
+  const mode =
+    raw.execution_mode === "Development" || raw.execution_mode === "Performance"
+      ? raw.execution_mode
+      : null;
+  if (raw.kind === "mode" && mode === null) return undefined;
+  return { run: raw.kind === "run", mode };
+};
 
 export const routeMessage = async (
   body: RouteRequestBody,
@@ -971,6 +994,7 @@ export const routeMessage = async (
     node: raw.verdict === "chat" && raw.node === true,
     confirmsNode: raw.verdict === "chat" && raw.node === true && raw.follow === true,
     undo: raw.verdict === "chat" && raw.kind === "undo",
+    flowRun: routedRun(raw),
   };
 };
 

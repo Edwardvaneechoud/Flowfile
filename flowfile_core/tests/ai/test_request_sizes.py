@@ -262,7 +262,8 @@ _PLACES: dict[str, tuple[int, Callable[[_World], _Sent]]] = {
     "staged, pick the type": (27_500, _on_the_flow(lambda w: w.per_region()["pick_node_type"])),
     "staged, fill in the settings": (11_200, _on_the_flow(lambda w: w.per_region()["add_group_by"])),
     "staged, pick the input": (12_000, _on_the_flow(lambda w: w.per_region()["pick_upstream"])),
-    "router, first message": (38_200, _on_the_flow(lambda w: w.route())),
+    # raised by the RUN RULE's 2,600: any message on an open flow may order a run, and no fact core has says which
+    "router, first message": (40_800, _on_the_flow(lambda w: w.route())),
     "router, with a chat": (52_200, _on_the_flow(lambda w: w.route(_CHAT))),
     "a data question over a file": (26_600, _question_over_a_file),
     "the chat": (63_300, _on_the_flow(lambda w: w.chat())),

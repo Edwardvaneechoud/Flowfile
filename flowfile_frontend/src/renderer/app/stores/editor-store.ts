@@ -4,6 +4,7 @@ import { ElMessage } from "element-plus";
 import { ref, shallowRef } from "vue";
 import type { Component } from "vue";
 import type { NodeTitleInfo } from "../types";
+import type { ExecutionMode } from "../types/flow.types";
 import type { DrawerCloseOptions } from "../composables/settingsDrawerSession";
 import type { CodeMode } from "../views/DesignerView/CodeGenerator/codeMode";
 import { desktop } from "../../lib/desktop";
@@ -70,6 +71,8 @@ export const useEditorStore = defineStore("editor", {
 
     // Incremented to ask RightActionCluster to run the flow (Results' "Run flow").
     runRequest: 0,
+    // The execution mode the assistant saved for a flow; HeaderButtons takes it into its settings copy.
+    executionModeNote: null as { flowId: number; mode: ExecutionMode; token: number } | null,
     // Incremented to ask RightActionCluster to retry a lost run status (Results' "Retry status").
     retryStatusRequest: 0,
 
@@ -355,6 +358,11 @@ export const useEditorStore = defineStore("editor", {
 
     requestRun() {
       this.runRequest += 1;
+    },
+
+    /** Tells the toolbar's own copy of the flow settings that the execution mode was saved elsewhere. */
+    noteExecutionMode(flowId: number, mode: ExecutionMode) {
+      this.executionModeNote = { flowId, mode, token: (this.executionModeNote?.token ?? 0) + 1 };
     },
 
     requestRetryStatus() {

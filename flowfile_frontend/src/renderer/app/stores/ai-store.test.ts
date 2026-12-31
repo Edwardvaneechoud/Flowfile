@@ -267,6 +267,7 @@ import { useAssistantAskStore } from "./assistant-ask-store";
 import { endSession } from "./sessionScoped";
 import { setAssistantHost, setAssistantRouter } from "../features/assistant/host";
 import { fakeAssistantHost } from "../__fixtures__/assistantHost";
+import { fakeStorage } from "../__fixtures__/mount";
 import type { AssistantTask } from "../api/assistant.api";
 import { chatTimeline } from "../features/ai/chatTimeline";
 import type { AgentEvent } from "./ai-agent-store";
@@ -4569,5 +4570,154 @@ describe("useAiStore - a follow-up while a proposal waits", () => {
     expect(mockSymbols.agentStoreStart).toHaveBeenCalledTimes(2);
     expect(mockSymbols.agentStoreStart.mock.calls[1][0].prompt).toBe("round it again");
     expect(mockSymbols.resumeAfterMessage).not.toHaveBeenCalled();
+  });
+});
+
+describe("useAiStore - run the flow", () => {
+  const routed = (flowRun: { run: boolean; mode: "Development" | "Performance" | null }) => ({
+    verdict: "chat",
+    kind: flowRun.run ? "run" : "mode",
+    confidence: 0.9,
+    reason: "",
+    flowRun,
+  });
+  let fake: ReturnType<typeof fakeAssistantHost>;
+
+  beforeEach(() => {
+    vi.stubGlobal("sessionStorage", fakeStorage());
+    fake = fakeAssistantHost({ routeName: "designer", flowId: 1, designerFlowId: 1 });
+    setAssistantHost(fake.host);
+    mockSymbols.routeMessage.mockResolvedValue(routed({ run: true, mode: null }));
+  });
+
+  afterEach(() => {
+    setAssistantHost(null);
+    vi.unstubAllGlobals();
+  });
+
+  it("asks before it runs the flow, with no model call, and runs nothing when denied", async () => {
+    const store = _withProvider();
+    await store.sendMessage("run the flow");
+
+    const offer = store.messages[1];
+    expect(offer).toMatchObject({ runOffer: true, runFlowId: 1, content: "Run this flow?" });
+    expect(offer.runMode).toBeUndefined();
+    expect(fake.commands).toEqual([]);
+    expect(mockSymbols.streamChat).not.toHaveBeenCalled();
+    expect(mockSymbols.agentStoreStart).not.toHaveBeenCalled();
+
+    await store.answerRunOffer(offer.id, "deny");
+    await store.answerRunOffer(offer.id, "once");
+    expect(fake.commands).toEqual([]);
+    expect(store.messages[1]).toMatchObject({
+      content: "The flow was not run.",
+      runOfferDone: true,
+    });
+  });
+
+  it("runs once when allowed once, and asks again for the next run", async () => {
+    const store = _withProvider();
+    await store.sendMessage("run the flow");
+    await store.answerRunOffer(store.messages[1].id, "once");
+    await store.answerRunOffer(store.messages[1].id, "once");
+    expect(fake.commands).toEqual([{ type: "runFlow", flowId: 1 }]);
+    expect(store.messages[1]).toMatchObject({
+      content: "The flow is running.",
+      runOfferDone: true,
+    });
+
+    await store.sendMessage("run it again");
+    expect(store.messages[3].runOfferDone).toBeUndefined();
+    expect(fake.commands).toHaveLength(1);
+  });
+
+  it("stops asking for a flow allowed for the session, and still asks for another flow", async () => {
+    const store = _withProvider();
+    await store.sendMessage("run the flow");
+    await store.answerRunOffer(store.messages[1].id, "flow");
+    expect(fake.commands).toEqual([{ type: "runFlow", flowId: 1 }]);
+
+    await store.sendMessage("run it again");
+    expect(store.messages[3]).toMatchObject({
+      content: "The flow is running.",
+      runOfferDone: true,
+    });
+    expect(fake.commands).toHaveLength(2);
+
+    store.setPageContext([{ kind: "flow", key: "flow:2", label: "This flow", flowId: 2 }]);
+    await store.sendMessage("run the flow");
+    expect(store.messages[5]).toMatchObject({ runFlowId: 2, content: "Run this flow?" });
+    expect(store.messages[5].runOfferDone).toBeUndefined();
+    expect(fake.commands).toHaveLength(2);
+  });
+
+  it("sets the mode the request named before the run it allows", async () => {
+    mockSymbols.routeMessage.mockResolvedValue(routed({ run: true, mode: "Development" }));
+    const store = _withProvider();
+    await store.sendMessage("run it in debug mode");
+    expect(store.messages[1]).toMatchObject({
+      runMode: "Development",
+      content: "Run this flow in Development mode? Then each step's data is kept to look at.",
+    });
+    expect(fake.commands).toEqual([]);
+
+    await store.answerRunOffer(store.messages[1].id, "once");
+    expect(fake.commands).toEqual([
+      { type: "setExecutionMode", flowId: 1, mode: "Development" },
+      { type: "runFlow", flowId: 1 },
+    ]);
+    expect(store.messages[1].content).toBe("The flow is running in Development mode.");
+  });
+
+  it("sets only the mode without asking and runs nothing", async () => {
+    mockSymbols.routeMessage.mockResolvedValue(routed({ run: false, mode: "Performance" }));
+    const store = _withProvider();
+    await store.sendMessage("switch to performance mode");
+    expect(fake.commands).toEqual([{ type: "setExecutionMode", flowId: 1, mode: "Performance" }]);
+    expect(store.messages[1].content).toBe(
+      "This flow now runs in Performance mode: no data is kept per step.",
+    );
+    expect(store.messages[1].runOffer).toBeUndefined();
+    expect(mockSymbols.streamChat).not.toHaveBeenCalled();
+  });
+
+  it("keeps the buttons and says why when the run did not start", async () => {
+    const store = _withProvider();
+    await store.sendMessage("run the flow");
+    fake.host.run = async () => {
+      throw new Error("The flow is running already.");
+    };
+    await store.answerRunOffer(store.messages[1].id, "once");
+    expect(store.streamError).toBe("The flow is running already.");
+    expect(store.messages[1]).toMatchObject({ content: "Run this flow?" });
+    expect(store.messages[1].runOfferDone).toBeUndefined();
+
+    mockSymbols.routeMessage.mockResolvedValue(routed({ run: false, mode: "Development" }));
+    await store.sendMessage("debug mode please");
+    expect(store.streamError).toBe("The flow is running already.");
+    expect(store.messages).toHaveLength(3);
+  });
+
+  it("offers no run and sets no mode while the on-device model is selected", async () => {
+    const store = _withProvider();
+    useAiSettingsStore().selectedProvider = "local";
+    await store.sendMessage("run the flow");
+    expect(store.messages.some((m) => m.runOffer)).toBe(false);
+    expect(fake.commands).toEqual([]);
+    expect(mockSymbols.streamChat).toHaveBeenCalledTimes(1);
+  });
+
+  it("follows a flow to its new id after a Save As, with what was allowed", async () => {
+    const store = _withProvider();
+    await store.sendMessage("run the flow");
+    await store.answerRunOffer(store.messages[1].id, "flow");
+    await store.sendMessage("run the flow");
+    store.rekeyFlow(1, 9);
+    expect(store.messages.map((m) => m.runFlowId)).toEqual([undefined, 9, undefined, 9]);
+
+    store.setPageContext([{ kind: "flow", key: "flow:9", label: "This flow", flowId: 9 }]);
+    await store.sendMessage("run it again");
+    expect(fake.commands.at(-1)).toEqual({ type: "runFlow", flowId: 9 });
+    expect(store.messages[5].runOfferDone).toBe(true);
   });
 });

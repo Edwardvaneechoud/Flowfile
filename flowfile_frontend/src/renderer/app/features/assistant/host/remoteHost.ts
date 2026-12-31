@@ -36,6 +36,8 @@ export const COMMAND_PLACE: Record<AssistantCommandType, "app" | "background" | 
   reloadFlow: "background",
   resetLayout: "background",
   undoLastChange: "background",
+  runFlow: "background",
+  setExecutionMode: "background",
   setNodeDescription: "background",
   notify: "background",
   revealAssistant: "here",

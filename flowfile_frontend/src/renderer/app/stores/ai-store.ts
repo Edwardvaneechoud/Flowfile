@@ -10,6 +10,7 @@ import {
   type ChatMessageBody,
   type AiVerdict,
   type RouteHistoryEntry,
+  type RoutedRun,
 } from "../api/ai.api";
 import {
   AssistantApi,
@@ -54,6 +55,12 @@ import {
 import { isAiMode, persistMode, seedMode } from "./ai-mode-persistence";
 import { isAssistantParked, onAssistantParking } from "../features/assistant/assistantParking";
 import { toPlainJson } from "../utils/structuredClone";
+import {
+  allowRuns,
+  forgetAllowedRuns,
+  rekeyAllowedRuns,
+  runsAllowed,
+} from "../features/ai/runPermission";
 import { aiStorageOwner } from "./aiStorageOwner";
 import { onSessionEnd } from "./sessionScoped";
 import {
@@ -99,6 +106,13 @@ import {
   UNDO_FAILED,
   REJECT_OFFER,
   REJECT_DONE,
+  runOfferText,
+  runStartedText,
+  modeSetText,
+  runRefusalText,
+  RUN_DENIED,
+  RUN_NOT_STARTED,
+  MODE_NOT_SAVED,
   SURE_REPLY,
   type ChatRole,
   type ChatMessage,
@@ -815,7 +829,9 @@ export const useAiStore = defineStore("ai", () => {
         m.buildFlowId = to;
       }
       if (m.undoFlowId === from) m.undoFlowId = to;
+      if (m.runFlowId === from) m.runFlowId = to;
     }
+    rekeyAllowedRuns(from, to);
     try {
       useAiDiffStore().rekeyFlow(from, to);
     } catch {
@@ -883,6 +899,7 @@ export const useAiStore = defineStore("ai", () => {
   /** The user changed: drop the chat in memory and show the next user's own, if they kept one. */
   const _resetForSession = (): void => {
     _dropSave();
+    forgetAllowedRuns();
     storageOwner = aiStorageOwner();
     followOff.value = false;
     findOff.value = false;
@@ -2205,6 +2222,10 @@ export const useAiStore = defineStore("ai", () => {
       }
       // core says it only with the page's flow in the row
       if (result?.undo && contextFlowId.value !== null) return _offerUndo();
+      // a run is the person's to allow; only the mode is set without asking. Never with the on-device model.
+      if (result?.flowRun && contextFlowId.value !== null && !settings.isLocalSelected) {
+        return _routedRun(result.flowRun);
+      }
       // A request for a custom node is asked about first; a "yes" right after that question builds it.
       if (result?.node) {
         const open = previous ? _openOffer(previous.id) : null;
@@ -2531,6 +2552,77 @@ export const useAiStore = defineStore("ai", () => {
       refuseSend(aiErrorText(err, UNDO_FAILED));
     } finally {
       undoing.value = false;
+    }
+  };
+
+  /** The app's answer to "run the flow" or "switch to development mode": no model is asked. A mode is
+   * set at once; a run is asked about first, unless the person allowed runs of this flow this session. */
+  const _routedRun = async (asked: RoutedRun): Promise<void> => {
+    const flowId = contextFlowId.value;
+    if (flowId === null) return;
+    if (!asked.run) {
+      if (asked.mode === null) return;
+      streamError.value = null;
+      try {
+        await host.run({ type: "setExecutionMode", flowId, mode: asked.mode });
+      } catch (err) {
+        return refuseSend(runRefusalText(err, MODE_NOT_SAVED));
+      }
+      messages.value.push({
+        id: nextMessageId(),
+        createdAt: Date.now(),
+        role: "assistant",
+        content: modeSetText(asked.mode),
+      });
+      return;
+    }
+    const offer: ChatMessage = {
+      id: nextMessageId(),
+      createdAt: Date.now(),
+      role: "assistant",
+      content: runOfferText(asked.mode ?? undefined),
+      runOffer: true,
+      runFlowId: flowId,
+      ...(asked.mode ? { runMode: asked.mode } : {}),
+    };
+    messages.value.push(offer);
+    if (runsAllowed(flowId)) await answerRunOffer(offer.id, "once");
+  };
+
+  // The run being started, so a second click does nothing.
+  const startingRun = ref(false);
+
+  /** A button of `_routedRun`'s question: `deny` runs nothing; `once` runs the flow as the toolbar's Run
+   * does, in the mode the request named; `flow` also stops the question for this flow until the
+   * session ends. The message then says what happened and keeps no button. */
+  const answerRunOffer = async (
+    messageId: number,
+    answer: "deny" | "once" | "flow",
+  ): Promise<void> => {
+    const offer = messages.value.find((m) => m.id === messageId);
+    if (!offer?.runOffer || offer.runOfferDone || startingRun.value) return;
+    const flowId = offer.runFlowId;
+    if (flowId === undefined) return;
+    if (answer === "deny") {
+      offer.content = RUN_DENIED;
+      offer.runOfferDone = true;
+      return;
+    }
+    startingRun.value = true;
+    streamError.value = null;
+    try {
+      if (answer === "flow") allowRuns(flowId);
+      if (offer.runMode) {
+        await host.run({ type: "setExecutionMode", flowId, mode: offer.runMode });
+      }
+      await host.run({ type: "runFlow", flowId });
+      offer.content = runStartedText(offer.runMode);
+      offer.runOfferDone = true;
+    } catch (err) {
+      // the buttons stay, so it can be tried again
+      refuseSend(runRefusalText(err, RUN_NOT_STARTED));
+    } finally {
+      startingRun.value = false;
     }
   };
 
@@ -2888,6 +2980,8 @@ export const useAiStore = defineStore("ai", () => {
     canBuildFrom,
     buildInstead,
     takeBack,
+    answerRunOffer,
+    startingRun,
     undoing,
     fixContext,
     waitingNote,

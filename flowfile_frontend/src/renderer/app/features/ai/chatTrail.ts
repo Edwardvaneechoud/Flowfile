@@ -2,6 +2,7 @@
 import type { AiVerdict } from "../../api/ai.api";
 import type { AssistantTask } from "../../api/assistant.api";
 import type { PageRefKind } from "../../services/aiStreamClient";
+import type { ExecutionMode } from "../../types/flow.types";
 import { answeredFromNames } from "../assistant/answerCard";
 import type { Sent } from "./frame/sentLine";
 
@@ -93,6 +94,12 @@ export interface ChatMessage {
   undoFlowId?: number;
   undoDiffId?: string;
   undoOfferDone?: boolean;
+  /** The app's question whether it may run a flow, after setting `runMode` when the request named a
+   * mode, and that flow's id. Stored, with `runOfferDone` once it was answered. */
+  runOffer?: boolean;
+  runFlowId?: number;
+  runMode?: ExecutionMode;
+  runOfferDone?: boolean;
   /** A reply the router was not sure should be one: it offers "Build this instead". Not stored. */
   mayBuild?: boolean;
   /** A reply whose request carried a reply written with data values, which it may repeat: later
@@ -142,6 +149,31 @@ export const UNDO_FAILED =
   "The last change could not be undone. Try again, or use Undo in the toolbar.";
 export const REJECT_OFFER = "This change is not applied yet. Reject it?";
 export const REJECT_DONE = "Rejected.";
+// What each execution mode keeps, as the Results panel says it.
+const MODE_KEEPS: Record<ExecutionMode, string> = {
+  Development: "each step's data is kept to look at",
+  Performance: "no data is kept per step",
+};
+/** What the app asks for "run the flow", before any of its buttons was pressed. */
+export const runOfferText = (mode?: ExecutionMode): string =>
+  mode ? `Run this flow in ${mode} mode? Then ${MODE_KEEPS[mode]}.` : "Run this flow?";
+/** What the offer says once the run started. */
+export const runStartedText = (mode?: ExecutionMode): string =>
+  mode ? `The flow is running in ${mode} mode.` : "The flow is running.";
+export const RUN_DENIED = "The flow was not run.";
+/** What the app says once it set the mode a message ordered. */
+export const modeSetText = (mode: ExecutionMode): string =>
+  `This flow now runs in ${mode} mode: ${MODE_KEEPS[mode]}.`;
+// What the window showing the app answers when it cannot run a flow or set its mode.
+export const FLOW_NOT_IN_DESIGNER = "That flow is not open in the Designer.";
+export const FLOW_ALREADY_RUNNING = "The flow is running already.";
+export const RUN_NOT_STARTED = "The run did not start. Try again, or use Run in the toolbar.";
+export const MODE_NOT_SAVED =
+  "The execution mode could not be changed. Try again, or change it under Flow settings.";
+const RUN_REFUSALS = [FLOW_NOT_IN_DESIGNER, FLOW_ALREADY_RUNNING, RUN_NOT_STARTED, MODE_NOT_SAVED];
+/** The window's own sentence for a run or a mode change it refused; `fallback` for anything else. */
+export const runRefusalText = (err: unknown, fallback: string): string =>
+  err instanceof Error && RUN_REFUSALS.includes(err.message) ? err.message : fallback;
 // Below this the router's own pick of a written reply counts as a guess.
 export const SURE_REPLY = 0.7;
 export const NEW_FLOW_NOT_OPENED =
