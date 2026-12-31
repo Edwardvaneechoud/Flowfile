@@ -13,7 +13,7 @@ import json
 import logging
 import os
 import re
-from collections.abc import Callable, Iterator
+from collections.abc import AsyncIterator, Callable, Iterator
 from contextlib import aclosing, contextmanager
 from pathlib import Path
 from typing import Any, Literal
@@ -160,7 +160,39 @@ from shared.rest_api.fetch import RestApiRequestError, first_request
 from shared.snowflake_auth import AUTH_METHODS, AUTH_OAUTH, SnowflakeAuthError, normalize_account
 from shared.storage_config import registered_flow_path, require_flow_in_storage, storage
 
-router = APIRouter(dependencies=[Depends(get_current_active_user)])
+
+@contextmanager
+def _editor_call_for(user_id: int) -> Iterator[None]:
+    """The block of an editor call made for ``user_id``: a schema prediction, a preview, its statistics or export, an
+    edit, a cancel or a close.
+
+    On a server joined with keys of its own, each call to a server of the hub inside it carries the token minted with
+    that person's own sign-in through the hub (``acting_for``), as their runs do. A call refused because
+    they have no such sign-in answers 403 with the sentence that says to sign in through the hub again, never a 500;
+    a prediction the server refused shows that sentence as the node's ``prediction_warning``. Elsewhere nothing reads
+    the person, and the block changes nothing.
+    """
+    with compute_registry.acting_for(user_id):
+        try:
+            yield
+        except Exception as e:
+            sentence = compute_registry.refusal(e)
+            if sentence is None:
+                raise
+            raise HTTPException(403, sentence) from None
+
+
+async def editor_call(current_user=Depends(get_current_active_user)) -> AsyncIterator[None]:
+    """The dependency that makes a route an editor call of the person signed in (``_editor_call_for``).
+
+    Every route of ``router`` has it; a route elsewhere that edits an open flow names it itself. Async, so the person
+    is set in the request's own context, which a sync route's thread copies.
+    """
+    with _editor_call_for(current_user.id):
+        yield
+
+
+router = APIRouter(dependencies=[Depends(editor_call)])
 
 _MANAGED_FLOW_STEM_DISALLOWED_RE = re.compile(r"[^A-Za-z0-9_-]+")
 """Characters a managed flow filename may not hold (``resolve_managed_flow_path``'s allowlist), slugged to ``_``."""
@@ -472,26 +504,6 @@ async def trigger_fetch_node_data(
     return RunStartedResponse(
         content={"message": "Data started", "flow_id": flow_id, "node_id": node_id}, status_code=status.HTTP_200_OK
     )
-
-
-@contextmanager
-def _editor_call_for(user_id: int) -> Iterator[None]:
-    """The block of an editor call made for ``user_id``: a schema prediction, a preview, its statistics or export.
-
-    On a server joined with keys of its own, each call to a server of the hub inside it carries the token minted with
-    that person's own sign-in through the hub (``acting_for``), as their runs do. A call refused because
-    they have no such sign-in answers 403 with the sentence that says to sign in through the hub again, never a 500;
-    a prediction the server refused shows that sentence as the node's ``prediction_warning``. Elsewhere nothing reads
-    the person, and the block changes nothing.
-    """
-    with compute_registry.acting_for(user_id):
-        try:
-            yield
-        except Exception as e:
-            sentence = compute_registry.refusal(e)
-            if sentence is None:
-                raise
-            raise HTTPException(403, sentence) from None
 
 
 def _fetch_for(user_id: int, flow, node_id: int, **kwargs) -> None:

@@ -27,6 +27,7 @@ from flowfile_core.flowfile.user_defined.registry import (
 from flowfile_core.routes.custom_node_mounts import require_admin
 from flowfile_core.routes.routes import (
     edit_flow,
+    editor_call,
     get_flow_or_404,
     keep_server_owned_layout,
     require_settings_unchanged,
@@ -190,7 +191,12 @@ def get_simple_custom_object(flow_id: int, node_id: int, current_user=Depends(ge
     return schema
 
 
-@router.post("/update_user_defined_node", tags=["transform"], response_model=OperationResponse)
+@router.post(
+    "/update_user_defined_node",
+    tags=["transform"],
+    response_model=OperationResponse,
+    dependencies=[Depends(editor_call)],
+)
 def update_user_defined_node(
     input_data: dict[str, Any], node_type: str, current_user=Depends(get_current_active_user)
 ) -> OperationResponse:
@@ -407,7 +413,9 @@ def preview_custom_node(
         raise HTTPException(status_code=422, detail=f"Cannot generate node source: {e}") from e
 
 
-@router.post("/dry-run", summary="Run a candidate custom node against sample inputs")
+@router.post(
+    "/dry-run", summary="Run a candidate custom node against sample inputs", dependencies=[Depends(editor_call)]
+)
 def dry_run_custom_node(request: DryRunRequest, current_user=Depends(require_admin)) -> DryRunResponse:
     """Execute a candidate node in the worker against bounded sample inputs.
 
