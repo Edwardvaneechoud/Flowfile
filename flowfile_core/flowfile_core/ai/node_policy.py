@@ -57,7 +57,7 @@ _CLASS_OF_TYPE: dict[str, str] = {
             "text_to_rows", "graph_solver", "explode_hierarchy", "join", "cross_join", "fuzzy_match", "record_count",
             "explore_data", "union", "gate", "wait_for", "evaluate_model", "flow_output", "api_response",
             "geo_create_points", "geo_buffer", "geo_spatial_info", "geo_distance", "geo_spatial_match",
-            "geo_find_nearest",
+            "geo_find_nearest", "geo_generalize", "geo_spatial_process", "geo_build_shapes", "geo_make_grid",
         ),
         "transform",
     ),

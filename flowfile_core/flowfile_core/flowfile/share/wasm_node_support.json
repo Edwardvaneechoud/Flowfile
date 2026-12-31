@@ -97,6 +97,11 @@
       "wasm_type": "geo_buffer",
       "docs_anchor": "buffer"
     },
+    "geo_build_shapes": {
+      "tier": "locked",
+      "wasm_type": "geo_build_shapes",
+      "docs_anchor": "build-shapes"
+    },
     "geo_create_points": {
       "tier": "locked",
       "wasm_type": "geo_create_points",
@@ -112,6 +117,16 @@
       "wasm_type": "geo_find_nearest",
       "docs_anchor": "find-nearest"
     },
+    "geo_generalize": {
+      "tier": "locked",
+      "wasm_type": "geo_generalize",
+      "docs_anchor": "generalize"
+    },
+    "geo_make_grid": {
+      "tier": "locked",
+      "wasm_type": "geo_make_grid",
+      "docs_anchor": "make-grid"
+    },
     "geo_spatial_info": {
       "tier": "locked",
       "wasm_type": "geo_spatial_info",
@@ -121,6 +136,11 @@
       "tier": "locked",
       "wasm_type": "geo_spatial_match",
       "docs_anchor": "spatial-match"
+    },
+    "geo_spatial_process": {
+      "tier": "locked",
+      "wasm_type": "geo_spatial_process",
+      "docs_anchor": "spatial-process"
     },
     "google_analytics_reader": {
       "tier": "locked",
@@ -287,7 +307,7 @@
   },
   "counts": {
     "supported": 24,
-    "locked": 23,
+    "locked": 27,
     "absent": 10
   }
 }

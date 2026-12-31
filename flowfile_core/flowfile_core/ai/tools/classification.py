@@ -64,13 +64,17 @@ _NODE_CLASS_MAP: Final[dict[str, NodeClass]] = {
     "graph_solver": "dynamic",
     # Unlike graph_solver, the output columns are fixed per output_detail.
     "explode_hierarchy": "static",
-    # Lazy plans built from the settings and the input schemas; geo_spatial_match predicts output-0.
+    # Lazy plans built from the settings and the input schemas; geo_spatial_match and geo_find_nearest predict output-0.
     "geo_create_points": "static",
     "geo_buffer": "static",
     "geo_spatial_info": "static",
     "geo_distance": "static",
     "geo_spatial_match": "static",
     "geo_find_nearest": "static",
+    "geo_generalize": "static",
+    "geo_spatial_process": "static",
+    "geo_build_shapes": "static",
+    "geo_make_grid": "static",
     "python_script": "dynamic",
     "polars_code": "dynamic",
     # sql_query has a schema_callback (add_sql_query) that resolves the output

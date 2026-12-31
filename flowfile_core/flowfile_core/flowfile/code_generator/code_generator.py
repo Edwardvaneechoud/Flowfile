@@ -39,13 +39,13 @@ from flowfile_core.flowfile.code_generator.param_codegen import (
     restore_sentinels_to_refs,
 )
 from flowfile_core.flowfile.code_generator.spatial_handlers import (
-    SPATIAL_MATCH_OUTPUTS,
     SpatialFlowFrameHandlersMixin,
     SpatialHandlersMixin,
 )
 from flowfile_core.flowfile.code_generator.transform_handlers import TransformHandlersMixin
 from flowfile_core.flowfile.flow_data_engine.flow_file_column.main import FlowfileColumn
 from flowfile_core.flowfile.flow_data_engine.flow_file_column.utils import cast_str_to_polars_type
+from flowfile_core.flowfile.flow_data_engine.geospatial import MATCH_OUTPUTS
 from flowfile_core.flowfile.flow_data_engine.hierarchy import (
     HIERARCHY_OUTPUT_ALIAS,
     INTEGER_NODE_ID_BITS,
@@ -512,6 +512,10 @@ NODE_TYPE_VAR_LABEL: dict[str, str] = {
     "geo_distance": "with_distance",
     "geo_spatial_match": "spatial_match",
     "geo_find_nearest": "nearest",
+    "geo_generalize": "generalized",
+    "geo_spatial_process": "processed",
+    "geo_build_shapes": "shapes",
+    "geo_make_grid": "grid",
     "window_functions": "windowed",
     "train_model": "trained",
     "apply_model": "scored",
@@ -2571,8 +2575,8 @@ class FlowGraphToFlowFrameConverter(SpatialFlowFrameHandlersMixin, NativeHandler
             suffixes = [split.name for split in getattr(self._settings_for(node), "splits", None) or []]
             if self._is_filter_split(node):
                 rename[f"_filter_{em.node_id}_pred"], suffixes = f"{label}_pred", ["pass", "fail"]
-            if node.node_type == "geo_spatial_match":
-                suffixes = list(SPATIAL_MATCH_OUTPUTS)
+            if node.node_type in ("geo_spatial_match", "geo_find_nearest"):
+                suffixes = list(MATCH_OUTPUTS)
             for name in [em.var_name, *(f"{prefix}_{suffix}" for suffix in suffixes)]:
                 if name == prefix or name.startswith(f"{prefix}_"):
                     rename[name] = label + name[len(prefix) :]
