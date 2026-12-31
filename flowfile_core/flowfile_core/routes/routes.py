@@ -149,6 +149,7 @@ from flowfile_core.run_lock import get_flow_run_lock
 from flowfile_core.schemas import input_schema, output_model, schemas, transform_schema
 from flowfile_core.schemas.analysis_schemas import graphic_walker_schemas as gs_schemas
 from flowfile_core.schemas.catalog_schema import VisualizationComputeResponse, VisualizationFieldsResponse
+from flowfile_core.schemas.flow_description import clean_flow_description
 from flowfile_core.schemas.history_schema import HistoryActionType, HistoryState, OperationResponse, UndoRedoResult
 from flowfile_core.secret_manager import credential_sources
 from flowfile_core.secret_manager.secret_manager import decrypt_secret
@@ -380,7 +381,7 @@ def register_flow(flow_data: schemas.FlowSettings, current_user=Depends(get_curr
     """Registers a new flow session with the application for the current user.
 
     The settings ``/flow_settings`` keeps server-owned start from their defaults here, whatever was posted; only the
-    name, path and save location are taken (the paths checked on a server).
+    name, description, path and save location are taken (the paths checked on a server).
 
     Args:
         flow_data: The `FlowSettings` for the new flow.
@@ -389,12 +390,17 @@ def register_flow(flow_data: schemas.FlowSettings, current_user=Depends(get_curr
         The ID of the newly registered flow.
     """
     user_id = current_user.id if current_user else None
+    if flow_data.description is not None:
+        try:
+            flow_data = flow_data.model_copy(update={"description": clean_flow_description(flow_data.description)})
+        except ValueError as e:
+            raise HTTPException(422, str(e)) from None
     fields = schemas.FlowSettings.model_fields
     flow_data = flow_data.model_copy(
         update={
             name: fields[name].get_default(call_default_factory=True)
             for name in _SERVER_OWNED_FLOW_SETTINGS
-            if name not in ("name", "path", "save_location")
+            if name not in ("name", "description", "path", "save_location")
         }
     )
     if is_server_mode():
@@ -1951,6 +1957,30 @@ def rename_flow(body: RenameFlowInput, current_user=Depends(get_current_active_u
     return response
 
 
+class FlowDescriptionInput(BaseModel):
+    flow_id: int
+    description: str
+
+
+@router.post("/editor/flow_description/", tags=["editor"], response_model=schemas.FlowSettingsResponse)
+def set_flow_description(
+    body: FlowDescriptionInput, current_user=Depends(get_current_active_user)
+) -> schemas.FlowSettingsResponse:
+    """Sets the open flow's description as one undo step; an empty text clears it.
+
+    Nothing is saved: the flow is changed until its next save, which writes the file and copies the description to
+    the flow's catalog registration.
+    """
+    flow = get_flow_or_404(body.flow_id, current_user)
+    try:
+        description = clean_flow_description(body.description)
+    except ValueError as e:
+        raise HTTPException(422, str(e)) from None
+    with flow.transaction("Edit flow description", HistoryActionType.UPDATE_SETTINGS):
+        flow.flow_settings.description = description
+    return _with_display_name(flow_file_handler.get_flow_info_with_runtime(body.flow_id))
+
+
 def _history_step(flow_id: int, current_user, step: Callable[[Any], UndoRedoResult]) -> UndoRedoResult:
     """Undo or redo on an idle flow. Not edit_flow: an outer transaction would record the restore as a step."""
     flow = get_flow_or_404(flow_id, current_user)
@@ -3248,6 +3278,7 @@ _SERVER_OWNED_FLOW_SETTINGS = (
     "save_location",
     "source_registration_id",
     "hub_origin",
+    "description",
     "modified_on",
     "is_running",
     "is_canceled",
@@ -3259,10 +3290,10 @@ _SERVER_OWNED_FLOW_SETTINGS = (
 def update_flow_settings(flow_settings: schemas.FlowSettings, current_user=Depends(get_current_active_user)):
     """Updates the user-editable settings of a flow.
 
-    Identity (name, path, save location, catalog registration), run state and history
-    tracking stay server-owned: renames, saves and runs have their own routes, and the
-    settings form posts back whatever copy it last fetched. Flow settings are outside
-    the undo scope, so this records no step; it runs as a transaction to serialize with
+    Identity (name, path, save location, catalog registration), the description, run state
+    and history tracking stay server-owned: renames, descriptions, saves and runs have their
+    own routes, and the settings form posts back whatever copy it last fetched. The rest is
+    outside the undo scope, so this records no step; it runs as a transaction to serialize with
     graph edits and refresh the dirty flag. In a process that serves, the execution location
     is normalised as a loaded file's is (``schemas.loaded_execution_location``), so with
     ``FLOWFILE_COMPUTE_PROTOCOL`` on a posted ``local`` or ``remote`` is stored as ``auto``.

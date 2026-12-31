@@ -827,6 +827,10 @@ class SubflowModuleConverter(FlowGraphToProjectConverter):
             signature = ", ".join(input_args)
         return f"def {self.function_name}({signature}) -> dict[str, ff.FlowFrame]:"
 
+    def _description_lines(self, body: list[str]) -> list[str]:
+        """Nothing: the module builds on the calling flow's graph, whose description is its own."""
+        return []
+
     def _append_module_epilogue(self, lines: list[str]) -> None:
         lines.append("")
 

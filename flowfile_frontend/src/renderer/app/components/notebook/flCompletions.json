@@ -735,7 +735,7 @@
     {
       "name": "register_flow",
       "kind": "function",
-      "signature": "(flow_or_frame, *, name, schema=None, overwrite=False)",
+      "signature": "(flow_or_frame, *, name, schema=None, overwrite=False, description=None)",
       "doc_first_line": "Save a flow as a YAML file and register it in the catalog under ``name``; return its ``FlowRef``."
     },
     {
@@ -773,6 +773,12 @@
       "kind": "function",
       "signature": "(source, *, flow_graph=None, connection_name=None, scan_mode=None, description=None, output_field_config=None)",
       "doc_first_line": ""
+    },
+    {
+      "name": "set_flow_description",
+      "kind": "function",
+      "signature": "(flow, text)",
+      "doc_first_line": "Set the flow's description, saved in its file and shown in the catalog."
     },
     {
       "name": "set_flow_parameter",

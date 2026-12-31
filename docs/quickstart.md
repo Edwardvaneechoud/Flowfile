@@ -41,7 +41,7 @@ The pipeline: **read → drop duplicates → filter → group by**.
 
 1. Run `flowfile run ui` and click **New flow** (later, the **+** after the flow tabs).
 2. Save it under a name (for example `sales_analysis`).
-3. Open **Flow settings** (the sliders icon, top right) and set the options below.
+3. Open **Flow settings** (the sliders icon in the toolbar) and set the options below.
 
 !!! tip "See your data at every step"
     These flow settings give a data preview for every node:
@@ -50,7 +50,7 @@ The pipeline: **read → drop duplicates → filter → group by**.
     - **Execution location:** Auto (default worker)
     - **Show details during execution:** on
 
-    ![Flow Settings for step-by-step previews: Execution Mode Development, Execution location Auto (default worker), Show details during execution ticked, Parallel workers 4](assets/images/quickstart/flow_settings.png){ width="480px" }
+    ![Flow Settings for step-by-step previews: Description, Execution Mode Development, Execution location Auto (default worker), Show details during execution ticked, Parallel workers 4](assets/images/quickstart/flow_settings.png){ width="480px" }
 
 <details markdown="1">
 <summary>See it: the empty flow</summary>

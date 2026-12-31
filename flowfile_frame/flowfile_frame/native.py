@@ -889,7 +889,8 @@ def merge_frames(frames: Sequence[FlowFrame]) -> FlowGraph:
 
     Merges only when the frames live on graphs with different flow ids; each passed frame is
     then remapped in place (``node_id`` and ``flow_graph``). Other handles on the old graphs
-    go stale. The merge carries deferred seeds, so it never executes a deferred node.
+    go stale. The merge carries deferred seeds, so it never executes a deferred node, and keeps
+    the first graph's flow description that holds text.
     """
     unique_graphs: list[FlowGraph] = []
     seen_flow_ids: set[int] = set()
@@ -910,6 +911,8 @@ def merge_frames(frames: Sequence[FlowFrame]) -> FlowGraph:
         combined_graph, node_mappings = combine_flow_graphs_with_mapping(*unique_graphs)
     except HTTPException as exc:
         raise NativeNodeError(str(exc.detail)) from exc
+    described = next((graph for graph in unique_graphs if graph.flow_settings.description), unique_graphs[0])
+    combined_graph.flow_settings.description = described.flow_settings.description
     rebind_groups(unique_graphs, combined_graph, _create_group_id_mapping(tuple(unique_graphs)))
     for frame in frames:
         if frame.flow_graph is combined_graph:

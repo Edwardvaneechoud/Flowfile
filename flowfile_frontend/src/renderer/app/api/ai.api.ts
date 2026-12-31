@@ -379,6 +379,37 @@ export const codeHelp = async (
   }
 };
 
+// A flow's description: POST /ai/flow_description drafts it from the flow's steps; core stores nothing.
+
+/** `surface` in the AI settings, and core's record kind. */
+export const FLOW_DESCRIPTION_SURFACE = "flow_description";
+
+/** The flow a draft is written from: one open in the designer, or a registration's saved file. */
+export type DraftSource = { flowId: number } | { registrationId: number };
+
+export const draftFlowDescription = async (
+  body: { from: DraftSource; provider?: string | null; model?: string | null },
+  signal?: AbortSignal,
+): Promise<string> => {
+  try {
+    const { data } = await axios.post<{ description: string }>(
+      "/ai/flow_description",
+      {
+        ...("flowId" in body.from
+          ? { flow_id: body.from.flowId }
+          : { registration_id: body.from.registrationId }),
+        provider: body.provider ?? null,
+        model: body.model ?? null,
+      },
+      { signal },
+    );
+    return data.description;
+  } catch (error) {
+    if (isAiDisabledError(error)) throw new AiDisabledError();
+    throw error;
+  }
+};
+
 // Chart generation: POST /ai/generate_chart, a prompt for a catalog table → a chart request.
 
 /** The provider and model a route reports it answered with, when it reports them. */

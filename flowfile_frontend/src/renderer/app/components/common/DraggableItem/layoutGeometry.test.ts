@@ -48,6 +48,45 @@ const intentWith = (cfg: PanelConfig, patch: Partial<PanelIntent>): PanelIntent 
   ...patch,
 });
 
+describe("a left-docked panel beside the palette", () => {
+  const aboutCfg = (left: number, bottom: number): PanelConfig => ({
+    defaultDock: "left",
+    h: { behaviour: "fixed", defaultSize: 340, defaultOffset: 0 },
+    v: { behaviour: "fill", defaultSize: null, defaultOffset: 0 },
+    insets: { left, bottom },
+  });
+  const layout = (cfg: PanelConfig, bounds = container, intent = defaultIntent(cfg)) =>
+    computeLayout(intent, cfg, bounds, false);
+
+  it("starts at the palette's edge and ends at the bottom dock's", () => {
+    expect(layout(aboutCfg(230, 225))).toEqual({ left: 230, top: 0, width: 340, height: 675 });
+    expect(layout(aboutCfg(300, 0))).toEqual({ left: 300, top: 0, width: 340, height: 900 });
+  });
+
+  it("keeps following both after its own width was changed", () => {
+    const cfg = aboutCfg(230, 225);
+    const resized = intentFromRect(
+      { left: 230, top: 0, width: 420, height: 675 },
+      "left",
+      cfg,
+      container,
+    );
+    expect(layout(aboutCfg(280, 0), container, resized)).toEqual({
+      left: 280,
+      top: 0,
+      width: 420,
+      height: 900,
+    });
+  });
+
+  it("gives up width, not the palette, on a narrow canvas", () => {
+    expect(layout(aboutCfg(230, 0), { width: 480, height: 900 })).toMatchObject({
+      left: 230,
+      width: 250,
+    });
+  });
+});
+
 describe("isContainerUsable", () => {
   it("rejects zero, tiny, and non-finite bounds", () => {
     expect(isContainerUsable({ width: 0, height: 0 })).toBe(false);

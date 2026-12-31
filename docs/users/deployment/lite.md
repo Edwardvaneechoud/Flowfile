@@ -112,6 +112,8 @@ is ready.
 - The flow's structure and node settings travel. Small text inputs (under 5 MB)
   pasted or loaded in Lite travel too; links minted from the full app carry the
   flow only.
+- A flow's [description](../visual-editor/building-flows.md#describe-a-flow) travels too, so anyone
+  with the link can read it.
 - Inputs that read from a public URL re-download on open — this is the best way to
   share a flow *with* its data.
 - Local files never travel; recipients are prompted to supply them.

@@ -10,9 +10,10 @@ person may read is named under its schema, one kept back whole left out; a table
 columns however old; a table only named there that a reply names in full becomes a chosen source.
 The names keep to their caps; a name holding more words of the question comes first; with a flow open the other tables
 of its schemas take turns with the search's hits.
-The registered flows the person may use are named under their schema and the few that fit the question are listed with
-what they read and write, a kept-back column's name in a flow's name masked; a reply names a flow between backticks or
-quotes, which marks it chosen, also one only named on a ``flows:`` line.
+The registered flows the person may use are named under their schema and the few that fit the question, by their name
+and the summary of their description, are listed with that summary and what they read and write, a kept-back column's
+name in a flow's name masked; a reply names a flow between backticks or quotes, which marks it chosen, also one only
+named on a ``flows:`` line.
 A virtual table is listed and marked as one, under its schema and with its columns, never a column whose name is kept
 back in another table; its producer flow is said to write it, a reply naming it gets a source marked virtual, and the
 finder's candidates leave it out."""
@@ -39,6 +40,7 @@ from flowfile_core.database.connection import get_db_context
 from flowfile_core.database.models import AssistantTask, CatalogTable, CatalogTableReadLink, FlowRegistration
 from flowfile_core.flowfile.flow_graph import FlowGraph
 from flowfile_core.schemas import input_schema, schemas
+from flowfile_core.schemas.flow_description import flow_summary
 from tests.semantic.world import add_table, build_world, drop_world, say
 
 FLOW_ID = 9_741
@@ -624,6 +626,93 @@ def test_flows_fit_by_name_then_by_the_tables_listed_then_any_table_then_the_new
     fitting = catalog_context._fitting_flows(flows, words, {5}, 5)
 
     assert [f.id for f in fitting] == [4, 5, 3, 2, 1]
+
+
+def test_flows_fit_by_the_words_their_name_and_summary_hold_between_them_and_on_a_tie_by_the_name():
+    from datetime import datetime
+    from types import SimpleNamespace
+
+    def flow(flow_id: int, name: str, written=()):
+        tables = [SimpleNamespace(id=i) for i in written]
+        when = datetime(2026, 1, flow_id)
+        return SimpleNamespace(id=flow_id, name=name, tables_read=[], tables_produced=tables, updated_at=when)
+
+    flows = [
+        flow(1, "load 7"),
+        flow(2, "customer report"),
+        flow(3, "churn report"),
+        flow(4, "export", written=[5]),
+        flow(5, "weekly job"),
+        flow(6, "my flow"),
+        flow(7, "import"),
+    ]
+    summaries = {
+        1: "Customers per region with their churn.",
+        2: "Churn per month.",
+        3: "Churn, churn and more churn.",
+        5: "This flow lists churn. Use it to answer questions.",
+        6: "A flow to use for each question.",
+        7: None,
+    }
+    words = catalog_context._question_words("Which flow should I use to answer a question on customer churn by region?")
+
+    fitting = catalog_context._fitting_flows(flows, words, {5}, 7, summaries)
+
+    # three words in the summary, two across both, one in the name, one in the summary, then a listed table
+    assert [f.id for f in fitting] == [1, 2, 3, 5, 4, 7, 6]
+    assert [f.id for f in catalog_context._fitting_flows(flows, words, {5}, 1, summaries)] == [1]
+
+
+def test_a_flow_is_found_by_its_summary_which_goes_alone_and_not_by_one_that_names_a_kept_column(
+    client, world, register_flow, monkeypatch
+):
+    monkeypatch.setattr(chat_routes, "resolve", lambda *_a, **_k: _Recording())
+    monkeypatch.setattr(catalog_context, "MAX_FLOWS", 2)
+    say(world.field("orders", "card_number"), "confidentiality", "restricted")
+    lapsed = register_flow(
+        "load 7",
+        world.sales_id,
+        description="# Lapsed\n\nFinds **customers** who quit\nordering zirconium.\n\n- Reads the DETAILCANARY rows.",
+    )
+    register_flow("load 8", world.sales_id, description="Quit ordering zirconium, per card\\_number.\n\nMore.")
+    for name in ("job a", "job b"):
+        register_flow(name, world.sales_id, writes=[world.orders_id] if name == "job a" else [])
+
+    question = "Which flow should I use to see who quit ordering zirconium?"
+    done = _chat(client, question, catalog=True)
+    block = _block(_messages(client, question, catalog=True))
+
+    fitting = _flows_listed(block)
+    listed = [line for line in fitting.splitlines() if line.startswith("- ")]
+    assert "whose name or description holds words of the question first" in block
+    assert listed[0] == f'- "load 7" in {world.catalog}.sales: Finds customers who quit ordering zirconium.'
+    assert len(listed) == 2 and not any("load 8" in line for line in listed)
+    assert "DETAILCANARY" not in block and "card" not in fitting
+    assert next(s["id"] for s in done["sent"]["sources"] if s["kind"] == "flow") == lapsed
+
+
+def test_a_kept_name_with_underscores_around_it_withholds_the_summary():
+    from types import SimpleNamespace
+
+    kept = SimpleNamespace(names={"__salary__"}, complete=True)
+
+    def sent(text: str) -> str | None:
+        flow = SimpleNamespace(description=text, summary=flow_summary(text))
+        return catalog_context._summary(flow, kept)
+
+    assert sent("Averages __salary__ per team.") is None
+    assert sent("Averages __pay__ per team.\n\nReads __salary__.") == "Averages pay per team."
+    assert sent("") is None
+
+
+def test_the_catalogs_rules_say_which_flow_to_name_for_a_question_and_that_none_may_fit(client, open_flow, monkeypatch):
+    monkeypatch.setattr(chat_routes, "resolve", lambda *_a, **_k: _Recording())
+    question = "Which flow should I use to see who stopped ordering?"
+    for extra in ({}, {"flow_id": open_flow}):
+        system = _messages(client, question, catalog=True, **extra)[0]["content"]
+        rules = " ".join(system.split())
+        assert "When the person asks which flow to use, run or open for a question, a task or advice" in rules
+        assert "When no listed flow fits what they want, say so in one sentence" in rules
 
 
 def _add_virtual_table(world, schema_id: int, name: str, columns: list[tuple[str, str]], producer: int | None) -> int:

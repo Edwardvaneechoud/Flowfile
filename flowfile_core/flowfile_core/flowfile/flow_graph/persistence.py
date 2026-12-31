@@ -11,6 +11,7 @@ from flowfile_core.catalog import CatalogService
 from flowfile_core.catalog.repository import SQLAlchemyCatalogRepository
 from flowfile_core.configs import logger
 from flowfile_core.database.connection import get_db_context
+from flowfile_core.flowfile import flow_description
 from flowfile_core.flowfile.flow_graph._base import GraphMixinBase
 from flowfile_core.flowfile.graph_tree.graph_tree import render_flow
 from flowfile_core.schemas import schemas
@@ -28,6 +29,13 @@ def represent_list_json(dumper, data):
 
 
 yaml.add_representer(list, represent_list_json)
+
+
+def flow_document_text(data: dict, suffix: str) -> str:
+    """A flow document as its file holds it: JSON for ``.json``, YAML for any other suffix."""
+    if suffix.lower() == ".json":
+        return json.dumps(data, indent=2, ensure_ascii=False)
+    return yaml.dump(data, default_flow_style=False, sort_keys=False, allow_unicode=True)
 
 
 def _kept_elsewhere_table_ids(db, readers) -> set[int]:
@@ -162,7 +170,7 @@ class PersistenceMixin(GraphMixinBase):
                 self.flow_settings.name = new_name
 
     def save_flow(self, flow_path: str):
-        """Saves the current state of the flow graph to a file.
+        """Saves the current state of the flow graph to a file, and copies its description to its catalog row.
 
         Supports multiple formats based on file extension:
         - .yaml / .yml: New YAML format
@@ -183,29 +191,18 @@ class PersistenceMixin(GraphMixinBase):
         self._handle_flow_renaming(new_flow_name, path)
         self.flow_settings.modified_on = datetime.datetime.now().timestamp()
         self._validate_registration_ownership(flow_path)
+        flow_description.adopt_registered_description(self, flow_path)
         try:
             if suffix == ".flowfile":
                 raise DeprecationWarning(
                     "The .flowfile format is deprecated. Please use .yaml or .json formats.\n\n"
                     "Or stay on.1 if you still need .flowfile support.\n\n"
                 )
-            elif suffix in (".yaml", ".yml"):
-                flowfile_data = self.get_flowfile_data()
-                data = flowfile_data.model_dump(mode="json")
-                with open(flow_path, "w", encoding="utf-8") as f:
-                    yaml.dump(data, f, default_flow_style=False, sort_keys=False, allow_unicode=True)
-            elif suffix == ".json":
-                flowfile_data = self.get_flowfile_data()
-                data = flowfile_data.model_dump(mode="json")
-                with open(flow_path, "w", encoding="utf-8") as f:
-                    json.dump(data, f, indent=2, ensure_ascii=False)
-
-            else:
-                flowfile_data = self.get_flowfile_data()
+            if suffix not in (".yaml", ".yml", ".json"):
                 logger.warning(f"Unknown file extension {suffix}. Defaulting to YAML format.")
-                data = flowfile_data.model_dump(mode="json")
-                with open(flow_path, "w", encoding="utf-8") as f:
-                    yaml.dump(data, f, default_flow_style=False, sort_keys=False, allow_unicode=True)
+            text = flow_document_text(self.get_flowfile_data().model_dump(mode="json"), suffix)
+            with open(flow_path, "w", encoding="utf-8") as f:
+                f.write(text)
 
         except Exception as e:
             logger.error(f"Error saving flow: {e}")
@@ -213,6 +210,7 @@ class PersistenceMixin(GraphMixinBase):
 
         self.flow_settings.path = flow_path
         self._sync_catalog_read_links()
+        flow_description.mirror_description(self, flow_path)
         # Record the current state as the clean baseline for dirty tracking
         self.mark_as_saved()
 

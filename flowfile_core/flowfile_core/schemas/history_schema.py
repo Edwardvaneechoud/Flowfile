@@ -17,7 +17,7 @@ from pydantic import BaseModel, Field, SecretBytes, SecretStr
 # Undo/redo covers the graph only; flow-level settings and identity are never part of a step.
 IN_SCOPE_KEYS = ("nodes", "groups", "comments")
 # The exception: settings that describe the canvas, restored with the step whose transaction changed them.
-CARRIED_SETTINGS = ("hub_origin", "merge_conflicts")
+CARRIED_SETTINGS = ("hub_origin", "merge_conflicts", "description")
 _PERSISTED_SETTINGS_EXCLUDE = ("source_registration_id",)
 
 
@@ -70,19 +70,29 @@ def in_scope_hash(snapshot_dict: dict) -> int:
     return _digest(_in_scope(snapshot_dict))
 
 
-def persisted_hash(snapshot_dict: dict, graph_hash: int | None = None) -> int:
-    """Hash of what a save writes, minus machine-local fields; the dirty flag compares these.
+def undescribed_hash(snapshot_dict: dict, graph_hash: int | None = None) -> int:
+    """Hash of what a save writes as if the flow had no description, minus machine-local fields.
 
     ``graph_hash`` (the snapshot's :func:`in_scope_hash`) is reused when the caller already has it.
     """
     settings = {
-        key: value
+        key: None if key == "description" else value
         for key, value in (snapshot_dict.get("flowfile_settings") or {}).items()
         if key not in _PERSISTED_SETTINGS_EXCLUDE
     }
     if graph_hash is None:
         graph_hash = in_scope_hash(snapshot_dict)
     return _digest([graph_hash, settings])
+
+
+def described_hash(content_hash: int, description: str | None) -> int:
+    """Hash of what a save writes, minus machine-local fields, for a flow whose :func:`undescribed_hash` is
+    ``content_hash``; the dirty flag compares these (``HistorySnapshot.persisted_hash``).
+
+    The two are hashed apart so that a description written into the saved file from the catalog can move the save
+    point of an open flow without knowing the rest of what was saved.
+    """
+    return _digest([content_hash, description])
 
 
 class HistorySnapshot:
@@ -92,12 +102,14 @@ class HistorySnapshot:
     it) that doubles as the undo-entry payload; it is None when only the hashes are needed.
     """
 
-    __slots__ = ("graph_hash", "persisted_hash", "pickled")
+    __slots__ = ("graph_hash", "undescribed_hash", "persisted_hash", "pickled")
 
     def __init__(self, snapshot_dict: dict, keep_payload: bool = True):
         self.pickled = pickle.dumps(snapshot_dict, protocol=pickle.HIGHEST_PROTOCOL) if keep_payload else None
         self.graph_hash = in_scope_hash(snapshot_dict)
-        self.persisted_hash = persisted_hash(snapshot_dict, self.graph_hash)
+        self.undescribed_hash = undescribed_hash(snapshot_dict, self.graph_hash)
+        description = (snapshot_dict.get("flowfile_settings") or {}).get("description")
+        self.persisted_hash = described_hash(self.undescribed_hash, description)
 
     def load(self) -> dict:
         """A fresh copy of the captured snapshot dict."""

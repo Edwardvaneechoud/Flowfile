@@ -24,6 +24,7 @@ class GoogleProvider(LiteLLMProvider):
         "chart": "gemini-2.5-flash",
         "agent_complex": "gemini-2.5-pro",
         "docgen": "gemini-2.5-flash",
+        "flow_description": "gemini-2.5-flash",
         "settings_autocomplete": "gemini-2.5-flash",
         "lineage": "gemini-2.5-flash",
         "intent_classifier": "gemini-2.5-flash",

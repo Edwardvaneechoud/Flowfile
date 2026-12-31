@@ -58,6 +58,7 @@ from flowfile_core.flowfile.database_connection_manager.db_connections import (
     update_cloud_connection,
     update_database_connection,
 )
+from flowfile_core.flowfile.flow_description import document_description, file_description
 from flowfile_core.flowfile.manage.ephemeral_graph import ephemeral_flow_graph
 from flowfile_core.project import kinds, manifest, projection, repository
 from flowfile_core.project.manifest_entries import CloudConnectionEntry, DatabaseConnectionEntry, SchemaColumn
@@ -1101,6 +1102,7 @@ def _import_flow(data: dict, owner_id: int) -> str | None:
                     # On a multi-user server the import never writes outside the flow folders; the flow is skipped.
                     logger.warning("Project import: flow %s not written — %s", flow_uuid, exc)
                     return None
+        earlier_description = file_description(str(runtime_path))
         _stage_file(runtime_path, _runtime_flow_text(runtime_path, data), f"write the flow file of {catalog_name!r}")
         # Load (with owner_id so cloud connections resolve) but don't open an editor session: project
         # import must not auto-open flows on the canvas. The user opens a flow explicitly via /import_flow/.
@@ -1130,13 +1132,19 @@ def _import_flow(data: dict, owner_id: int) -> str | None:
                 .first()
             )
             if reg:
+                # A file that says nothing clears a copy of the earlier file's text, never text only the row holds.
+                description = document_description(data)
+                if description is None and earlier_description is None:
+                    description = reg.description
                 changed = (
                     reg.flow_uuid != flow_uuid
+                    or (reg.description or None) != (description or None)
                     or reg.name != catalog_name
                     or (target_ns_id is not None and reg.namespace_id != target_ns_id)
                 )
                 reg.flow_uuid = flow_uuid
                 reg.name = catalog_name
+                reg.description = description or None
                 if target_ns_id is not None:
                     reg.namespace_id = target_ns_id
                 if changed:
