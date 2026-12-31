@@ -1030,6 +1030,7 @@ def flag_unmade_shapes(ctx: EmitContext, rows: dict[int, ToolReportRow]) -> None
 MAY_BE_TAKEN = "may be taken"
 """What ``ShapePlan.name_for`` says of a name when the workflow does not show whether the input has it already."""
 CROSSED_STOPS = "A polygon that crosses itself stops the run here."
+ZONE_STOPS = "An area that crosses the 180 degree meridian or comes too close to a pole stops the run here."
 NOT_POINTS = (*LINES, *POLYGONS)
 ANY_SHAPE = "points, lines or polygons"
 EARTH_DIFFERS = "the two programs use a slightly different shape of the earth"
@@ -1514,6 +1515,7 @@ def map_trade_area(tool: AlteryxTool, ctx: EmitContext) -> ToolReportRow:
             f"The edge of the area can differ from Alteryx by about 0.5%: {EARTH_DIFFERS}. A row without a point "
             "keeps an empty area."
         )
+        notes.tell(ZONE_STOPS)
     chain.drop([*helpers, *([column] if _dropped_source(tool) else [])])
     _note_area_differences(notes, sizes, unit)
     row = chain.finish(notes, "polars_code" if is_code else "geo_buffer", known, names)
@@ -1600,6 +1602,7 @@ def map_buffer(tool: AlteryxTool, ctx: EmitContext) -> ToolReportRow:
         f"{EARTH_DIFFERS}."
         + (" Alteryx also simplifies the outline to 1% of the distance, which Flowfile does not." if simplifies else "")
     )
+    notes.tell(ZONE_STOPS)
     chain = _Chain(tool, ctx)
     chain.add(
         "geo_buffer",

@@ -3433,8 +3433,9 @@ class FlowFrame:
             shrinks away gives null.
         unit:
             ``"meters"``, ``"kilometers"``, ``"miles"`` and ``"feet"`` are measured over the ground, whatever
-            coordinate system the geometry is in. ``"crs"`` means the units of the coordinate system:
-            degrees for longitude and latitude.
+            coordinate system the geometry is in; a zone that crosses the 180 degree meridian or comes too close
+            to a pole then raises an error when the result is collected. ``"crs"`` means the units of the
+            coordinate system: degrees for longitude and latitude.
         calculation_crs:
             With ``unit="crs"`` only: a coordinate system to measure in instead of the column's own. The
             geometry is moved there, buffered in its units, and moved back.

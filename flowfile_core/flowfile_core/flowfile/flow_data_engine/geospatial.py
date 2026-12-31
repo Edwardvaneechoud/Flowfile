@@ -9,7 +9,7 @@ measured flat in the column's own coordinates.
 
 What has to be measured flat first, a buffer and the nearest points of two shapes, goes through ``MERCATOR``: it
 stretches the ground by one factor in every direction, which only depends on the latitude. Shapes that cross the
-180 degree meridian or reach a pole are not handled.
+180 degree meridian or reach a pole are not handled; a buffer there stops the run.
 """
 
 import json
@@ -78,6 +78,14 @@ GRID_CORNER_LIMIT = (
 )
 MAP_EDGE = 20037508.34
 """Where ``MERCATOR`` ends to the east and, below 0, to the west. A corner past it would come back on the other side."""
+POLE_SHARE = 0.2
+"""How far towards a pole a buffer may reach. Up to there it is within 2% of the distance; at half the way the map
+draws it 10% too small, and on the pole as nothing."""
+METRES_PER_DEGREE = 111_000
+OFF_THE_MAP = (
+    "Buffer cannot draw the zones of {} rows: they cross the 180 degree meridian or come too close to a pole. Leave "
+    "those rows out, or move the column to a local coordinate system and use coordinate system units"
+)
 BOX_STEPS = 32
 """In how many pieces each side of a box is moved to another coordinate system, where a straight line can be bent."""
 CROSSED = "Spatial process cannot combine the shapes of {} rows: a polygon that crosses itself has no clear area"
@@ -239,8 +247,27 @@ def _zone(geo: ModuleType, ground: pl.Expr, metres: float) -> pl.Expr:
     return geo.translate(drawn, (pl.lit(0.0), northward))
 
 
-def _buffer_on_the_ground(geo: ModuleType, name: str, dtype: pl.DataType, metres: float) -> pl.Expr:
-    """A polygon *metres* around geometry column *name*, in that column's coordinate system.
+def _off_the_map(geo: ModuleType, ground: pl.Expr, zones: pl.Expr, dtype: pl.DataType, metres: float) -> pl.Expr:
+    """Whether the *zones* in ``MERCATOR`` around shapes in longitude and latitude cannot be right.
+
+    Past the 180 degree meridian the corners of a zone come back on the other side. In longitude and latitude it then
+    spans the globe; in a projected coordinate system it closes again, unless the shape itself was torn apart there.
+    """
+    shape = geo.bounds(ground).ext.storage().struct
+    to_pole = 90 - pl.max_horizontal(shape.field("ymin").abs(), shape.field("ymax").abs())
+    near_pole = abs(metres) > POLE_SHARE * METRES_PER_DEGREE * to_pole
+    if pl.select(geo.is_geographic(pl.lit(None, dtype=dtype))).item():
+        zone = geo.bounds(zones).ext.storage().struct
+        across = (zone.field("xmin") < -MAP_EDGE) | (zone.field("xmax") > MAP_EDGE)
+    else:
+        across = shape.field("xmax") - shape.field("xmin") > 180
+    return (~geo.is_empty(ground) & (near_pole | across)).fill_null(False)
+
+
+def _buffer_on_the_ground(
+    geo: ModuleType, lf: pl.LazyFrame, name: str, dtype: pl.DataType, metres: float, output: str
+) -> pl.LazyFrame:
+    """*lf* with a polygon *metres* around geometry column *name* as *output*, in that column's coordinate system.
 
     It is drawn in ``MERCATOR`` with the distance stretched as the map is at the middle latitude of each shape, and
     moved north or south by what a circle's centre shifts there. Against an independent Vincenty formula, every
@@ -251,6 +278,8 @@ def _buffer_on_the_ground(geo: ModuleType, name: str, dtype: pl.DataType, metres
 
     A geometry of several parts gets a zone per part, each at its own latitude, and those that overlap are merged:
     buffering by 0 does that. Zones that shrink cannot overlap.
+
+    Where ``_off_the_map`` says a zone would be wrong, the run stops.
     """
     ground = _on_the_ground(geo, name, dtype)
     if dtype.ext_name() in (_POINT, _MULTIPOINT):
@@ -263,7 +292,11 @@ def _buffer_on_the_ground(geo: ModuleType, name: str, dtype: pl.DataType, metres
     else:
         per_part = geo.parts(ground).list.eval(geo.parts(_zone(geo, pl.element(), metres)).explode())
         zones = geo.multi_polygons_from_polygons(per_part)
-    return geo.to_crs(zones, crs_of(dtype))
+    zone = pl.col(TARGET_SHAPE)
+    refused = _off_the_map(geo, ground, zone, dtype, metres).sum()
+    stop = pl.when(refused > 0).then(pl.format(OFF_THE_MAP, refused)).cast(pl.Int64)
+    buffered = pl.when(stop.is_null() & ~geo.is_empty(zone)).then(geo.to_crs(zone, crs_of(dtype)))
+    return lf.with_columns(zones.alias(TARGET_SHAPE)).with_columns(buffered.alias(output)).drop(TARGET_SHAPE)
 
 
 def geo_buffer_frame(lf: pl.LazyFrame, settings: GeoBufferInput, schema: pl.Schema | None = None) -> pl.LazyFrame:
@@ -271,7 +304,8 @@ def geo_buffer_frame(lf: pl.LazyFrame, settings: GeoBufferInput, schema: pl.Sche
 
     A distance in metres, kilometres, miles or feet is measured over the ground. One in coordinate system units is
     in the column's own, degrees for longitude and latitude, or in those of ``calculation_crs``. A shape that a
-    negative distance shrinks away gives null.
+    negative distance shrinks away gives null. Over the ground, a zone that crosses the 180 degree meridian or comes
+    too close to a pole stops the run.
 
     Raises:
         ValueError: The distance is in metres, kilometres, miles or feet, or in the units of another coordinate
@@ -284,8 +318,8 @@ def geo_buffer_frame(lf: pl.LazyFrame, settings: GeoBufferInput, schema: pl.Sche
     crs, measure_in = crs_of(dtype), settings.calculation_crs or None
     metres = METRES_PER_UNIT.get(settings.unit)
     if metres is not None:
-        buffered = _buffer_on_the_ground(geo, name, dtype, settings.distance * metres)
-    elif measure_in is None or measure_in == crs:
+        return _buffer_on_the_ground(geo, lf, name, dtype, settings.distance * metres, settings.output_column_name)
+    if measure_in is None or measure_in == crs:
         buffered = geo.buffer(pl.col(name), settings.distance, quadrant_segments=QUADRANT_SEGMENTS)
     elif crs is None:
         raise ValueError(
@@ -702,7 +736,8 @@ def _with_grid_edges(
     """*lf* with the edges of the box around geometry column *name*, in the coordinates its grid is laid in.
 
     An empty shape has none. A straight side in a projected coordinate system is bent in ``MERCATOR``, so its box is
-    moved there in pieces: the grid then covers the whole shape and not only its corners.
+    moved there in pieces: the grid then covers the whole shape and not only its corners. Rows without a box are left
+    out before that, because the projection can read the infinite edges behind a null and stops on them.
     """
 
     def edges(box: pl.Expr) -> list[pl.Expr]:
@@ -723,8 +758,9 @@ def _with_grid_edges(
         crs=crs_of(dtype),
     )
     moved = geo.bounds(geo.to_crs(around, MERCATOR)).ext.storage()
-    lf = lf.with_columns(edges(geo.bounds(own).ext.storage())).with_columns(moved.alias(_GRID_SIDE))
-    return lf.with_columns(edges(pl.col(_GRID_SIDE)))
+    has_place = pl.all_horizontal(pl.col(edge).is_finite() for edge in _GRID_EDGES)
+    boxed = lf.with_columns(edges(geo.bounds(own).ext.storage())).filter(has_place)
+    return boxed.with_columns(moved.alias(_GRID_SIDE)).with_columns(edges(pl.col(_GRID_SIDE)))
 
 
 def geo_make_grid_frame(lf: pl.LazyFrame, settings: GeoMakeGridInput, schema: pl.Schema | None = None) -> pl.LazyFrame:

@@ -26,6 +26,9 @@ from flowfile_core.flowfile.flow_data_engine.geospatial import (
     MAX_GRID_CELLS,
     MAX_GRID_CORNERS,
     MERCATOR,
+    METRES_PER_DEGREE,
+    OFF_THE_MAP,
+    POLE_SHARE,
     QUADRANT_SEGMENTS,
     RELATION_PATTERNS,
     RIGHT_SUFFIX,
@@ -140,6 +143,19 @@ def _flowfile_zone(ground, metres):
     )
     return geo.translate(drawn, (pl.lit(0.0), northward))'''
 
+_OFF_THE_MAP_HELPER = f'''\
+def _flowfile_off_the_map(ground, zones, dtype, metres):
+    """Whether zones on the Mercator map cross the 180 degree meridian or come too close to a pole to be right."""
+    shape = geo.bounds(ground).ext.storage().struct
+    to_pole = 90 - pl.max_horizontal(shape.field("ymin").abs(), shape.field("ymax").abs())
+    near_pole = abs(metres) > {POLE_SHARE} * {METRES_PER_DEGREE} * to_pole
+    if pl.select(geo.is_geographic(pl.lit(None, dtype=dtype))).item():
+        zone = geo.bounds(zones).ext.storage().struct
+        across = (zone.field("xmin") < {-MAP_EDGE}) | (zone.field("xmax") > {MAP_EDGE})
+    else:
+        across = shape.field("xmax") - shape.field("xmin") > 180
+    return (~geo.is_empty(ground) & (near_pole | across)).fill_null(False)'''
+
 _BUFFER_HELPER = f'''\
 def _flowfile_buffer(frame, column, metres, output):
     """A polygon this many metres over the ground around every geometry, as Flowfile's Buffer node draws it."""
@@ -155,8 +171,12 @@ def _flowfile_buffer(frame, column, metres, output):
     else:
         per_part = geo.parts(ground).list.eval(geo.parts(_flowfile_zone(pl.element(), metres)).explode())
         zones = geo.multi_polygons_from_polygons(per_part)
-    buffered = geo.to_crs(zones, _flowfile_crs(dtype))
-    return frame.with_columns(pl.when(~geo.is_empty(buffered)).then(buffered).alias(output))'''
+    zone = pl.col("{TARGET_SHAPE}")
+    refused = _flowfile_off_the_map(ground, zone, dtype, metres).sum()
+    stop = pl.when(refused > 0).then(pl.format({_literal(OFF_THE_MAP)}, refused)).cast(pl.Int64)
+    buffered = pl.when(stop.is_null() & ~geo.is_empty(zone)).then(geo.to_crs(zone, _flowfile_crs(dtype)))
+    frame = frame.with_columns(zones.alias("{TARGET_SHAPE}"))
+    return frame.with_columns(buffered.alias(output)).drop("{TARGET_SHAPE}")'''
 
 _BUFFER_HELPERS = (
     _CRS_HELPER,
@@ -164,6 +184,7 @@ _BUFFER_HELPERS = (
     _MIDDLE_LATITUDE_HELPER,
     _STRETCH_HELPER,
     _ZONE_HELPER,
+    _OFF_THE_MAP_HELPER,
     _BUFFER_HELPER,
 )
 
@@ -479,8 +500,10 @@ def _flowfile_with_grid_edges(frame, column, dtype, metres, names):
         crs=_flowfile_crs(dtype),
     )
     moved = geo.bounds(geo.to_crs(around, {_literal(MERCATOR)})).ext.storage()
-    frame = frame.with_columns(edges(geo.bounds(own).ext.storage())).with_columns(moved.alias("__ff_grid_side"))
-    return frame.with_columns(edges(pl.col("__ff_grid_side")))'''
+    # the projection stops on the infinite edges of an empty shape
+    has_place = pl.all_horizontal(pl.col(name).is_finite() for name in names)
+    frame = frame.with_columns(edges(geo.bounds(own).ext.storage())).filter(has_place)
+    return frame.with_columns(moved.alias("__ff_grid_side")).with_columns(edges(pl.col("__ff_grid_side")))'''
 
 _MAKE_GRID_HELPER = f'''\
 def _flowfile_make_grid(frame, column, cell_size, metres, per_shape, clip, name_column, output):

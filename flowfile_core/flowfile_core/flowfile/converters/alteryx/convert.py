@@ -375,7 +375,7 @@ def _wire(ctx: EmitContext, workflow: AlteryxWorkflow, rows: dict[int, ToolRepor
             from_id, from_handle = source_id, handle
             if _feeds_through_another_output(nodes[source_id], target_id, handle):
                 from_id, from_handle = _carry_output(ctx, connection, rows, source_id, handle), PASS_HANDLE
-                nodes[from_id] = ctx.nodes[-1]
+                nodes[from_id] = next(node for node in ctx.nodes if node.id == from_id)
             target = nodes[target_id]
             if kind == RIGHT:
                 target.right_input_id = from_id

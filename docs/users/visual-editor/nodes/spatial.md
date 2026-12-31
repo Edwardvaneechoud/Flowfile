@@ -75,7 +75,8 @@ Measurements over the ground follow the shape of the earth and ignore heights. T
 | Buffer, Generalize or Make grid on a tall shape | The shape is measured at its middle latitude. At latitude 52, the distance or the side of a cell is 1% off at the north and south ends of a shape 100 km tall, and 3% off for one 300 km tall. For a country 8° tall, such as mainland France, it is up to 8% off. Buffer and Generalize measure each part of a multi-part shape at its own latitude. A grid uses one latitude for everything it covers. |
 | Distance or Find nearest to a line or polygon | Within 0.02% up to 125 km and latitude 65. Longer distances come out too long: at latitude 52 by 0.5% at 1,000 km, 2% at 2,000 km and more than 10% at 3,750 km. Find nearest can then rank the wrong shape first. Between two points every distance is exact. |
 | Area of a cut polygon | Spatial process and Make grid cut along straight lines in the coordinate system, and Spatial info measures along the shortest path over the ground. The parts of a polygon with long edges can add up to a slightly different area: 0.2% for a triangle with sides of 35 to 58 km. |
-| Shapes across the 180° meridian or a pole | Not supported. The result can be wrong without an error. The distance between two points is correct there. |
+| Buffer across the 180° meridian or close to a pole | Not supported: the run stops with a message. Close means that the distance is more than a fifth of the way to the pole. |
+| Other nodes, for shapes across the 180° meridian or a pole | Not supported. The result can be wrong without an error. The distance between two points is correct there. |
 
 ## ![Create points](../../../assets/images/nodes/geo_create_points.svg){ width="44" height="44" } Create points
 
@@ -236,7 +237,7 @@ Finds the closest rows of the second input, **Universe**, for every row of the f
 - **matched**: one row per target row and match, with the target's columns, the universe's columns, the distance and the rank. A universe column whose name the target also has gets the suffix `_right`.
 - **unmatched**: the target rows with no universe row within the maximum distance, and those without a shape.
 
-Every target row is compared with every universe row, so the node is slow on two large inputs. **Maximum distance** does not make it faster; [filter](transform.md#filter-data) the inputs instead.
+Every target row is compared with every universe row, so the node is slow on two large inputs. **Maximum distance** does not make it faster; [filter](transform.md#filter-data) the inputs instead. Using both outputs can compare them twice.
 
 **Example.** The closest store within 20 km of each customer, with **Target geometry** `customer_point`, **Universe geometry** `store_point`, **Maximum distance** `20` and **Unit** **Kilometres** (rounded):
 
@@ -420,6 +421,7 @@ The second argument is the type of shape: `geo.PointXY`, `geo.LineStringXY`, or 
 | *Spatial process works on polygons, and "point" holds point geometries*, or the same for Build shapes and points | The column holds the wrong kind of shape. | Choose a column with the right kind. A [Buffer](#buffer) turns points and lines into polygons. |
 | *Clipping a grid works on polygons* | **Clip cells to the shape** is on for points or lines. | Turn it off. |
 | *Make grid would make 60537450 cells, more than 1000000* | The cells are too small for the area. | Choose a larger **Cell size**, and check its **Unit**. |
+| *Buffer cannot draw the zones of 2 rows* | The zones cross the 180° meridian or come too close to a pole. | [Filter](transform.md#filter-data) those rows out. Or move the column to a coordinate system for that area in a [Polars code](transform.md#geometry) node, such as `EPSG:3460` for Fiji, and set **Unit** to **Coordinate system units**. |
 | *TopologyException: side location conflict*, or *a polygon that crosses itself has no clear area* | Spatial process or Make grid met a polygon that crosses itself, like a figure eight. It does not say which area it covers. Generalize gives no error and can leave out a part of such a polygon. | Find these rows in a [Polars code](transform.md#geometry) node, here for the column `area`: `input_df.filter(~geo.is_valid_ogc('area'))`. |
 | *Find nearest cannot add the column "distance"* | An input already has a column with that name. | Change **Distance column** or **Rank column**. |
 

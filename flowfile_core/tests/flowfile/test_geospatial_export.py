@@ -575,3 +575,17 @@ def test_the_exported_combine_stops_on_a_polygon_that_crosses_itself():
     crossed = shapes("POLYGON((0 0, 2 2, 2 0, 0 2, 0 0))").with_columns(other=pl.col("shape"))
     with pytest.raises(pl.exceptions.PolarsError, match="cannot combine the shapes of 1 rows"):
         process(crossed, "shape", "other", "combine", "processed").collect()
+
+
+@pytest.mark.parametrize("place", ["POINT(179.9 -17)", "POINT(5 89)", "POINT(5 52)"])
+def test_the_exported_buffer_stops_where_the_node_does(place):
+    buffer = _defined(*handlers._BUFFER_HELPERS)["_flowfile_buffer"]
+    frame = shapes(place, None, dtype=geo.PointXY)
+    settings = transform_schema.GeoBufferInput(geometry_column="shape", distance=50, unit="kilometers")
+    exported, node = buffer(frame, "shape", 50_000.0, "buffer"), geospatial.geo_buffer_frame(frame, settings)
+    if place == "POINT(5 52)":
+        _same(exported, node)
+        return
+    for zones in (exported, node):
+        with pytest.raises(pl.exceptions.PolarsError, match="Buffer cannot draw the zones of 1 rows"):
+            zones.collect()

@@ -170,6 +170,47 @@ def test_every_unit_of_length_draws_the_same_buffer(crs):
     assert list(areas.values()) == pytest.approx([math.pi * 8046.72**2] * 4, rel=1e-4)
 
 
+FIJI, STOPS_ZONES = "EPSG:3460", "Buffer cannot draw the zones of 1 rows"
+
+
+@pytest.mark.parametrize(
+    ("lon", "lat", "kilometres"),
+    [(179.9, -17, 50), (-179.9, -17, 50), (180, 0, 1), (5, 88, 100), (5, -89.9, 5), (5, 90, 1), (5, 90, -1)],
+)
+def test_a_buffer_that_the_map_would_draw_wrong_stops_the_run(lon, lat, kilometres):
+    """Such a zone would span the globe, or shrink to nothing on the pole."""
+    places = points([*CITIES[:1], {"city": "Edge", "lon": float(lon), "lat": float(lat)}])
+    settings = transform_schema.GeoBufferInput(geometry_column="point", distance=kilometres, unit="kilometers")
+    with pytest.raises(pl.exceptions.PolarsError, match=STOPS_ZONES):
+        geospatial.geo_buffer_frame(places, settings).collect()
+
+
+@pytest.mark.parametrize(("latitude", "kilometres"), [(80, 215), (88, 40), (-89, 20), (89.9, 2)])
+def test_a_buffer_up_to_a_fifth_of_the_way_to_the_pole_is_within_two_percent(latitude, kilometres):
+    here = points([{"lon": 3.5, "lat": latitude}])
+    settings = transform_schema.GeoBufferInput(geometry_column="point", distance=kilometres, unit="kilometers")
+    result = geospatial.geo_buffer_frame(here, settings).select(x=geo.x("buffer"), y=geo.y("buffer")).collect()
+    corners = zip(result["x"][0][0], result["y"][0][0], strict=True)
+    distances = [vincenty(3.5, latitude, lon, lat) for lon, lat in corners]
+    assert distances == pytest.approx([kilometres * 1000] * 101, rel=0.02)
+
+
+def test_a_buffer_across_the_meridian_is_right_in_a_coordinate_system_made_for_that_place():
+    """In Fiji's own grid the zone closes again, unless the shape itself already crosses the meridian."""
+    here = points([{"lon": 179.9, "lat": -17.0}]).with_columns(geo.to_crs("point", FIJI))
+    settings = transform_schema.GeoBufferInput(geometry_column="point", distance=50, unit="kilometers")
+    zone = geospatial.geo_buffer_frame(here, settings)
+    other_side = geo.to_crs(geo.point(pl.lit(-179.82), pl.lit(-17.0), crs=DEGREES), FIJI)
+    assert flat_areas(zone, "buffer") == pytest.approx([math.pi * 50_000**2], rel=1e-3)
+    assert zone.select(geo.relate(other_side, "buffer").str.contains("^FF.FF")).collect().item() is False
+
+    x, y = here.select(x=geo.x("point"), y=geo.y("point")).collect().row(0)
+    across = f"POLYGON(({x} {y}, {x + 40_000} {y}, {x + 40_000} {y + 9_000}, {x} {y}))"
+    torn = settings.model_copy(update={"geometry_column": "shape"})
+    with pytest.raises(pl.exceptions.PolarsError, match=STOPS_ZONES):
+        geospatial.geo_buffer_frame(shapes(across, crs=FIJI), torn).collect()
+
+
 def test_a_negative_buffer_shrinks_a_shape_and_gives_null_when_nothing_is_left():
     frame = shapes("POLYGON((4 52, 4.2 52, 4.2 52.1, 4 52.1, 4 52))", "POLYGON((4 52, 4.01 52, 4 52.01, 4 52))", None)
     for unit, distance in (("kilometers", -2), ("crs", -0.03)):
