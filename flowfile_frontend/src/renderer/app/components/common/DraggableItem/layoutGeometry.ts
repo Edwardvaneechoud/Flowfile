@@ -54,6 +54,9 @@ export interface PanelConfig {
   defaultDock: PanelDock;
   h: AxisConfig;
   v: AxisConfig;
+  // Room other docked panels take: left of a left-docked panel, below one that fills the height.
+  // Live, so never saved with the panel's own intent.
+  insets?: { left: number; bottom: number };
 }
 
 // Interactive resize floors. A persisted extent at or below these is provably
@@ -168,9 +171,10 @@ export function computeLayout(
     }
     case "left": {
       width = fixedAxisSize(intent.h, cfg.h, 300);
-      width = clamp(width, MIN_PANEL_W, container.width);
-      left = 0;
+      left = cfg.insets?.left ?? 0;
+      width = clamp(width, MIN_PANEL_W, Math.max(MIN_PANEL_W, container.width - left));
       ({ top, height } = verticalDockedAxis());
+      if (cfg.v.behaviour === "fill") height -= cfg.insets?.bottom ?? 0;
       break;
     }
     case "bottom": {

@@ -8,7 +8,7 @@ The [AI Assistant](index.md) overview covers setup, the modes and how a change i
 
 ## Open it
 
-Press **Assistant** in the top bar, **Ask AI** in the Designer, or **⌘K** / **Ctrl+K**.
+Press **Assistant** (✨) in the top bar, or **⌘K** / **Ctrl+K**.
 
 - Drag the panel's inner edge to change its width.
 - **Panel options** moves it to the other side, or floats it over the page.
@@ -48,6 +48,12 @@ You can also ask which data there is, such as "What do we have on sales?". The a
 
 !!! note "Virtual tables"
     A question about data cannot read a [virtual table](../users/visual-editor/catalog/virtual-tables.md).
+
+### Find the right flow
+
+Ask which flow to use, such as "Which flow shows who stopped ordering?". The assistant names the catalog flow that fits and says why, or tells you that none does. **Open** under the reply goes to the flow's page in the catalog.
+
+It compares your question with each flow's name and the summary of its [description](../users/visual-editor/building-flows.md#describe-a-flow), and also reads which tables the flow reads and writes and how its last run went. It does not read the steps. Describe a flow in the words people use to ask for it.
 
 ### Read an answer
 

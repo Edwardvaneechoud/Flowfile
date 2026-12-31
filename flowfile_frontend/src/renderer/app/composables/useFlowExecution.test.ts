@@ -109,6 +109,7 @@ const createHeaderSettingsLoader = (
     "getRunStatus",
     "noteAtOpen",
     "ElMessage",
+    "descriptions",
     `let settingsLoad = null; ${body}; return loadFlowSettings;`,
   )(
     mocks.nodeState,
@@ -120,6 +121,7 @@ const createHeaderSettingsLoader = (
     mocks.get,
     noteAtOpen,
     { info: vi.fn() },
+    { startRead: vi.fn(), note: vi.fn() },
   );
 };
 

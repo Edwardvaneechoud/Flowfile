@@ -37,7 +37,7 @@
         </p>
       </div>
     </el-popover>
-    <el-dropdown trigger="click" placement="bottom-end" :hide-on-click="true">
+    <el-dropdown trigger="click" placement="bottom-start" :hide-on-click="true">
       <button type="button" class="header-btn save-split__caret" aria-label="More save options">
         <span class="material-icons" aria-hidden="true">expand_more</span>
       </button>
@@ -63,7 +63,7 @@
 
   <!-- Hidden run-button instance kept solely to back loadFlowSettings()'s
        polling-restoration path. The user-visible run-button now lives in
-       RightActionCluster; this off-screen instance preserves the existing
+       FlowActionCluster; this off-screen instance preserves the existing
        runButton.value.startStatusPolling()/stopPolling() calls below without
        refactoring the polling restore. v-show:false stays in the layout
        tree so the ref resolves. -->
@@ -109,6 +109,13 @@
   >
     <div v-if="flowSettings">
       <div class="settings-modal-content">
+        <div class="settings-section">
+          <OpenFlowDescription>
+            <template #heading>
+              <h4 class="settings-section-title settings-section-title--inline">Description</h4>
+            </template>
+          </OpenFlowDescription>
+        </div>
         <div class="settings-section">
           <h4 class="settings-section-title">Execution</h4>
           <div class="form-group">
@@ -223,6 +230,7 @@ import { saveFlowSilent } from "./utils";
 import { noteAtOpen } from "./catalogNote";
 import { detailMessage } from "../../../composables/saveError";
 import RunButton from "./run.vue";
+import OpenFlowDescription from "../../flowDescription/OpenFlowDescription.vue";
 import ParameterSettings from "./ParameterSettings.vue";
 import SaveDialog from "../../../features/designer/components/SaveDialog.vue";
 import OpenDialog from "../../../features/designer/components/OpenDialog.vue";
@@ -238,6 +246,7 @@ import { useTutorialStore } from "../../../stores/tutorial-store";
 import { useProjectStore } from "../../../stores/project-store";
 import { useCatalogStore } from "../../../stores/catalog-store";
 import { useMergeConflictsStore } from "../../../stores/merge-conflicts-store";
+import { useFlowDescriptionStore } from "../../../stores/flow-description-store";
 import { useRecentFlows } from "../../../composables/useRecentFlows";
 import {
   createFlow,
@@ -261,6 +270,7 @@ const projectStore = useProjectStore();
 const catalogStore = useCatalogStore();
 const mergeConflicts = useMergeConflictsStore();
 const hub = useHubConnectionStore();
+const descriptions = useFlowDescriptionStore();
 const { recordFlow, recordFlowFromSettings, reconcileWithCatalog, removeFlow } = useRecentFlows();
 
 const modalVisibleForOpen = ref(false);
@@ -287,6 +297,7 @@ const handleHubPublished = async (result: HubPublishResult) => {
   if (result.flow_id && result.flow_id !== previousFlowId) {
     const previousPath = flowSettings.value?.path ?? null;
     if (previousFlowId > 0) rekeyAssistantFlow(previousFlowId, result.flow_id);
+    descriptions.rekey(previousFlowId, result.flow_id);
     nodeStore.setFlowId(result.flow_id);
     emit("refreshFlow");
     projectStore.onSourceChanged();
@@ -389,7 +400,9 @@ const loadFlowSettings = async (): Promise<void> => {
   let stale = false;
   let promise = Promise.resolve();
   promise = (async () => {
+    const read = descriptions.startRead();
     const settings = await getFlowSettings(flowId);
+    descriptions.note(settings, read);
     if (settingsLoad?.promise !== promise) return;
     if (
       nodeStore.flow_id !== flowId ||
@@ -478,6 +491,15 @@ const openDialogRef = ref<{
   close: () => void;
 } | null>(null);
 
+// A save writes the flow's description, not the one still being written.
+const warnUnappliedDescription = (flowId: number) => {
+  if (!descriptions.unapplied(flowId)) return;
+  ElMessage.warning({
+    message: "The description you are writing is not saved yet. Press Apply, then save again.",
+    duration: 6000,
+  });
+};
+
 const handleSaveDialogComplete = async (flowId: number) => {
   modalVisibleForSave.value = false;
   const previousPath = flowSettings.value?.path ?? null;
@@ -485,12 +507,14 @@ const handleSaveDialogComplete = async (flowId: number) => {
   if (flowId && flowId !== previousFlowId) {
     // "Save As" produced a new flow identity — rekey AI references and switch to it
     if (previousFlowId > 0) rekeyAssistantFlow(previousFlowId, flowId);
+    descriptions.rekey(previousFlowId, flowId);
     nodeStore.setFlowId(flowId);
     emit("refreshFlow");
   } else {
     emit("flowSaved", flowId);
   }
   projectStore.onSourceChanged();
+  warnUnappliedDescription(nodeStore.flow_id);
   tutorialStore.notify({ type: "flow-saved", flowId: nodeStore.flow_id });
   // A catalog save adds/updates a registration; refresh the cached listing so
   // the Catalog view and recents reflect it without a manual reload.
@@ -537,13 +561,20 @@ const openSaveModal = async () => {
       emit("flowSaved", nodeStore.flow_id);
       projectStore.onSourceChanged();
       // A flow kept in a catalog elsewhere says where the save went, in that catalog's words.
+      const read = descriptions.startRead();
       const saved = await getFlowSettings(nodeStore.flow_id);
+      descriptions.note(saved, read);
+      // The save copied the flow's description to its registration.
+      if (saved?.source_registration_id) {
+        void catalogStore.refreshFlowDescription(saved.source_registration_id);
+      }
       if (flowSettings.value && saved?.flow_id === flowSettings.value.flow_id) {
         flowSettings.value.save_note = saved.save_note ?? null;
       }
       if (saved) noteAtOpen(saved);
       if (saved?.save_note) ElMessage.success({ message: saved.save_note, duration: 6000 });
       else ElMessage.success("Flow saved");
+      warnUnappliedDescription(nodeStore.flow_id);
       tutorialStore.notify({ type: "flow-saved", flowId: nodeStore.flow_id });
     } catch (error: any) {
       ElMessage.error({
@@ -715,6 +746,12 @@ onMounted(async () => {
   text-transform: uppercase;
   letter-spacing: 0.05em;
   color: var(--color-text-secondary);
+}
+
+.settings-section-title--inline {
+  margin: 0;
+  padding: 0;
+  border: 0;
 }
 
 .form-hint {

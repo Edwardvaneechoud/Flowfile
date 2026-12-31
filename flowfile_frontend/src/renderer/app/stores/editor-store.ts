@@ -72,13 +72,13 @@ export const useEditorStore = defineStore("editor", {
     // (e.g. the Performance-mode notice). HeaderButtons watches this counter.
     flowSettingsOpenRequest: 0,
 
-    // Incremented to ask RightActionCluster to run the flow (Results' "Run flow").
+    // Incremented to ask FlowActionCluster to run the flow (Results' "Run flow").
     runRequest: 0,
-    // Told how the requested start ended; RightActionCluster takes it with the request.
+    // Told how the requested start ended; FlowActionCluster takes it with the request.
     runSettled: null as RunSettled | null,
     // The execution mode the assistant saved for a flow; HeaderButtons takes it into its settings copy.
     executionModeNote: null as { flowId: number; mode: ExecutionMode; token: number } | null,
-    // Incremented to ask RightActionCluster to retry a lost run status (Results' "Retry status").
+    // Incremented to ask FlowActionCluster to retry a lost run status (Results' "Retry status").
     retryStatusRequest: 0,
 
     // Request signals to open a node's panels from outside Canvas (the per-node

@@ -294,6 +294,16 @@ def test_the_catalog_rule_sends_a_question_for_the_data_a_table_goes_with_to_the
     assert "is not 'catalog' on any page, also when it asks how they relate, join or differ" in rule
 
 
+@pytest.mark.parametrize("has_flow", [True, False, None])
+def test_the_catalog_rule_sends_which_flow_to_use_to_the_catalog_also_with_a_flow_open(has_flow: bool | None) -> None:
+    prompt = intent_router.system_prompt(has_flow, "designer")
+    rule = prompt[prompt.index("CATALOG RULE") : prompt.index("DASHBOARD RULE")]
+    assert "So is which flow to use, run or open for a question, a task or advice" in rule
+    assert 'user: "which flow should I use to see who stopped ordering?"\n→ {"kind": "catalog"' in rule
+    # a question about the open flow itself stays with the chat
+    assert "question that says 'this flow' or 'the flow' and names none, or asks about its steps, stays 'chat'" in rule
+
+
 # Failure modes
 
 

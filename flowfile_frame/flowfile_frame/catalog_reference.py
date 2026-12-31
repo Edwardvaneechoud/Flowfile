@@ -336,14 +336,16 @@ class SchemaReference:
         *,
         name: str,
         overwrite: bool = False,
+        description: str | None = None,
     ) -> FlowRef:
         """Save a flow and register it in this schema under ``name``.
 
-        Equivalent to ``flowfile_frame.register_flow(flow_or_frame, name=name, schema=self)``.
+        Equivalent to ``flowfile_frame.register_flow(flow_or_frame, name=name, schema=self)``;
+        ``description`` sets the flow's description first, ``None`` leaves it alone.
         """
         from flowfile_frame.run_flow import register_flow
 
-        return register_flow(flow_or_frame, name=name, schema=self, overwrite=overwrite)
+        return register_flow(flow_or_frame, name=name, schema=self, overwrite=overwrite, description=description)
 
     def read_table(
         self,

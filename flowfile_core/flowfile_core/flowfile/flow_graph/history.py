@@ -4,7 +4,7 @@ import asyncio
 import functools
 import os
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
 from typing import TYPE_CHECKING, Any, NamedTuple
 
@@ -208,9 +208,10 @@ class GraphHistoryMixin(GraphMixinBase):
         nothing (except that a failure after recording cannot bring back the redo that the
         recording cleared). Nested transactions and calls during a restore run the block as-is.
 
-        A block that changes any of ``CARRIED_SETTINGS`` (a merge moving ``hub_origin`` and holding its conflicts)
-        records a step even when the graph is unchanged, and the step carries them: its undo and redo restore them with
-        the graph. With ``record`` off such a change is made without a step. A failure puts them back too.
+        A block that changes any of ``CARRIED_SETTINGS`` (a merge moving ``hub_origin`` and holding its conflicts, an
+        edit of the flow's description) records a step even when the graph is unchanged, and the step carries them: its
+        undo and redo restore them with the graph. With ``record`` off such a change is made without a step.
+        A failure puts them back too.
         """
         txn = GraphTransaction(description)
         with self.edit_lock():
@@ -265,6 +266,7 @@ class GraphHistoryMixin(GraphMixinBase):
         return {
             "hub_origin": getattr(self.flow_settings, "hub_origin", None),
             "merge_conflicts": getattr(self, "merge_conflicts", None),
+            "description": getattr(self.flow_settings, "description", None),
         }
 
     def _set_carried(self, values: dict[str, Any]) -> None:
@@ -272,10 +274,10 @@ class GraphHistoryMixin(GraphMixinBase):
         for key, value in values.items():
             if current[key] == value:
                 continue
-            if key == "hub_origin":
-                self.flow_settings.hub_origin = value
+            if key == "merge_conflicts":
+                self.merge_conflicts = value
             else:
-                setattr(self, key, value)
+                setattr(self.flow_settings, key, value)
 
     def _restore_carried(self, settings: schemas.FlowfileSettings, keys: tuple[str, ...]) -> None:
         """Take ``keys`` of ``CARRIED_SETTINGS`` from a snapshot's settings (a step's undo or redo)."""
@@ -424,6 +426,26 @@ class GraphHistoryMixin(GraphMixinBase):
         with self.edit_lock():
             self._history_manager.mark_saved(self)
         self._bump_revision("saved")
+
+    def take_catalog_description(self, description: str, in_file: bool) -> None:
+        """Take a description written in the catalog while the flow is open; the canvas is untouched.
+
+        ``in_file`` says the flow's file holds it too, so the save point moves with it and a clean flow stays clean.
+        Otherwise the flow has something left to save. It is no undo step, except where it replaces a description
+        somebody typed here and never saved: no file or registration holds that one, so undo has to bring it back.
+        """
+        with self.edit_lock():
+            if self.flow_settings.description != description and self._history_manager.has_unsaved_description(self):
+                step = self.transaction("Edit flow description in the catalog", HistoryActionType.UPDATE_SETTINGS)
+            else:
+                step = nullcontext()
+            with step:
+                self.flow_settings.description = description
+            if in_file:
+                self._history_manager.note_saved_description(self, description)
+            else:
+                self._history_manager.note_catalog_description(self, description)
+            self._bump_revision("graph")
 
     def has_unsaved_changes(self) -> bool:
         """Return True if the flow has changed since the last save point."""

@@ -10,7 +10,7 @@ from typing import Any
 from fastapi import HTTPException
 
 from flowfile_core.ai.local_model import code_build
-from flowfile_core.schemas.history_schema import persisted_hash
+from flowfile_core.schemas.history_schema import undescribed_hash
 from shared.flow_merge.edges import incoming_edges, source_handles
 
 
@@ -113,7 +113,7 @@ def snapshot(flow: Any, node_id: int | None, expected: str | None = None) -> Flo
         if handles := node.get("output_handles"):
             node["output_handles"] = [h for i, h in zip(outputs, handles, strict=False) if i in keep]
         node["outputs"] = [i for i in outputs if i in keep]
-    signature = str(persisted_hash(payload))
+    signature = str(undescribed_hash(payload))
     if expected is not None and signature != expected:
         raise HTTPException(409, "The steps behind this answer changed. Ask the question again.")
     source = {

@@ -40,7 +40,7 @@
           type="button"
           class="app-topbar__button app-topbar__assistant"
           :class="{ 'is-on': assistantEntry.isOn.value }"
-          :aria-label="assistantEntry.poppedOut.value ? 'Focus AI Assistant' : 'Assistant'"
+          :aria-label="assistantLabel"
           :aria-pressed="assistantEntry.isOn.value"
           data-testid="topbar-assistant"
           @click="assistantEntry.activate()"
@@ -52,6 +52,12 @@
             v-if="assistantEntry.poppedOut.value"
             class="app-topbar__assistant-dot"
             data-testid="topbar-assistant-out"
+            aria-hidden="true"
+          ></span>
+          <span
+            v-else-if="assistantEntry.waiting.value"
+            class="app-topbar__assistant-dot app-topbar__assistant-dot--waiting"
+            data-testid="topbar-assistant-waiting"
             aria-hidden="true"
           ></span>
         </button>
@@ -241,6 +247,10 @@ const tutorialStore = useTutorialStore();
 const globalSearch = useGlobalSearchStore();
 const searchShortcut = globalSearchShortcutLabel(IS_MAC);
 const assistantEntry = useAssistantEntry("Assistant");
+const assistantLabel = computed(() => {
+  if (assistantEntry.poppedOut.value) return "Focus AI Assistant";
+  return assistantEntry.waiting.value ? "Assistant, a change waits for your review" : "Assistant";
+});
 const { isDark, toggleTheme } = useTheme();
 
 const foldLabel = computed(() => {
@@ -514,6 +524,11 @@ const handleLogout = async () => {
   height: 6px;
   border-radius: 50%;
   background: var(--color-accent);
+}
+
+/* A proposal waits in the open flow. */
+.app-topbar__assistant-dot--waiting {
+  background: var(--color-warning);
 }
 
 @media (max-width: 640px) {

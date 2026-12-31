@@ -508,6 +508,11 @@ const TASK_GROUPS: ReadonlyArray<TaskGroup> = [
         hint: "Explains a node, rewrites its code or writes its description.",
       },
       { surface: "docgen", label: "Documentation", hint: "Writes a flow's documentation." },
+      {
+        surface: "flow_description",
+        label: "Flow descriptions",
+        hint: "Drafts a flow's description from its steps.",
+      },
       { surface: "lineage", label: "Lineage", hint: "Answers questions about a flow's runs." },
       { surface: "ghost_node", label: "Next node", hint: "Suggests the next node." },
       {
