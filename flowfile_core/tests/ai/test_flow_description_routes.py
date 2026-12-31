@@ -19,6 +19,8 @@ from flowfile_core.ai.providers.base import ChatResponse
 from flowfile_core.auth.jwt import get_current_active_user
 from flowfile_core.auth.models import User as PydanticUser
 from flowfile_core.configs.settings import FEATURE_FLAG_AI
+from flowfile_core.database.connection import get_db_context
+from flowfile_core.database.models import FlowRegistration
 from flowfile_core.flowfile.flow_graph import FlowGraph, add_connection
 from flowfile_core.schemas import input_schema, schemas, transform_schema
 from flowfile_core.schemas.flow_description import flow_summary
@@ -102,6 +104,80 @@ def _post(client: TestClient, **extra: Any):
     return client.post("/ai/flow_description", json={"flow_id": FLOW_ID, **extra})
 
 
+@pytest.fixture
+def register() -> Iterator[Any]:
+    """Registers a file for person 1 and answers the registration's id."""
+    made: list[int] = []
+
+    def _register(path: Any, name: str = "Sales by region") -> int:
+        with get_db_context() as db:
+            row = FlowRegistration(name=name, flow_path=str(path), owner_id=1)
+            db.add(row)
+            db.commit()
+            made.append(row.id)
+            return row.id
+
+    yield _register
+    with get_db_context() as db:
+        db.query(FlowRegistration).filter(FlowRegistration.id.in_(made)).delete()
+        db.commit()
+
+
+def _post_saved(client: TestClient, registration_id: int, **extra: Any):
+    return client.post("/ai/flow_description", json={"registration_id": registration_id, **extra})
+
+
+def test_a_saved_flow_is_described_from_its_file_open_or_not(client, flow, register, tmp_path, monkeypatch):
+    path = tmp_path / "saved.yaml"
+    flow.save_flow(str(path))
+    registration = register(path)
+    before, open_flows = path.read_bytes(), set(flow_file_handler._flows)
+    _filter_on(flow, "[unsaved_column]=='x'")
+    provider = _model(monkeypatch, DRAFT, DRAFT)
+
+    while_open = _post_saved(client, registration)
+    flow_file_handler._flows.pop(FLOW_ID)
+    response = _post_saved(client, registration)
+
+    for answer in (while_open, response):
+        assert answer.status_code == 200, answer.text
+        assert answer.json()["description"] == DRAFT
+    for messages in provider.calls:
+        everything = "\n".join(m.content or "" for m in messages)
+        assert "Flow name: `Sales by region`" in everything and "region" in everything
+        for absent in ("unsaved_column", "ROWCANARY-71", "LITCANARY-42", "NOTECANARY-7", str(path)):
+            assert absent not in everything, absent
+    assert path.read_bytes() == before
+    assert set(flow_file_handler._flows) == open_flows - {FLOW_ID}, "the flow was put in a session"
+    kept = record.read(1, response.json()["record_id"])
+    assert (kept["kind"], kept["flow_name"], kept["sent"]["level"]) == (
+        "flow_description",
+        "Sales by region",
+        "structure",
+    )
+    [source] = kept["sent"]["sources"]
+    assert (source["name"], source.get("open")) == ("Sales by region", None)
+
+
+def test_a_saved_flow_that_cannot_be_described_asks_no_model(client, register, tmp_path, monkeypatch):
+    provider = _model(monkeypatch, DRAFT)
+    empty = tmp_path / "empty.yaml"
+    _empty_flow().save_flow(str(empty))
+    broken = tmp_path / "broken.yaml"
+    broken.write_text("nodes: [", encoding="utf-8")
+    for path, says in (
+        (empty, flow_description_routes.NO_STEPS),
+        (broken, flow_description_routes.UNREADABLE),
+        (tmp_path / "gone.yaml", flow_description_routes.UNREADABLE),
+    ):
+        response = _post_saved(client, register(path))
+        assert (response.status_code, response.json()["detail"]) == (422, says), path
+    assert _post_saved(client, 987_654_321).status_code == 404
+    assert _post_saved(client, 1, flow_id=FLOW_ID).status_code == 422
+    assert client.post("/ai/flow_description", json={}).status_code == 422
+    assert provider.calls == []
+
+
 def test_a_draft_is_answered_and_nothing_is_stored(client, flow, monkeypatch):
     flow.flow_settings.description = "The text it had."
     revision, steps = flow.revision, len(flow.nodes)
@@ -142,7 +218,10 @@ def test_no_data_value_goes_to_any_model_also_when_the_request_asks_for_it(clien
         assert canary not in everything, canary
 
 
-def test_a_column_kept_from_ai_is_named_nowhere_not_even_in_the_flows_name(client, monkeypatch):
+@pytest.mark.parametrize("saved", [False, True])
+def test_a_column_kept_from_ai_is_named_nowhere_not_even_in_the_flows_name(
+    client, monkeypatch, register, tmp_path, saved
+):
     world = build_world(owner_id=1)
     try:
         say(world.field("orders", "card_number"), "confidentiality", "restricted")
@@ -151,9 +230,13 @@ def test_a_column_kept_from_ai_is_named_nowhere_not_even_in_the_flows_name(clien
             input_schema.NodeCatalogReader(flow_id=FLOW_ID, node_id=1, catalog_table_id=world.orders_id)
         )
         _filter_on(graph, "[card_number] != ''")
-        _open(graph)
         provider = _model(monkeypatch, DRAFT)
-        response = _post(client)
+        if saved:
+            graph.save_flow(str(tmp_path / "kept.yaml"))
+            response = _post_saved(client, register(tmp_path / "kept.yaml", "card_number checks"))
+        else:
+            _open(graph)
+            response = _post(client)
     finally:
         flow_file_handler._flows.pop(FLOW_ID, None)
         flow_file_handler._unregister_user_session(1, FLOW_ID)

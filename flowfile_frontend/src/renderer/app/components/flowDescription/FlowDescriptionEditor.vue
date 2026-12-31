@@ -142,6 +142,7 @@
 <script setup lang="ts">
 /** A flow's description: read, written or not there yet. The host says how it is stored. */
 import { computed, nextTick, ref, useId, watch } from "vue";
+import type { DraftSource } from "../../api/ai.api";
 import AiResultFrame from "../../features/ai/frame/AiResultFrame.vue";
 import { renderSafeMarkdown } from "../../lib/markdown";
 import { useAiSettingsStore } from "../../stores/ai-settings-store";
@@ -160,10 +161,10 @@ const props = withDefaults(
     /** Stores the text; a rejection keeps it in the field and shows why. */
     save: (text: string) => Promise<void>;
     editable?: boolean;
-    /** The open flow the AI drafts from; without one there is no draft. */
-    flowId?: number | null;
+    /** The flow the AI drafts from; without one there is no draft. */
+    draftFrom?: DraftSource | null;
   }>(),
-  { editable: true, flowId: null },
+  { editable: true, draftFrom: null },
 );
 
 const store = useFlowDescriptionStore();
@@ -192,7 +193,7 @@ const canApply = computed(
 
 const aiRead = ref(false);
 watch(
-  () => props.editable && props.flowId !== null,
+  () => props.editable && props.draftFrom !== null,
   async (mayDraft) => {
     if (!mayDraft || aiRead.value) return;
     await aiSettings.ensureLoaded();
@@ -201,7 +202,8 @@ watch(
   { immediate: true },
 );
 const offersDraft = computed(
-  () => aiRead.value && props.flowId !== null && !aiSettings.aiDisabled && !aiSettings.notAllowed,
+  () =>
+    aiRead.value && props.draftFrom !== null && !aiSettings.aiDisabled && !aiSettings.notAllowed,
 );
 
 const focusInput = () => nextTick(() => input.value?.focus?.());
@@ -234,8 +236,8 @@ function putBack() {
 }
 
 function draft() {
-  if (props.flowId === null) return;
-  void store.draftWithAi(props.editKey, props.flowId, props.description);
+  if (props.draftFrom === null) return;
+  void store.draftWithAi(props.editKey, props.draftFrom, props.description);
   void focusInput();
 }
 </script>

@@ -159,7 +159,7 @@ Click a registered flow to see its detail panel:
 
 ### Flow Descriptions
 
-A flow's page shows its [description](../building-flows.md#describe-a-flow). Click **Edit** beside the heading, or **Write one**, and then **Apply**. You need to be allowed to manage the flow. **Draft with AI** is there while the flow is open in the designer.
+A flow's page shows its [description](../building-flows.md#describe-a-flow). Click **Edit** beside the heading, or **Write one**, and then **Apply**. You need to be allowed to manage the flow. **Draft with AI** writes a first version from the steps in the flow's saved file, so save the flow first if you just changed it.
 
 The description belongs to the flow's file, and the catalog shows a copy:
 

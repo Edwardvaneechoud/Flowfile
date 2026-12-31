@@ -4,7 +4,7 @@
     :key="flowStore.flowId"
     :edit-key="flowKey(flowStore.flowId)"
     :description="store.current.description"
-    :flow-id="flowStore.flowId"
+    :draft-from="{ flowId: flowStore.flowId }"
     :save="saveTo(flowStore.flowId)"
   >
     <template v-if="$slots.heading" #heading><slot name="heading" /></template>

@@ -195,3 +195,12 @@ def test_another_persons_open_flow_cannot_be_described(users, client_for, tmp_fl
     flow_id = alice.post("/editor/create_flow/", params={"flow_path": tmp_flow_path("alices_session")}).json()
     refused = bob.post("/editor/flow_description/", json={"flow_id": flow_id, "description": "Bob's."})
     assert refused.status_code == 404
+
+
+def test_the_ai_reads_no_flow_the_person_may_not_use(users, client_for, tmp_flow_path):  # noqa: F811
+    alice, bob = client_for("alice"), client_for("bob")
+    reg_id = _saved_flow(alice, tmp_flow_path("private_to_alice"))
+    refused = bob.post("/ai/flow_description", json={"registration_id": reg_id})
+    assert (refused.status_code, refused.json()["detail"]) == (404, "Flow not found")
+    own = alice.post("/ai/flow_description", json={"registration_id": reg_id})
+    assert own.status_code != 404, own.text

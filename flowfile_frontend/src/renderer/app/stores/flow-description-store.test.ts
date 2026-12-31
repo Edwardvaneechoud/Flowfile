@@ -176,20 +176,30 @@ describe("a draft from the AI", () => {
   it("fills the text, stores nothing and names its own surface's model", async () => {
     const store = useFlowDescriptionStore();
     draft("Drafted.\n");
-    await store.draftWithAi(key, 7, "Stored");
+    await store.draftWithAi(key, { flowId: 7 }, "Stored");
     expect(mocks.post.mock.calls.map((call) => call.slice(0, 2))).toEqual([
       ["/ai/flow_description", { flow_id: 7, provider: "openai", model: "flow_description" }],
     ]);
     expect(store.edits[key]).toMatchObject({ text: "Drafted.", base: "Stored", replaced: [] });
   });
 
+  it("names the registration when it drafts from a saved flow", async () => {
+    draft("Drafted.");
+    await useFlowDescriptionStore().draftWithAi(key, { registrationId: 4 }, "");
+    expect(mocks.post.mock.calls[0][1]).toEqual({
+      registration_id: 4,
+      provider: "openai",
+      model: "flow_description",
+    });
+  });
+
   it("keeps the person's own text one click away, also after a second draft", async () => {
     const store = useFlowDescriptionStore();
     store.startEdit(key, "Stored").text = "My own words";
     draft("First");
-    await store.draftWithAi(key, 7, "Stored");
+    await store.draftWithAi(key, { flowId: 7 }, "Stored");
     draft("Second");
-    await store.draftWithAi(key, 7, "Stored");
+    await store.draftWithAi(key, { flowId: 7 }, "Stored");
     expect(store.edits[key]).toMatchObject({ text: "Second", replaced: ["My own words"] });
     store.putBack(key);
     expect(store.edits[key]).toMatchObject({ text: "My own words", replaced: [] });
@@ -199,10 +209,10 @@ describe("a draft from the AI", () => {
     const store = useFlowDescriptionStore();
     store.startEdit(key, "").text = "My own first text";
     draft("Draft 1");
-    await store.draftWithAi(key, 7, "");
+    await store.draftWithAi(key, { flowId: 7 }, "");
     store.edits[key].text += "!";
     draft("Draft 2");
-    await store.draftWithAi(key, 7, "");
+    await store.draftWithAi(key, { flowId: 7 }, "");
     store.putBack(key);
     expect(store.edits[key].text).toBe("Draft 1!");
     store.putBack(key);
@@ -213,7 +223,7 @@ describe("a draft from the AI", () => {
     const store = useFlowDescriptionStore();
     const answer = deferred<{ data: { description: string } }>();
     mocks.post.mockReturnValueOnce(answer.promise);
-    const drafting = store.draftWithAi(key, 7, "");
+    const drafting = store.draftWithAi(key, { flowId: 7 }, "");
     store.cancelEdit(key);
     store.startEdit(key, "").text = "Typed since";
     answer.resolve({ data: { description: "Late" } });
@@ -226,12 +236,12 @@ describe("a draft from the AI", () => {
     store.startEdit(key, "").text = "Typed";
     const refused = httpError(409, { code: "AI_NOT_SET_UP" });
     mocks.post.mockRejectedValueOnce(refused);
-    await store.draftWithAi(key, 7, "");
+    await store.draftWithAi(key, { flowId: 7 }, "");
     expect(store.edits[key]).toMatchObject({ text: "Typed", drafting: false, error: refused });
     expect(mocks.ai.aiDisabled).toBe(false);
 
     mocks.post.mockRejectedValueOnce(Object.assign(new Error(), { name: "AiDisabledError" }));
-    await store.draftWithAi(key, 7, "");
+    await store.draftWithAi(key, { flowId: 7 }, "");
     expect(mocks.ai.aiDisabled).toBe(true);
   });
 });

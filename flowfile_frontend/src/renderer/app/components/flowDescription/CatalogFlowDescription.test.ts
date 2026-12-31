@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-// The description on a flow's catalog page: saved to the registration, drafted only from an open session.
+// The description on a flow's catalog page: saved to the registration, drafted from its file.
 import { h } from "vue";
 import { createPinia, setActivePinia } from "pinia";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -9,7 +9,6 @@ import type { FlowSettings } from "../../types";
 
 const mocks = vi.hoisted(() => ({
   updateFlow: vi.fn(),
-  getAllFlows: vi.fn(),
   shown: {} as Record<string, any>,
 }));
 
@@ -18,10 +17,10 @@ vi.stubGlobal("sessionStorage", fakeStorage());
 vi.mock("../../services/auth.service", () => ({ default: {} }));
 vi.mock("../../services/axios.config", () => ({ default: {}, mutationGeneration: () => 0 }));
 vi.mock("../../api/catalog.api", () => ({ CatalogApi: { updateFlow: mocks.updateFlow } }));
-vi.mock("../../api/flow.api", () => ({ FlowApi: { getAllFlows: mocks.getAllFlows } }));
+vi.mock("../../api/flow.api", () => ({ FlowApi: {} }));
 vi.mock("./FlowDescriptionEditor.vue", () => ({
   default: {
-    props: ["editKey", "description", "editable", "flowId", "save"],
+    props: ["editKey", "description", "editable", "draftFrom", "save"],
     render() {
       mocks.shown = { ...(this as any).$props };
       return h("div");
@@ -36,30 +35,22 @@ import { useFlowDescriptionStore } from "../../stores/flow-description-store";
 const row = () => flow({ id: 4, description: "Old", summary: "Old" });
 const session = { flow_id: 70, description: "Old", source_registration_id: 4 } as FlowSettings;
 
-const mount = async (editable = true) => {
+const mount = async (shown = row()) => {
   const pinia = createPinia();
   setActivePinia(pinia);
-  await mountIn(CatalogFlowDescription, { props: { flow: row(), editable }, pinia });
+  await mountIn(CatalogFlowDescription, { props: { flow: shown, editable: true }, pinia });
 };
 
 beforeEach(() => {
   mocks.updateFlow.mockReset();
-  mocks.getAllFlows.mockReset().mockResolvedValue([]);
 });
 
 describe("CatalogFlowDescription", () => {
-  it("lets the AI draft only while the flow is open", async () => {
+  it("lets the AI draft from the saved flow, unless its file is gone", async () => {
     await mount();
-    expect(mocks.shown.flowId).toBeNull();
-    mocks.getAllFlows.mockResolvedValue([session]);
-    await mount();
-    expect(mocks.shown.flowId).toBe(70);
-  });
-
-  it("asks for nothing where the person may not edit", async () => {
-    await mount(false);
-    expect(mocks.shown.editable).toBe(false);
-    expect(mocks.getAllFlows).not.toHaveBeenCalled();
+    expect(mocks.shown.draftFrom).toEqual({ registrationId: 4 });
+    await mount({ ...row(), file_exists: false });
+    expect(mocks.shown.draftFrom).toBeNull();
   });
 
   it("sends only the description, and shows it in every list and in the open flow", async () => {

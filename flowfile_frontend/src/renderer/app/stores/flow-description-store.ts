@@ -8,7 +8,12 @@
  */
 import { defineStore } from "pinia";
 import { computed, ref, watch } from "vue";
-import { AiDisabledError, FLOW_DESCRIPTION_SURFACE, draftFlowDescription } from "../api/ai.api";
+import {
+  AiDisabledError,
+  FLOW_DESCRIPTION_SURFACE,
+  draftFlowDescription,
+  type DraftSource,
+} from "../api/ai.api";
 import { FlowApi } from "../api/flow.api";
 import { isAbortError } from "../features/ai/frame/aiError";
 import { mutationGeneration } from "../services/axios.config";
@@ -182,8 +187,8 @@ export const useFlowDescriptionStore = defineStore("flow-description", () => {
     }
   }
 
-  /** Fill the text with a draft from the open flow's steps. What the person had typed is kept in `replaced`. */
-  async function draftWithAi(key: string, flowId: number, stored: string): Promise<void> {
+  /** Fill the text with a draft from the flow's steps. What the person had typed is kept in `replaced`. */
+  async function draftWithAi(key: string, from: DraftSource, stored: string): Promise<void> {
     const aiSettings = useAiSettingsStore();
     const edit = startEdit(key, stored);
     stopDraft(key);
@@ -193,7 +198,7 @@ export const useFlowDescriptionStore = defineStore("flow-description", () => {
     edit.error = null;
     try {
       const { provider, model } = aiSettings.requestFor(FLOW_DESCRIPTION_SURFACE);
-      const text = await draftFlowDescription({ flowId, provider, model }, flight.signal);
+      const text = await draftFlowDescription({ from, provider, model }, flight.signal);
       if (drafts.get(key) !== flight) return;
       if (!text?.trim()) {
         edit.error = "The AI gave no text. Try again.";

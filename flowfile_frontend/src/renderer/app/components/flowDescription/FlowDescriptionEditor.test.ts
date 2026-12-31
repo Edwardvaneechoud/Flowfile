@@ -55,7 +55,7 @@ const mount = async (props: Record<string, unknown> = {}) => {
   setActivePinia(pinia);
   const save = vi.fn().mockResolvedValue(undefined);
   const host = await mountIn(FlowDescriptionEditor, {
-    props: { editKey: "flow:1", description: "", flowId: 1, save, ...props },
+    props: { editKey: "flow:1", description: "", draftFrom: { flowId: 1 }, save, ...props },
     pinia,
     stubs: { "el-input": Textarea as unknown as FunctionalComponent },
   });
@@ -162,14 +162,14 @@ describe("FlowDescriptionEditor", () => {
     expect(host.querySelector('[data-testid="ai-not-set-up"]')).not.toBeNull();
   });
 
-  it("offers no draft with AI off, for a person left out of it, or without an open flow", async () => {
+  it("offers no draft with AI off, for a person left out of it, or without a flow to read", async () => {
     mocks.ai.aiDisabled = true;
     expect((await mount()).buttons()).toEqual(["Write one"]);
     mocks.ai.aiDisabled = false;
     mocks.ai.notAllowed = true;
     expect((await mount()).buttons()).toEqual(["Write one"]);
     mocks.ai.notAllowed = false;
-    expect((await mount({ flowId: null })).buttons()).toEqual(["Write one"]);
+    expect((await mount({ draftFrom: null })).buttons()).toEqual(["Write one"]);
   });
 
   it("is only read where the person may not edit", async () => {
