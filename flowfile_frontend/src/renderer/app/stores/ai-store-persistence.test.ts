@@ -1061,6 +1061,7 @@ describe("one serializer for storage and the handoff", () => {
         runOffer: true,
         runFlowId: 4,
         runMode: "Development",
+        runModeSet: true,
         runOfferDone: true,
       },
     ];

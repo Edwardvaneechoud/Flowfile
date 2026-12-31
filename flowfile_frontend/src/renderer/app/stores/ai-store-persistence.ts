@@ -492,7 +492,10 @@ const answerFields = (obj: Record<string, unknown>): Partial<ChatMessage> => {
   if (obj.runOffer === true && isPositiveInteger(obj.runFlowId)) {
     out.runOffer = true;
     out.runFlowId = obj.runFlowId;
-    if (obj.runMode === "Development" || obj.runMode === "Performance") out.runMode = obj.runMode;
+    if (obj.runMode === "Development" || obj.runMode === "Performance") {
+      out.runMode = obj.runMode;
+      if (obj.runModeSet === true) out.runModeSet = true;
+    }
     if (obj.runOfferDone === true) out.runOfferDone = true;
   }
   if (obj.fromValues === true) out.fromValues = true;

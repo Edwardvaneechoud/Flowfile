@@ -109,6 +109,7 @@ import {
   runOfferText,
   runStartedText,
   modeSetText,
+  withModeKept,
   isRunLine,
   typedRunAnswer,
   runRefusalText,
@@ -2169,6 +2170,7 @@ export const useAiStore = defineStore("ai", () => {
     if (runAnswer && previous?.runFlowId !== undefined) {
       previous.runOfferDone = true;
       const offer = _pushRunOffer(previous.runFlowId, previous.runMode);
+      if (previous.runModeSet) offer.runModeSet = true;
       return answerRunOffer(offer.id, runAnswer);
     }
 
@@ -2625,7 +2627,8 @@ export const useAiStore = defineStore("ai", () => {
 
   /** A button of `_routedRun`'s question: `deny` runs nothing; `once` runs the flow as the toolbar's Run
    * does, in the mode the request named; `flow` also stops the question for this flow until the
-   * session ends. The message then says what happened and keeps no button. */
+   * session ends. The message then says what happened and keeps no button. A mode saved before a run
+   * that did not start stays saved, which the refusal and a later `deny` say. */
   const answerRunOffer = async (
     messageId: number,
     answer: "deny" | "once" | "flow",
@@ -2634,8 +2637,9 @@ export const useAiStore = defineStore("ai", () => {
     if (!offer?.runOffer || offer.runOfferDone || startingRun.value) return;
     const flowId = offer.runFlowId;
     if (flowId === undefined) return;
+    const modeKept = () => (offer.runModeSet ? offer.runMode : undefined);
     if (answer === "deny") {
-      offer.content = RUN_DENIED;
+      offer.content = withModeKept(RUN_DENIED, modeKept());
       offer.runOfferDone = true;
       return;
     }
@@ -2645,13 +2649,14 @@ export const useAiStore = defineStore("ai", () => {
       if (answer === "flow") allowRuns(flowId);
       if (offer.runMode) {
         await host.run({ type: "setExecutionMode", flowId, mode: offer.runMode });
+        offer.runModeSet = true;
       }
       await host.run({ type: "runFlow", flowId });
       offer.content = runStartedText(offer.runMode);
       offer.runOfferDone = true;
     } catch (err) {
       // the buttons stay, so it can be tried again
-      refuseSend(runRefusalText(err, RUN_NOT_STARTED));
+      refuseSend(withModeKept(runRefusalText(err, RUN_NOT_STARTED), modeKept()));
     } finally {
       startingRun.value = false;
     }

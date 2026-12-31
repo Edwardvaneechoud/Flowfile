@@ -95,10 +95,12 @@ export interface ChatMessage {
   undoDiffId?: string;
   undoOfferDone?: boolean;
   /** The app's question whether it may run a flow, after setting `runMode` when the request named a
-   * mode, and that flow's id. Stored, with `runOfferDone` once it was answered. */
+   * mode, and that flow's id. Stored, with `runOfferDone` once it was answered and `runModeSet` once
+   * `runMode` was saved, which a run that then did not start leaves in place. */
   runOffer?: boolean;
   runFlowId?: number;
   runMode?: ExecutionMode;
+  runModeSet?: boolean;
   runOfferDone?: boolean;
   /** A reply the router was not sure should be one: it offers "Build this instead". Not stored. */
   mayBuild?: boolean;
@@ -164,6 +166,9 @@ export const RUN_DENIED = "The flow was not run.";
 /** What the app says once it set the mode a message ordered. */
 export const modeSetText = (mode: ExecutionMode): string =>
   `This flow now runs in ${mode} mode: ${MODE_KEEPS[mode]}.`;
+/** `said`, with the mode that was saved before a run that did not happen: the flow keeps it. */
+export const withModeKept = (said: string, mode?: ExecutionMode): string =>
+  mode ? `${said} ${modeSetText(mode)}` : said;
 const MODE_SET_LINES = [modeSetText("Development"), modeSetText("Performance")];
 /** Whether a message is the app's own line about a run or a mode, which never holds data values. */
 export const isRunLine = (message: Pick<ChatMessage, "role" | "content" | "runOffer">): boolean =>

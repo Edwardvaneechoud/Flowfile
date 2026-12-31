@@ -4760,6 +4760,60 @@ describe("useAiStore - run the flow", () => {
     expect(store.messages).toHaveLength(3);
   });
 
+  it("says the mode it saved stays when the run then does not start, also once denied", async () => {
+    mockSymbols.routeMessage.mockResolvedValue(routed({ run: true, mode: "Development" }));
+    const store = _withProvider();
+    await store.sendMessage("run it in debug mode");
+    const run = fake.host.run;
+    fake.host.run = async (command) => {
+      if (command.type === "runFlow") throw new Error("The run did not start.");
+      return run(command);
+    };
+    const kept = "This flow now runs in Development mode: each step's data is kept to look at.";
+    await store.answerRunOffer(store.messages[1].id, "once");
+    expect(fake.commands).toEqual([{ type: "setExecutionMode", flowId: 1, mode: "Development" }]);
+    expect(store.streamError).toBe(
+      `The run did not start. Try again, or use Run in the toolbar. ${kept}`,
+    );
+    expect(store.messages[1].runOfferDone).toBeUndefined();
+
+    // a typed no is the Deny button of the same question
+    await store.sendMessage("no");
+    expect(store.messages.at(-1)).toMatchObject({
+      content: `The flow was not run. ${kept}`,
+      runOfferDone: true,
+    });
+  });
+
+  it("names no mode in a refusal when the mode itself was not saved", async () => {
+    mockSymbols.routeMessage.mockResolvedValue(routed({ run: true, mode: "Development" }));
+    const store = _withProvider();
+    await store.sendMessage("run it in debug mode");
+    fake.host.run = async () => {
+      throw new Error("The flow is running already.");
+    };
+    await store.answerRunOffer(store.messages[1].id, "once");
+    expect(store.streamError).toBe("The flow is running already.");
+    await store.answerRunOffer(store.messages[1].id, "deny");
+    expect(store.messages[1].content).toBe("The flow was not run.");
+  });
+
+  it("in Auto, starts an allowed run that names a mode without asking, and sets the mode", async () => {
+    const store = _withProvider();
+    await store.sendMessage("run the flow");
+    await store.answerRunOffer(store.messages[1].id, "flow");
+    mockSymbols.routeMessage.mockResolvedValue(routed({ run: true, mode: "Performance" }));
+    await store.sendMessage("run it in performance mode");
+    expect(fake.commands.slice(1)).toEqual([
+      { type: "setExecutionMode", flowId: 1, mode: "Performance" },
+      { type: "runFlow", flowId: 1 },
+    ]);
+    expect(store.messages[3]).toMatchObject({
+      content: "The flow is running in Performance mode.",
+      runOfferDone: true,
+    });
+  });
+
   it("offers no run and sets no mode while the on-device model is selected", async () => {
     const store = _withProvider();
     useAiSettingsStore().selectedProvider = "local";
