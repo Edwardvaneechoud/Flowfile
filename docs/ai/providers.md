@@ -13,7 +13,7 @@ Default models below reflect the provider classes as of 2026-10.
 
 | Provider | Default model | Tools | Streaming | Key env var | Notes |
 |----------|---------------|:-----:|:---------:|-------------|-------|
-| **Anthropic** | `claude-sonnet-5-5` | ✓ | ✓ | `ANTHROPIC_API_KEY` | Sonnet 5.5 for `explain` / `docgen` / `lineage`; Haiku 4.5 for the fast surfaces (quick command, ghost-node, autocomplete, `agent_staged`); Opus 4.7 for `agent_complex`. |
+| **Anthropic** | `claude-sonnet-5-5` | ✓ | ✓ | `ANTHROPIC_API_KEY` | Sonnet 5.5 for `explain` / `docgen` / `flow_description` / `lineage`; Haiku 4.5 for the fast surfaces (quick command, ghost-node, autocomplete, `agent_staged`); Opus 4.7 for `agent_complex`. |
 | **OpenAI** | `gpt-6-luna` | ✓ | ✓ | `OPENAI_API_KEY` | Used for all surfaces with reasoning effort `none` for Chat Completions tool use. Strict structured outputs supported via litellm. |
 | **Google (Gemini)** | `gemini-2.5-flash` | ✓ | ✓ | `GEMINI_API_KEY` or `GOOGLE_API_KEY` | Free tier ~250–1000 req/day, no card required. Pro for `agent_complex`. |
 | **Groq** | `qwen/qwen3-32b` | ✓ | ✓ | `GROQ_API_KEY` | Fast inference; free tier is ~30 RPM. |
@@ -67,7 +67,7 @@ If no credential row exists for a user, Flowfile falls back to the standard prov
 
 | Card | What it sets |
 |---|---|
-| **Models** | The **Main model** (provider and model) every AI feature uses, and **Models per task**: a provider and model of its own for one task, grouped as **Assistant** (Chat, Auto: chat or agent, Questions about data, Agent, Simple build, Paste, Failed runs), **Flows** (Node settings, Schedules, Node actions, Documentation, Lineage, Next node, Quick command, Code), **Semantic models** (Questions, Suggestions) and **Dashboards** (Charts, Dashboard pages). A task on **Same as main** follows the main model. The assistant's gear button switches the main model too. |
+| **Models** | The **Main model** (provider and model) every AI feature uses, and **Models per task**: a provider and model of its own for one task, grouped as **Assistant** (Chat, Auto: chat or agent, Questions about data, Agent, Simple build, Paste, Failed runs), **Flows** (Node settings, Schedules, Node actions, Documentation, Flow descriptions, Lineage, Next node, Quick command, Code), **Semantic models** (Questions, Suggestions) and **Dashboards** (Charts, Dashboard pages). A task on **Same as main** follows the main model. The assistant's gear button switches the main model too. |
 | **Data sent to the AI** | **Send data values**, which applies to every AI place; see [Data and Privacy](data-and-privacy.md#send-data-values). Greyed out when the server turns it off (`FLOWFILE_AI_SEND_DATA`). |
 | **Building flows** | The **Build mode** (**Live**, **Staged**, **Single-shot full** or **Simple build**), see [Choose what a message may do](index.md#choose-what-a-message-may-do); the **Simple build output** (**FlowFrame code** or **Node settings**); and **Verify plan completion**, one more model call per run that checks every planned step was applied. |
 

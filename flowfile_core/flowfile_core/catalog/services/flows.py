@@ -6,6 +6,7 @@ import logging
 import os
 import uuid
 from pathlib import Path
+from typing import Any
 
 from flowfile_core.catalog.constants import (
     LOCAL_FLOWS,
@@ -23,11 +24,13 @@ from flowfile_core.catalog.repository import CatalogRepository
 from flowfile_core.catalog.serializers import run_cancelled
 from flowfile_core.catalog.services.namespaces import NamespaceService, bulk_enrich_artifacts
 from flowfile_core.database.models import CatalogNamespace, FlowRegistration
+from flowfile_core.flowfile import flow_description
 from flowfile_core.schemas.catalog_schema import (
     CatalogTableSummary,
     FlowRegistrationOut,
     GlobalArtifactOut,
 )
+from flowfile_core.schemas.flow_description import clean_flow_description
 from shared.storage_config import may_touch_flow_file, registered_flow_path, removable_flow_file
 
 logger = logging.getLogger(__name__)
@@ -171,8 +174,14 @@ class FlowRegistrationService:
         namespace_id: int | None = None,
         description: str | None = None,
         flow_uuid: str | None = None,
+        may_write_file: bool = True,
+        editor: Any = None,
     ) -> FlowRegistrationOut:
         """Register a new flow in the catalog.
+
+        The row takes the description the flow file holds. A ``description`` given here counts only for a file
+        without one, and is then written into it unless ``may_write_file`` is off (the caller may not change the
+        file); one that is too long raises ``ValueError``. ``editor`` is who typed it (``describe_flow_file``).
 
         ``flow_uuid`` lets a flow that already has an identity (a saved flow document, a flow
         brought over from another server) keep it, so its run history stays under one id. It is
@@ -184,6 +193,7 @@ class FlowRegistrationService:
         resolved (``ValueError`` otherwise), so no registration points anywhere else.
         """
         flow_path = registered_flow_path(flow_path)
+        described = clean_flow_description(description or "")
         if flow_uuid is not None:
             flow_uuid = str(uuid.UUID(flow_uuid))
         if namespace_id is not None:
@@ -192,9 +202,12 @@ class FlowRegistrationService:
                 raise NamespaceNotFoundError(namespace_id=namespace_id)
         if flow_uuid is not None and self.repo.get_flow_by_uuid(flow_uuid) is not None:
             raise FlowExistsError(name, namespace_id)
+        in_file = flow_description.file_description(flow_path)
+        if described and not in_file and may_write_file:
+            flow_description.describe_flow_file(flow_path, described, editor)
         flow = FlowRegistration(
             name=name,
-            description=description,
+            description=in_file or described or None,
             flow_path=flow_path,
             namespace_id=namespace_id,
             owner_id=owner_id,
@@ -211,11 +224,21 @@ class FlowRegistrationService:
         name: str | None = None,
         description: str | None = None,
         namespace_id: int | None = None,
+        may_write_file: bool = True,
+        editor: Any = None,
     ) -> FlowRegistrationOut:
-        """Update a flow registration."""
+        """Update a flow registration.
+
+        A ``description`` (``""`` clears it) is written into the flow's file as well, and into the flow where it is
+        open, before the row changes. A file that cannot take it, or that the caller may not change
+        (``may_write_file`` off), leaves the row alone described. Without one the file is not touched. ``editor``
+        is who wrote it (``describe_flow_file``).
+        """
         flow = self.repo.get_flow(registration_id)
         if flow is None:
             raise FlowNotFoundError(registration_id=registration_id)
+        if description is not None:
+            description = clean_flow_description(description)
         name_changed = name is not None and flow.name != name
         ns_changed = namespace_id is not None and flow.namespace_id != namespace_id
         if name_changed or ns_changed:
@@ -227,10 +250,12 @@ class FlowRegistrationService:
                 clash = self.repo.get_flow_by_name(target_name, target_ns)
                 if clash is not None and clash.id != registration_id:
                     raise FlowExistsError(target_name, target_ns)
+        if description is not None:
+            in_file = may_write_file and flow_description.describe_flow_file(flow.flow_path, description, editor)
+            for row in {flow, *(self.repo.list_flows_by_path(flow.flow_path) if in_file else ())}:
+                row.description = description or None
         if name is not None:
             flow.name = name
-        if description is not None:
-            flow.description = description
         if namespace_id is not None:
             flow.namespace_id = namespace_id
         flow = self.repo.update_flow(flow)

@@ -23,11 +23,13 @@ from pydantic import (
     StrictStr,
     StringConstraints,
     ValidationInfo,
+    computed_field,
     field_validator,
     model_validator,
 )
 
 from flowfile_core.flowfile.param_types import FlowParameter
+from flowfile_core.schemas.flow_description import flow_summary
 from flowfile_core.schemas.semantic_schema import SemanticModelSummary
 from flowfile_core.schemas.sharing_schema import AccessInfo
 from shared.delta_models import DeltaVersionCommit as DeltaVersionCommit  # noqa: F401
@@ -349,6 +351,12 @@ class FlowRegistrationOut(BaseModel):
     author_name: str | None = None
 
     model_config = {"from_attributes": True}
+
+    @computed_field
+    @property
+    def summary(self) -> str | None:
+        """The description's first paragraph as one plain line (``flow_summary``)."""
+        return flow_summary(self.description)
 
 
 class FlowInterfacePort(BaseModel):

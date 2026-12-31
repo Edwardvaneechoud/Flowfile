@@ -1,131 +1,138 @@
 <template>
   <div class="flow-tabs-container">
-    <button
-      v-if="canScrollLeft"
-      type="button"
-      class="tab-scroll-btn left"
-      aria-label="Scroll tabs left"
-      title="More tabs"
-      @click="scrollStrip(-1)"
-    >
-      <span class="material-icons">chevron_left</span>
-    </button>
-    <div ref="tabStrip" class="flow-tabs" @wheel="onTabStripWheel" @scroll.passive="updateOverflow">
-      <!-- trigger-keys=[] : the trigger's default keys include Space, and its keydown
-           handler preventDefaults it — swallowing spaces typed in the rename input. -->
-      <el-tooltip
-        v-for="flow in flows"
-        :key="flow.flow_id"
-        placement="bottom"
-        :show-after="400"
-        :hide-after="0"
-        :trigger-keys="[]"
+    <div class="tab-strip">
+      <button
+        v-if="canScrollLeft"
+        type="button"
+        class="tab-scroll-btn left"
+        aria-label="Scroll tabs left"
+        title="More tabs"
+        @click="scrollStrip(-1)"
       >
-        <template #content>
-          <div>{{ flow.display_name || flow.name }}</div>
-          <div v-if="isDirty(flow.flow_id)" class="tooltip-dirty-line">● Unsaved changes</div>
-          <div v-if="flow.save_note" class="tooltip-dirty-line">{{ flow.save_note }}</div>
-        </template>
-        <div
-          class="flow-tab"
-          :class="{ active: selectedFlowId === flow.flow_id, dirty: isDirty(flow.flow_id) }"
-          @click="selectFlow(flow.flow_id)"
-          @dblclick="startRename(flow.flow_id)"
-          @contextmenu.prevent="openTabMenu($event, flow.flow_id)"
+        <span class="material-icons">chevron_left</span>
+      </button>
+      <div
+        ref="tabStrip"
+        class="flow-tabs"
+        @wheel="onTabStripWheel"
+        @scroll.passive="updateOverflow"
+      >
+        <!-- trigger-keys=[] : the trigger's default keys include Space, and its keydown
+             handler preventDefaults it — swallowing spaces typed in the rename input. -->
+        <el-tooltip
+          v-for="flow in flows"
+          :key="flow.flow_id"
+          placement="bottom"
+          :show-after="400"
+          :hide-after="0"
+          :trigger-keys="[]"
         >
-          <div class="tab-content">
-            <span
-              v-if="nodeStore.isRunning && selectedFlowId === flow.flow_id"
-              class="tab-spinner"
-              aria-label="Running"
-            ></span>
-            <span v-else class="material-icons tab-icon" aria-hidden="true">account_tree</span>
-            <!-- keydown.stop: typing must not reach the tooltip trigger or the
-                 canvas/undo global shortcut handlers. -->
-            <input
-              v-if="renamingFlowId === flow.flow_id"
-              :ref="setRenameInput"
-              v-model="renameValue"
-              class="tab-rename-input"
-              @keydown.stop
-              @keydown.enter.prevent="commitRename"
-              @keydown.escape="cancelRename"
-              @blur="commitRename"
-              @click.stop
-              @dblclick.stop
-            />
-            <span v-else class="tab-name">{{ flow.display_name || flow.name }}</span>
-            <span
-              v-if="flow.save_note"
-              class="material-icons note-mark"
-              data-testid="flow-tab-note"
-              :aria-label="flow.save_note"
-              >cloud_upload</span
-            >
-          </div>
-          <span class="tab-indicator" @dblclick.stop>
-            <span
-              v-if="isDirty(flow.flow_id)"
-              class="dirty-dot"
-              aria-label="Unsaved changes"
-            ></span>
-            <span class="material-icons close-icon" @click.stop="confirmCloseTab(flow.flow_id)">
-              close
+          <template #content>
+            <div>{{ flow.display_name || flow.name }}</div>
+            <div v-if="isDirty(flow.flow_id)" class="tooltip-dirty-line">● Unsaved changes</div>
+            <div v-if="flow.save_note" class="tooltip-dirty-line">{{ flow.save_note }}</div>
+          </template>
+          <div
+            class="flow-tab"
+            :class="{ active: selectedFlowId === flow.flow_id, dirty: isDirty(flow.flow_id) }"
+            @click="selectFlow(flow.flow_id)"
+            @dblclick="startRename(flow.flow_id)"
+            @contextmenu.prevent="openTabMenu($event, flow.flow_id)"
+          >
+            <div class="tab-content">
+              <span
+                v-if="nodeStore.isRunning && selectedFlowId === flow.flow_id"
+                class="tab-spinner"
+                aria-label="Running"
+              ></span>
+              <span v-else class="material-icons tab-icon" aria-hidden="true">account_tree</span>
+              <!-- keydown.stop: typing must not reach the tooltip trigger or the
+                   canvas/undo global shortcut handlers. -->
+              <input
+                v-if="renamingFlowId === flow.flow_id"
+                :ref="setRenameInput"
+                v-model="renameValue"
+                class="tab-rename-input"
+                @keydown.stop
+                @keydown.enter.prevent="commitRename"
+                @keydown.escape="cancelRename"
+                @blur="commitRename"
+                @click.stop
+                @dblclick.stop
+              />
+              <span v-else class="tab-name">{{ flow.display_name || flow.name }}</span>
+              <span
+                v-if="flow.save_note"
+                class="material-icons note-mark"
+                data-testid="flow-tab-note"
+                :aria-label="flow.save_note"
+                >cloud_upload</span
+              >
+            </div>
+            <span class="tab-indicator" @dblclick.stop>
+              <span
+                v-if="isDirty(flow.flow_id)"
+                class="dirty-dot"
+                aria-label="Unsaved changes"
+              ></span>
+              <span class="material-icons close-icon" @click.stop="confirmCloseTab(flow.flow_id)">
+                close
+              </span>
             </span>
-          </span>
-        </div>
-      </el-tooltip>
-      <el-dropdown
-        class="new-flow-menu"
-        trigger="click"
-        placement="bottom-start"
-        :hide-on-click="true"
-        @command="onNewMenuCommand"
+          </div>
+        </el-tooltip>
+      </div>
+      <button
+        v-if="canScrollRight"
+        type="button"
+        class="tab-scroll-btn right"
+        aria-label="Scroll tabs right"
+        title="More tabs"
+        @click="scrollStrip(1)"
       >
-        <button
-          type="button"
-          class="new-flow-tab"
-          aria-label="New or open a flow"
-          title="New or open a flow"
-          data-tutorial="quick-create-btn"
-        >
-          <span class="material-icons" aria-hidden="true">add</span>
-        </button>
-        <template #dropdown>
-          <el-dropdown-menu>
-            <el-dropdown-item command="new" data-testid="new-flow-item">
-              <span class="material-icons new-menu-icon">add</span>
-              <span class="new-menu-label">New flow</span>
-              <span class="new-menu-shortcut">{{ shortcutKeys("N") }}</span>
-            </el-dropdown-item>
-            <el-dropdown-item command="open" data-testid="open-flow-item">
-              <span class="material-icons new-menu-icon">folder_open</span>
-              <span class="new-menu-label">Open flow…</span>
-              <span class="new-menu-shortcut">{{ shortcutKeys("O") }}</span>
-            </el-dropdown-item>
-            <el-dropdown-item command="location" divided data-tutorial="create-at-location-btn">
-              <span class="material-icons new-menu-icon">create_new_folder</span>
-              <span class="new-menu-label">Create at a location…</span>
-            </el-dropdown-item>
-            <el-dropdown-item command="alteryx">
-              <span class="material-icons new-menu-icon">upload_file</span>
-              <span class="new-menu-label">Import Alteryx workflow…</span>
-              <span class="beta-badge">Beta</span>
-            </el-dropdown-item>
-          </el-dropdown-menu>
-        </template>
-      </el-dropdown>
+        <span class="material-icons">chevron_right</span>
+      </button>
     </div>
-    <button
-      v-if="canScrollRight"
-      type="button"
-      class="tab-scroll-btn right"
-      aria-label="Scroll tabs right"
-      title="More tabs"
-      @click="scrollStrip(1)"
+    <el-dropdown
+      class="new-flow-menu"
+      trigger="click"
+      placement="bottom-start"
+      :hide-on-click="true"
+      @command="onNewMenuCommand"
     >
-      <span class="material-icons">chevron_right</span>
-    </button>
+      <button
+        type="button"
+        class="new-flow-tab"
+        aria-label="New or open a flow"
+        title="New or open a flow"
+        data-tutorial="quick-create-btn"
+      >
+        <span class="material-icons" aria-hidden="true">add</span>
+      </button>
+      <template #dropdown>
+        <el-dropdown-menu>
+          <el-dropdown-item command="new" data-testid="new-flow-item">
+            <span class="material-icons new-menu-icon">add</span>
+            <span class="new-menu-label">New flow</span>
+            <span class="new-menu-shortcut">{{ shortcutKeys("N") }}</span>
+          </el-dropdown-item>
+          <el-dropdown-item command="open" data-testid="open-flow-item">
+            <span class="material-icons new-menu-icon">folder_open</span>
+            <span class="new-menu-label">Open flow…</span>
+            <span class="new-menu-shortcut">{{ shortcutKeys("O") }}</span>
+          </el-dropdown-item>
+          <el-dropdown-item command="location" divided data-tutorial="create-at-location-btn">
+            <span class="material-icons new-menu-icon">create_new_folder</span>
+            <span class="new-menu-label">Create at a location…</span>
+          </el-dropdown-item>
+          <el-dropdown-item command="alteryx">
+            <span class="material-icons new-menu-icon">upload_file</span>
+            <span class="new-menu-label">Import Alteryx workflow…</span>
+            <span class="beta-badge">Beta</span>
+          </el-dropdown-item>
+        </el-dropdown-menu>
+      </template>
+    </el-dropdown>
   </div>
 
   <!-- Save Confirmation Modal -->
@@ -178,6 +185,7 @@ import { useNodeStore } from "../../stores/column-store";
 import { useEditorStore } from "../../stores/editor-store";
 import { useFlowSyncStore } from "../../stores/flow-sync-store";
 import { useCatalogStore } from "../../stores/catalog-store";
+import { flowKey, useFlowDescriptionStore } from "../../stores/flow-description-store";
 import { useRecentFlows } from "../../composables/useRecentFlows";
 import { FlowApi } from "../../api";
 import type { FlowSettings } from "../../types";
@@ -238,6 +246,7 @@ const selectedFlowId = ref<number | null>(null);
 const nodeStore = useNodeStore();
 const editorStore = useEditorStore();
 const catalogStore = useCatalogStore();
+const descriptions = useFlowDescriptionStore();
 const { renameFlow: renameRecentFlow, reconcileWithCatalog } = useRecentFlows();
 const saveDialogVisible = ref(false);
 const pendingCloseFlowId = ref<number | null>(null);
@@ -290,13 +299,8 @@ const onTabStripWheel = (event: WheelEvent) => {
 
 const scrollActiveTabIntoView = () => {
   nextTick(() => {
-    const strip = tabStrip.value;
-    const tabs = strip?.querySelectorAll<HTMLElement>(".flow-tab");
-    const active = strip?.querySelector<HTMLElement>(".flow-tab.active");
-    if (!strip || !tabs || !active) return;
-    // The last tab also reveals the trailing "+" button.
-    if (active === tabs[tabs.length - 1]) strip.scrollLeft = strip.scrollWidth;
-    else active.scrollIntoView({ block: "nearest", inline: "nearest" });
+    const active = tabStrip.value?.querySelector<HTMLElement>(".flow-tab.active");
+    active?.scrollIntoView({ block: "nearest", inline: "nearest" });
   });
 };
 
@@ -315,8 +319,10 @@ const isDirty = (flowId: number): boolean => {
 const refreshDirtyState = async (flowId: number | null) => {
   if (flowId === null || flowId < 0) return;
   try {
+    const read = descriptions.startRead();
     const settings = await FlowApi.getFlowSettings(flowId);
     if (!settings) return;
+    descriptions.note(settings, read);
     const idx = flows.value.findIndex((f) => f.flow_id === flowId);
     if (idx !== -1) {
       flows.value[idx] = withSettings(flows.value[idx], settings);
@@ -369,8 +375,10 @@ const loadFlows = (): Promise<void> => {
 const fetchFlows = async () => {
   try {
     isLoading.value = true;
+    const read = descriptions.startRead();
     const flowsData = await getAllFlows();
     flows.value = flowsData;
+    for (const flow of flowsData) descriptions.note(flow, read);
 
     if (nodeStore.flow_id && nodeStore.flow_id !== -1) {
       const flowExists = flowsData.some((flow) => flow.flow_id === nodeStore.flow_id);
@@ -490,6 +498,11 @@ const onTabMenuSelect = (action: string) => {
   }
 };
 
+const unappliedNote = (flowId: number): string | null =>
+  descriptions.unapplied(flowId)
+    ? "The description you are writing is not applied yet. Yes applies it too."
+    : null;
+
 // ---- Bulk close queue ----
 // Walks the targets sequentially: clean flows are marked for closing, dirty ones
 // get the save-confirmation modal. Cancel (dialog X or backing out of the save
@@ -511,14 +524,17 @@ const processNextBulkClose = async () => {
   }
   const settings = await FlowApi.getFlowSettings(next);
   // Gone sessions (null) close as a no-op — close_flow is idempotent.
-  if (settings === null || settings.has_unsaved_changes === false) {
+  if (
+    settings === null ||
+    (settings.has_unsaved_changes === false && !descriptions.unapplied(next))
+  ) {
     decidedCloseIds.value.push(next);
     processNextBulkClose();
     return;
   }
   pendingCloseFlowId.value = next;
   if (saveConfirmationModal.value) {
-    saveConfirmationModal.value.open(next, tabLabelFor(next));
+    saveConfirmationModal.value.open(next, tabLabelFor(next), unappliedNote(next));
   } else {
     // Modal unavailable — leave the flow open rather than dropping unsaved work.
     pendingCloseFlowId.value = null;
@@ -543,7 +559,7 @@ const flushBulkClose = () => {
 const confirmCloseTab = async (flowId: number) => {
   try {
     const settings = await FlowApi.getFlowSettings(flowId);
-    if (settings && settings.has_unsaved_changes === false) {
+    if (settings?.has_unsaved_changes === false && !descriptions.unapplied(flowId)) {
       emit("close-tab", flowId);
       return;
     }
@@ -554,13 +570,21 @@ const confirmCloseTab = async (flowId: number) => {
   pendingCloseFlowId.value = flowId;
 
   if (saveConfirmationModal.value) {
-    saveConfirmationModal.value.open(flowId, tabLabelFor(flowId));
+    saveConfirmationModal.value.open(flowId, tabLabelFor(flowId), unappliedNote(flowId));
   } else {
     console.error("Save confirmation modal reference not available");
   }
 };
 
-const handleSaveAndClose = async () => {
+const handleSaveAndClose = async (flowId: number) => {
+  if (descriptions.unapplied(flowId)) {
+    const refused = await descriptions.applyToFlow(flowId);
+    if (refused) {
+      ElMessage.error({ message: refused, duration: 8000 });
+      handleCloseCancelled();
+      return;
+    }
+  }
   if (saveDialog.value) {
     saveDialog.value.open();
   } else {
@@ -653,6 +677,7 @@ const handleSaveCancelled = () => {
 };
 
 const handleCloseWithoutSaving = (flowId: number) => {
+  descriptions.cancelEdit(flowKey(flowId));
   if (bulkActive.value) {
     decidedCloseIds.value.push(flowId);
     pendingCloseFlowId.value = null;
@@ -730,6 +755,7 @@ watch(
   () => flowSync.rekeyedTo,
   async (moved) => {
     if (!moved || !flows.value.some((flow) => flow.flow_id === moved.from)) return;
+    descriptions.rekey(moved.from, moved.to);
     // Switch first, so the reload keeps this tab instead of falling back to the first flow.
     if (selectedFlowId.value === moved.from) selectFlow(moved.to);
     await loadFlows();
@@ -759,10 +785,18 @@ defineExpose({
 
 <style scoped>
 .flow-tabs-container {
-  position: relative;
+  display: flex;
   width: 100%;
+  min-width: 0;
   height: 100%;
   font-family: var(--font-family-base);
+}
+
+/* Shrinks and scrolls inside itself, so the + after it is always in view. */
+.tab-strip {
+  position: relative;
+  flex: 0 1 auto;
+  min-width: 0;
 }
 
 /* Overlaid on the strip's edges so toggling them never shifts the tabs. */

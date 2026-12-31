@@ -38,7 +38,7 @@ The [function reference](formulas/functions.md) lists every function, and the [p
 <details markdown="1">
 <summary>See it: the execution mode in Flow Settings</summary>
 
-![Flow Settings: Execution Mode Development, Execution location Auto (default worker), Show details during execution ticked, Parallel workers 4](../assets/images/quickstart/flow_settings.png){ width="480px" }
+![Flow Settings: Description, Execution Mode Development, Execution location Auto (default worker), Show details during execution ticked, Parallel workers 4](../assets/images/quickstart/flow_settings.png){ width="480px" }
 
 </details>
 

@@ -960,6 +960,58 @@ def test_publish_refused_while_conflicted(connected, hub, user_id, tmp_path):
     assert refused.json()["detail"]["count"] == 1
 
 
+@pytest.mark.parametrize(
+    ("mine", "after", "warned"), [("Base.", "Theirs.", False), ("Mine.", "Mine.", True), ("Theirs.", "Theirs.", False)]
+)
+def test_merge_takes_the_hubs_description_where_the_person_did_not_change_it(
+    connected, hub, user_id, tmp_path, mine, after, warned
+):
+    path = tmp_path / "described_merge.yaml"
+    flow = _new_flow(user_id, path)
+    flow.flow_settings.description = "Base."
+    flow.save_flow(str(path))
+    assert connected.post("/hub_client/publish", json={"flow_id": flow.flow_id}).status_code == 201
+
+    def theirs(graph):
+        graph.flow_settings.description = "Theirs."
+
+    hub.add_version(flow.flow_settings.hub_origin.flow_uuid, _hub_definition(flow, theirs))
+    flow.flow_settings.description = mine
+
+    body = connected.post("/hub_client/merge", json={"flow_id": flow.flow_id}).json()
+    assert flow.flow_settings.description == after
+    kept = "Both sides changed the flow's description; yours is kept."
+    assert [w for w in body["warnings"] if "description" in w] == ([kept] if warned else [])
+    assert connected.post(f"/editor/undo/?flow_id={flow.flow_id}").json()["success"]
+    assert flow.flow_settings.description == mine
+
+
+def test_a_description_the_hub_no_longer_has_stays_away_after_the_merge(connected, hub, user_id, tmp_path):
+    """The reopened flow held it for this file, so its catalog row does not give it back."""
+    path = tmp_path / "undescribed_merge.yaml"
+    flow = _new_flow(user_id, path)
+    flow.flow_settings.description = "Base."
+    flow.save_flow(str(path))
+    assert connected.post("/hub_client/publish", json={"flow_id": flow.flow_id}).status_code == 201
+    created = connected.post("/catalog/flows", json={"name": "undescribed merge", "flow_path": str(path)})
+    assert created.json()["description"] == "Base."
+
+    def undescribed(graph):
+        graph.flow_settings.description = None
+
+    hub.add_version(flow.flow_settings.hub_origin.flow_uuid, _hub_definition(flow, undescribed))
+    flow_id = flow_file_handler.import_flow(path, user_id=user_id)
+    try:
+        assert connected.post("/hub_client/merge", json={"flow_id": flow_id}).status_code == 200
+        merged = flow_file_handler.get_flow(flow_id)
+        merged.save_flow(str(path))
+        assert merged.flow_settings.description is None
+        assert yaml.safe_load(path.read_text(encoding="utf-8"))["flowfile_settings"]["description"] is None
+        assert connected.get(f"/catalog/flows/{created.json()['id']}").json()["description"] is None
+    finally:
+        connected.delete(f"/catalog/flows/{created.json()['id']}")
+
+
 def test_merge_with_nothing_new_changes_nothing(connected, hub, user_id, tmp_path):
     flow = _new_flow(user_id, tmp_path / "current.yaml")
     assert connected.post("/hub_client/publish", json={"flow_id": flow.flow_id}).status_code == 201

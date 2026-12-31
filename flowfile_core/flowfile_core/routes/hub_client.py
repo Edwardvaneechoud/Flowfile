@@ -42,6 +42,7 @@ from flowfile_core.flowfile.catalog_helpers import (
     resolve_source_registration_id,
     sync_api_compatibility,
 )
+from flowfile_core.flowfile.flow_description import document_description, file_description, mirror_file_description
 from flowfile_core.flowfile.manage.io_flowfile import is_working_copy, working_copy_directory
 from flowfile_core.flowfile.utils import create_unique_id
 from flowfile_core.hub_client import browser_sign_in, client, node_addresses, session
@@ -592,7 +593,8 @@ def merge_newest(request: HubMergeRequest, current_user=Depends(get_current_acti
     (``flow.merge_conflicts``, saved with the flow and marked ``shown: theirs``) until it is settled; publishing and
     running are refused meanwhile. ``hub_origin`` then names the newest version, so the next publish is on top of it.
     Both are set inside the merge's own transaction, so the step carries them: undoing the merge puts the base version
-    back and drops its conflicts, and a redo brings both back.
+    back and drops its conflicts, and a redo brings both back. So is the flow's description, which becomes the hub's
+    newest where the person did not change it.
     """
     from flowfile_core.flowfile.manage.apply_document import apply_document
 
@@ -625,9 +627,18 @@ def merge_newest(request: HubMergeRequest, current_user=Depends(get_current_acti
         held = {k: v for k, v in wrapper.items() if k != "merged"}
     merged_origin = schemas.HubOrigin(hub_url=hub_url, flow_uuid=origin.flow_uuid, version=newest)
 
+    base_text, hub_text, own_text = (document_description(document) for document in (base, latest, live))
+    warnings = [w.message for w in result.warnings]
+    if own_text not in (base_text, hub_text) and hub_text != base_text:
+        # The merge itself words this for the document it made, which holds the hub's text.
+        warnings = [message for message in warnings if "flow setting description" not in message]
+        warnings.append("Both sides changed the flow's description; yours is kept.")
+
     def _hold() -> None:
         flow.merge_conflicts = held
         flow.flow_settings.hub_origin = merged_origin
+        if own_text == base_text:
+            flow.flow_settings.description = hub_text
 
     history, applied_warnings = apply_document(
         flow, shown, f"Merge version {newest} from the hub", current_user, then=_hold
@@ -640,7 +651,7 @@ def merge_newest(request: HubMergeRequest, current_user=Depends(get_current_acti
         applied=True,
         changes=review_items(flow_diff(live, shown)),
         conflicts=[{"key": c.key, "kind": c.kind, "label": c.label, "message": c.message} for c in result.conflicts],
-        warnings=[w.message for w in result.warnings] + applied_warnings,
+        warnings=warnings + applied_warnings,
         history=history,
     )
 
@@ -903,9 +914,11 @@ def open_from_hub(request: HubOpenRequest, current_user=Depends(get_current_acti
         except NamespaceNotFoundError:
             raise HTTPException(status_code=404, detail="Namespace not found") from None
 
+    earlier_description = file_description(flow_path)
     Path(flow_path).parent.mkdir(parents=True, exist_ok=True)
     with open(flow_path, "w", encoding="utf-8") as f:
         yaml.dump(document.model_dump(mode="json"), f, default_flow_style=False, sort_keys=False, allow_unicode=True)
+    mirror_file_description(flow_path, earlier_description)
     if holder == "another" and registers:
         auto_register_flow(flow_path, checked_out["name"], current_user.id)
     flow_file_handler.note_at_open(flow_path, checked_out.get("note"))

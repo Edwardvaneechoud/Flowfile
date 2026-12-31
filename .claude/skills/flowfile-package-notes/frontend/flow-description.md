@@ -1,0 +1,15 @@
+# Flow description in the designer and the catalog
+
+From `flowfile_frontend/CLAUDE.md`. Core's side is `core/flow-description.md`.
+
+**One editor** (`components/flowDescription/FlowDescriptionEditor.vue`) shows, edits and offers to write a description. Its host says how it is stored: `OpenFlowDescription.vue` (the About panel and the top section of Flow Settings) sends `POST /editor/flow_description/`, `CatalogFlowDescription.vue` (the flow's catalog page) sends `PUT /catalog/flows/{id}` with only `description`.
+Everything is left-aligned, Edit directly beside the heading, at the maintainer's request.
+**What is stored** is kept per open flow in `stores/flow-description-store.ts`. The store has no watch on the graph: `HeaderButtons.loadFlowSettings`, the silent save and the flow tabs' reads (load, tab switch, the debounced dirty refresh after every edit, undo, redo and foreign change) pass what they read to `note(settings, read)`. Take `startRead()` before the request, so a slow answer never puts back an older text.
+The route's answer has no history, so `saveToFlow` reads `GET /editor/history_status/` after it, and drops that answer when another mutation was sent meanwhile.
+**A catalog edit of this window** does not come back over the change feed (own events are skipped): `noteRegistration` hands the text to the open flow, and `catalogStore.applyFlowDescription` to every list in place. After a silent save `catalogStore.refreshFlowDescription` reads the registration again.
+**What is being written** is in the store too, by `flowKey(flowId)` or `registrationKey(id)`, so a tab switch or a closed panel keeps it and the panel and the dialog show the same text. A Save As moves it with `rekey`. Saving the flow does not apply it, and a toast says so (`unapplied`); closing the flow asks first, and Yes applies it before the save (`applyToFlow`).
+**Draft with AI** (`POST /ai/flow_description`, surface `flow_description`) needs an open session, so the catalog page offers it only while the flow is open. It stores nothing; each text the person typed is kept in `replaced`, the newest last, for "Put my text back", and an answer after Cancel or Stop is dropped.
+**The About panel** is the DraggableItem `aboutFlow`, open state in `flowfile.aboutFlow.open.v1`. `PanelConfig.insets` place it: `left` is the docked palette's live width, `bottom` the open dock's height. They are part of the config, never of the saved intent, so a width the person chose never freezes the height. The layout button steps aside through `layoutControls`' `sideRect`.
+**Lists**: the tree filter matches a flow on name or `summary` (`flowMatches`), and shows the summary under a matched row; `NamespaceFlowsSection.vue` lists a catalog's flows with theirs.
+A button that goes away when pressed hands the focus to the text field: left on the page, the next Backspace would delete the selected node.
+Tests: `FlowDescriptionEditor.test.ts`, `AboutFlowPanel.test.ts`, `FlowSelectorView.description.test.ts`, `CatalogFlowDescription.test.ts`, `flow-description-store.test.ts`, `NamespaceFlowsSection.test.ts`, and the inset cases in `layoutGeometry.test.ts`.

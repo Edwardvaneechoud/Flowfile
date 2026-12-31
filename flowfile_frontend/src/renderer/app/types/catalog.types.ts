@@ -237,6 +237,8 @@ export interface FlowRegistration {
   id: number;
   name: string;
   description: string | null;
+  // The description's first paragraph on one line, worked out by core; absent from an older core.
+  summary?: string | null;
   flow_path: string;
   namespace_id: number | null;
   owner_id: number;

@@ -27,7 +27,7 @@ from flowfile_core.flowfile.code_generator.expression_helpers import (
 )
 from flowfile_core.flowfile.code_generator.join_handlers import JoinHandlersMixin
 from flowfile_core.flowfile.code_generator.literals import python_literal
-from flowfile_core.flowfile.code_generator.native_handlers import FLOW_VAR, NativeHandlersMixin, literal_lines
+from flowfile_core.flowfile.code_generator.native_handlers import FLOW_VAR, NativeHandlersMixin, call, literal_lines
 from flowfile_core.flowfile.code_generator.param_codegen import (
     SENTINEL_PREFIX,
     apply_param_sentinels,
@@ -2238,6 +2238,7 @@ class FlowGraphCodeConverter(
         lines.append(self._function_def_line())
         lines.append('    """')
         lines.append(f"    ETL Pipeline: {self.flow_graph.__name__}")
+        lines.extend(self._docstring_description())
         lines.append("    Generated from Flowfile")
         lines.append('    """')
         lines.append("    ")
@@ -2252,6 +2253,10 @@ class FlowGraphCodeConverter(
         self._append_module_epilogue(lines)
 
         return "\n".join(lines)
+
+    def _docstring_description(self) -> list[str]:
+        """The flow's description as indented docstring lines; only the Polars export writes it there."""
+        return []
 
     def _function_def_line(self) -> str:
         if not self._codegen_params:
@@ -2283,6 +2288,13 @@ class FlowGraphToPolarsConverter(FlowGraphCodeConverter):
     def __init__(self, flow_graph: FlowGraph):
         super().__init__(flow_graph)
         self.imports.add("import polars as pl")
+
+    def _docstring_description(self) -> list[str]:
+        description = self.flow_graph.flow_settings.description
+        if not description:
+            return []
+        text = description.replace("\\", "\\\\").replace('"""', '\\"\\"\\"')
+        return ["", *(f"    {line}" if line else "" for line in text.split("\n")), ""]
 
     def _handle_random_split(
         self, settings: input_schema.NodeRandomSplit, var_name: str, input_vars: dict[str, str]
@@ -2483,8 +2495,25 @@ class FlowGraphToFlowFrameConverter(SpatialFlowFrameHandlersMixin, NativeHandler
         if declarations:
             body = [*declarations, "", *body]
         if any(f"flow_graph={FLOW_VAR}" in line for line in body):
-            return [f"{FLOW_VAR} = ff.create_flow_graph()", "", *body]
-        return body
+            body = [f"{FLOW_VAR} = ff.create_flow_graph()", "", *body]
+        return body + self._description_lines(body)
+
+    def _description_lines(self, body: list[str]) -> list[str]:
+        """``ff.set_flow_description`` on what the pipeline returns, when the flow has a description.
+
+        It comes last, since frames of separate graphs are only one flow once ``body`` has joined them.
+        A variable ``body`` sets to ``None`` (a subflow without outputs, in a project) has no flow to describe.
+        """
+        description = self.flow_graph.flow_settings.description
+        frames = sorted(self._return_referenced_vars())
+        frames = [var for var in frames if not any(line.startswith(f"{var} = None") for line in body)]
+        if not description or not frames:
+            return []
+        text = "\n    ".join(literal_lines(description))
+        if len(frames) == 1:
+            return ["", *call("ff.set_flow_description", [frames[0], text]).split("\n")]
+        lines = call("ff.set_flow_description", ["_frame", text]).split("\n")
+        return ["", f"for _frame in ({', '.join(frames)}):", *(f"    {line}" for line in lines)]
 
     def _declared_group_ids(self) -> list[int]:
         """Every group a tagged node is in, with its ancestors, parents before children (then by id)."""

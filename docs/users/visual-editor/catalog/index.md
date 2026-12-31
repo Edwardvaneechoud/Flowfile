@@ -124,7 +124,7 @@ Register a flow to enable run tracking, artifact lineage, catalog table producti
 1. Navigate to the desired schema in the tree
 2. Click **Register Flow**
 3. Select the flow file (`.yaml`) from the file browser
-4. Enter a name and optional description
+4. Enter a name and optional description. A file that already has a [description](#flow-descriptions) keeps its own
 5. Click **Register**
 
 ![Register flow](../../../assets/images/guides/catalog/register-flow.png)
@@ -142,7 +142,7 @@ Register a flow to enable run tracking, artifact lineage, catalog table producti
 
 Click a registered flow to see its detail panel:
 
-- **Name** (editable inline) and description
+- **Name** (editable inline) and [description](#flow-descriptions)
 - **Metrics**: total runs, success rate, last run time, artifact count
 - **Actions**: Open in Designer, Modify in notebook (opens the flow with the [canvas notebook](../notebook.md) already showing, where edits sync back to the canvas), Copy (the flow file as YAML, the notebook cells as a `# %%` Python script, or the FlowFrame / Polars export, all read from the flow file without opening it), Run Flow, Cancel Run, Favorite, Delete
 - **Recent Runs** table with status, duration, and trigger type
@@ -156,6 +156,18 @@ Click a registered flow to see its detail panel:
 !!! warning "Missing Flow File"
     If the flow's `.yaml` file has been moved or deleted, a warning banner appears.
     The flow metadata and run history are preserved, but the flow cannot be opened in the designer.
+
+### Flow Descriptions
+
+A flow's page shows its [description](../building-flows.md#describe-a-flow). Click **Edit** beside the heading, or **Write one**, and then **Apply**. You need to be allowed to manage the flow. **Draft with AI** is there while the flow is open in the designer.
+
+The description belongs to the flow's file, and the catalog shows a copy:
+
+- Applying an edit here also changes the file, and the flow if it is open. Unsaved work on the canvas stays unsaved.
+- Saving the flow in the designer updates the catalog.
+- If the file cannot be changed, for example because it is missing or read-only, only the catalog changes.
+
+The first paragraph is the summary. **Filter catalog…** above the tree finds a flow by its name or its summary, and shows the summary under each flow it finds. A catalog's own page lists its flows with their summaries.
 
 ---
 

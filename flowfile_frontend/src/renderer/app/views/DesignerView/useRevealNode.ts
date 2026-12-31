@@ -11,8 +11,8 @@ import {
   type ScreenRect,
 } from "./revealNode";
 
-// The docked panels that can cover a node: Settings, the Data dock and the palette.
-const PANEL_IDS = ["rightDrawer", "bottomDock", "dataActions"] as const;
+// The docked panels that can cover a node: Settings, the Data dock, the palette and About this flow.
+const PANEL_IDS = ["rightDrawer", "bottomDock", "dataActions", "aboutFlow"] as const;
 
 interface RevealTarget {
   nodeId: number;

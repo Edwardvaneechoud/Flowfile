@@ -41,6 +41,7 @@ class AnthropicProvider(LiteLLMProvider):
         # (``model=`` on the request).
         "agent_staged": "claude-haiku-4-5",
         "docgen": "claude-sonnet-5-5",
+        "flow_description": "claude-sonnet-5-5",
         "settings_autocomplete": "claude-haiku-4-5",
         "lineage": "claude-sonnet-5-5",
         "intent_classifier": "claude-haiku-4-5",
