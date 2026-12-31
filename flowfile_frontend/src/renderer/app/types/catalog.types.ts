@@ -237,6 +237,8 @@ export interface FlowRegistration {
   id: number;
   name: string;
   description: string | null;
+  // The description's first paragraph on one line, worked out by core; absent from an older core.
+  summary?: string | null;
   flow_path: string;
   namespace_id: number | null;
   owner_id: number;
@@ -260,6 +262,8 @@ export interface FlowRegistration {
   flow_uuid?: string | null;
   latest_version?: number | null;
   author_name?: string | null;
+  // Only in the answer to an edit of the description: whether the flow's file took it too.
+  description_in_file?: boolean | null;
 }
 
 export type FlowCodeFormat = "yaml" | "notebook" | "flowframe" | "polars";

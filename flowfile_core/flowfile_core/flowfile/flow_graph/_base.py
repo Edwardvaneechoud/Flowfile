@@ -53,6 +53,7 @@ class GraphMixinBase:
         _owner_user_id: int | None
         _session_user_id: int | None
         merge_conflicts: dict | None
+        _description_path: str | None
         _node_observers: list[Callable[[int | str, str, Any, bool], None]]
         _history_manager: HistoryManager
         end_datetime: Any

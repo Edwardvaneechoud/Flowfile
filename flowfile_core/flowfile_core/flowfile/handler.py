@@ -6,6 +6,7 @@ from pathlib import Path
 
 from flowfile_core.configs.flow_logger import FlowLogger
 from flowfile_core.events import publish
+from flowfile_core.flowfile.flow_description import adopt_registered_description
 from flowfile_core.flowfile.flow_graph import FlowGraph
 from flowfile_core.flowfile.manage.io_flowfile import is_working_copy, open_flow
 from flowfile_core.flowfile.utils import create_unique_id
@@ -111,10 +112,15 @@ class FlowfileHandler:
         The flow keeps the id stored in its file unless another user's session already holds that
         id: then it gets a fresh one, so opening a shared file never replaces (or shares) someone
         else's in-memory flow. Re-opening a file the caller already has open still reloads it in place.
+
+        A flow whose file was never given a description takes the text its catalog registration holds, as part of
+        what it opened with, so it does not open as changed.
         """
         if isinstance(flow_path, str):
             flow_path = Path(flow_path)
         imported_flow = open_flow(flow_path, user_id=user_id)
+        if adopt_registered_description(imported_flow, imported_flow.flow_settings.path):
+            imported_flow.mark_as_saved()
         imported_flow.save_note = self._notes_at_open.pop(str(flow_path.resolve()), None)
         if self.held_by_another_user(imported_flow.flow_id, user_id):
             imported_flow.flow_id = create_unique_id()

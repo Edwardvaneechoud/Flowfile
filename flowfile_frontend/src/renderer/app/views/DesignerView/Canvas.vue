@@ -67,6 +67,7 @@ import { useEditorStore } from "../../stores/editor-store";
 import { useFlowStore, FLOW_ID_STORAGE_KEY } from "../../stores/flow-store";
 import { useDrawerStore } from "../../stores/drawer-store";
 import { useTutorialStore } from "../../stores/tutorial-store";
+import { useFlowDescriptionStore } from "../../stores/flow-description-store";
 import { FlowApi } from "../../api";
 import {
   mutationGeneration,
@@ -103,6 +104,7 @@ import layoutControls from "../../components/common/DraggableItem/layoutControls
 import { useItemStore } from "../../components/common/DraggableItem/stateStore";
 import TabbedDrawer from "./TabbedDrawer.vue";
 import { drawers } from "./drawerRegistry";
+import AboutFlowPanel from "../../components/flowDescription/AboutFlowPanel.vue";
 import type { DrawerDef } from "../../types/drawer.types";
 import ContextMenu from "./ContextMenu.vue";
 import FileDropOverlay from "./FileDropOverlay.vue";
@@ -138,6 +140,7 @@ const nodeStore = useNodeStore();
 const editorStore = useEditorStore();
 const flowStore = useFlowStore();
 const drawerStore = useDrawerStore();
+const descriptionStore = useFlowDescriptionStore();
 const rawCustomNode = markRaw(CustomNode);
 const rawGroupNode = markRaw(GroupNode);
 const rawCommentNode = markRaw(CommentNode);
@@ -394,6 +397,21 @@ const dataActionsWidth = computed(() => {
   const intent = itemStore.items["dataActions"];
   if (!intent || intent.dock !== "left") return 0;
   return intent.h.size ?? DATA_ACTIONS_WIDTH;
+});
+// About this flow sits beside the palette and above the dock.
+const ABOUT_FLOW_WIDTH = 340;
+const aboutOpen = computed(() => flowStore.flowId > 0 && descriptionStore.panelOpen);
+const closeAbout = () => {
+  descriptionStore.panelOpen = false;
+};
+const aboutRect = computed(() => {
+  const intent = itemStore.items.aboutFlow;
+  const config = itemStore.panelConfigs.aboutFlow;
+  if (!aboutOpen.value || !intent || !config || intent.dock !== "left") return null;
+  return computeLayout(intent, config, itemStore.containerBounds, false);
+});
+watch(aboutOpen, (open) => {
+  if (open) void nextTick(() => itemStore.bringToFront("aboutFlow"));
 });
 const drawerLeftOverride = (d: DrawerDef): number | undefined =>
   d.id === "bottomDock" ? dataActionsWidth.value : undefined;
@@ -1669,6 +1687,19 @@ defineExpose({
       >
         <NodeList @dragstart="onDragStart" />
       </draggable-item>
+      <draggable-item
+        v-if="aboutOpen"
+        id="aboutFlow"
+        :show-left="true"
+        :initial-width="ABOUT_FLOW_WIDTH"
+        initial-position="left"
+        :inset-left="dataActionsWidth"
+        :inset-bottom="dockRect?.height ?? 0"
+        title="About this flow"
+        :on-minimize="closeAbout"
+      >
+        <AboutFlowPanel />
+      </draggable-item>
       <TabbedDrawer
         v-for="d in drawers"
         :key="d.id"
@@ -1680,6 +1711,7 @@ defineExpose({
       <layoutControls
         v-if="flowStore.flowId > 0"
         :dock-rect="dockRect"
+        :side-rect="aboutRect"
         @reset-layout-graph="handleResetLayoutGraph"
       />
     </main>

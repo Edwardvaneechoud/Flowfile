@@ -336,6 +336,7 @@
           :namespace="catalogStore.selectedNamespace"
           @close="handleCloseDetail"
           @open-semantic-model="selectSemanticModel($event)"
+          @view-flow="navigateToFlow($event)"
         />
         <!-- Table detail view -->
         <TableDetailPanel

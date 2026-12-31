@@ -1,6 +1,6 @@
-"""Declare and set flow parameters (the ``${name}`` values gates and node settings read).
+"""Declare and set flow parameters (the ``${name}`` values gates and node settings read), and the flow's description.
 
-Both helpers take the graph or any frame on it. A cross-graph merge (joining frames from two
+The helpers take the graph or any frame on it. A cross-graph merge (joining frames from two
 graphs, or a native node over them) replaces the graph object, so after one pass a frame, or
 re-read ``frame.flow_graph``, rather than keeping an old ``FlowGraph`` handle.
 """
@@ -16,9 +16,10 @@ from pydantic import ValidationError
 from flowfile_core.flowfile.flow_graph import FlowGraph
 from flowfile_core.flowfile.param_types import FlowParameter, ParamValue, coerce_param_value, stringify_param_value
 from flowfile_core.flowfile.parameter_resolver import find_unresolved_in_model
+from flowfile_core.schemas.flow_description import clean_flow_description
 from flowfile_frame.enums import ParamType, ParamTypeLiteral, _literal
 from flowfile_frame.native import NativeNodeError
-from flowfile_frame.notebook import current
+from flowfile_frame.notebook import current, refuse
 
 if TYPE_CHECKING:
     from flowfile_frame.expr import Expr
@@ -267,3 +268,26 @@ def set_flow_parameter(flow: FlowGraph | FlowFrame, name: str | Parameter, value
         except ValueError as exc:
             raise NativeNodeError(f"Flow parameter {name!r}: {exc}") from exc
     parameter.default_value = raw
+
+
+def _description_text(text: Any) -> str:
+    """``text`` as a flow description is stored, or a ``NativeNodeError`` saying why it is not one."""
+    if not isinstance(text, str):
+        raise NativeNodeError(f"A flow description is text, got {type(text).__name__}")
+    try:
+        return clean_flow_description(text)
+    except ValueError as exc:
+        raise NativeNodeError(str(exc)) from exc
+
+
+def set_flow_description(flow: FlowGraph | FlowFrame, text: str) -> None:
+    """Set the flow's description, saved in its file and shown in the catalog.
+
+    ``text`` is Markdown of at most 10,000 characters; its first paragraph is the summary shown in
+    lists and read by the AI. ``""`` clears it. Read it back with
+    ``frame.flow_graph.flow_settings.description``. Frames of two flows brought together keep the
+    first flow's description, or the other's when the first has none.
+    """
+    refuse("ff.set_flow_description", "sets text a sync does not push to the canvas")
+    graph = _graph_of(flow)
+    graph.flow_settings.description = _description_text(text)

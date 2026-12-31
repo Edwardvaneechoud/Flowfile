@@ -209,6 +209,7 @@ Request and response models are next to each route. With core running, `http://l
 | `/ai/diff/stage`, `/ai/diff/{id}/accept`, `/reject` | `diff_routes.py` |
 | `/ai/inline_action`, `/ai/command_palette`, `/ai/suggest_next_node`, `/ai/autocomplete/*` | One file each |
 | `/ai/lineage_question`, `/ai/explain_run_failure`, `/ai/generate_documentation` | `lineage_routes.py`, `run_failure_routes.py`, `docgen_routes.py` |
+| `/ai/flow_description` | `flow_description_routes.py` |
 | `/ai/generate_chart`, `/ai/plan_dashboard`, `/ai/dashboard_story` | `chart_routes.py`, `dashboard_routes.py` |
 | `/ai/providers`, `/ai/policy`, `/ai/records` | `byok_routes.py`, `policy_routes.py`, `record_routes.py` |
 | `/ai/assistant/*` | `assistant/routes.py`, `build_routes.py`, `knowledge_routes.py` |

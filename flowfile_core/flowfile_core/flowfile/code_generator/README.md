@@ -21,7 +21,9 @@ confidently recognize stays a named statement, so output degrades to "less
 pretty", never "wrong". After `convert()`, `emissions()` returns those statements
 (each with the `node_ids` it contains) so the notebook can split the body into cells;
 `FlowGraphToFlowFrameConverter(graph, placeholders=True)` turns a node it cannot
-express into `ff.canvas_node(...)` instead of failing. The round-trip tests (exec the generated code,
+express into `ff.canvas_node(...)` instead of failing. A flow description becomes the last
+statement of the FlowFrame function (`ff.set_flow_description`, never part of an emission, so the
+notebook has no cell for it) and a paragraph of the Polars function's docstring. The round-trip tests (exec the generated code,
 `assert_frame_equal` against the engine) are the correctness net.
 
 ## Files
