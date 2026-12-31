@@ -21,11 +21,15 @@ import polars as pl
 from flowfile_core.schemas.transform_schema import (
     METRES_PER_UNIT,
     GeoBufferInput,
+    GeoBuildShapesInput,
     GeoCreatePointsInput,
     GeoDistanceInput,
     GeoFindNearestInput,
+    GeoGeneralizeInput,
+    GeoMakeGridInput,
     GeoSpatialInfoInput,
     GeoSpatialMatchInput,
+    GeoSpatialProcessInput,
     SpatialMeasure,
     SpatialRelation,
 )
@@ -55,11 +59,31 @@ negation of ``DISJOINT``."""
 
 _POINT = "geoarrow.point"
 _MULTIPOINT = "geoarrow.multipoint"
+_LINE = "geoarrow.linestring"
+_MULTILINE = "geoarrow.multilinestring"
 _POLYGON = "geoarrow.polygon"
 _MULTIPOLYGON = "geoarrow.multipolygon"
-_MULTI = (_MULTIPOINT, "geoarrow.multilinestring", _MULTIPOLYGON)
-_COMPUTED = (_POINT, "geoarrow.linestring", _POLYGON, *_MULTI)
+_MULTI = (_MULTIPOINT, _MULTILINE, _MULTIPOLYGON)
+_COMPUTED = (_POINT, _LINE, _POLYGON, *_MULTI)
 _BOUNDS = ("xmin", "ymin", "xmax", "ymax")
+MAX_GRID_CELLS = 1_000_000
+"""How many cells Make grid makes at most in one run, so a size typed wrong does not fill the memory."""
+GRID_LIMIT = "Make grid would make {} cells, more than {}: choose a larger cell size"
+MAX_GRID_CORNERS = 50_000_000
+"""How many corner points a grid per shape copies at most: every cell carries the row of its shape, some 56 bytes a
+corner."""
+GRID_CORNER_LIMIT = (
+    "Make grid would copy {} corner points into its cells, more than {}: choose a larger cell size, "
+    "or use Generalize on the shapes first"
+)
+MAP_EDGE = 20037508.34
+"""Where ``MERCATOR`` ends to the east and, below 0, to the west. A corner past it would come back on the other side."""
+BOX_STEPS = 32
+"""In how many pieces each side of a box is moved to another coordinate system, where a straight line can be bent."""
+CROSSED = "Spatial process cannot combine the shapes of {} rows: a polygon that crosses itself has no clear area"
+GRID_COLUMN, GRID_ROW = "__ff_grid_column", "__ff_grid_row"
+_GRID_EDGES = ("__ff_grid_left", "__ff_grid_bottom", "__ff_grid_right", "__ff_grid_top")
+_GRID_SIDE = "__ff_grid_side"
 TARGET_ROW = "__ff_target_row"
 TARGET_SHAPE = "__ff_target_shape"
 UNIVERSE_SHAPE = "__ff_universe_shape"
@@ -190,11 +214,21 @@ def geo_create_points_frame(
     return lf.with_columns(point.alias(settings.output_column_name))
 
 
+def _middle_latitude(geo: ModuleType, ground: pl.Expr) -> pl.Expr:
+    """The latitude halfway up a geometry in longitude and latitude, in radians."""
+    box = geo.bounds(ground).ext.storage()
+    return ((box.struct.field("ymin") + box.struct.field("ymax")) / 2).radians()
+
+
+def _stretch(latitude: pl.Expr) -> pl.Expr:
+    """How many times larger ``MERCATOR`` draws the ground at a *latitude* in radians."""
+    return (1 - ECCENTRICITY_SQUARED * latitude.sin() ** 2).sqrt() / latitude.cos()
+
+
 def _zone(geo: ModuleType, ground: pl.Expr, metres: float) -> pl.Expr:
     """A polygon in ``MERCATOR``, *metres* around a geometry of one part in longitude and latitude."""
-    box = geo.bounds(ground).ext.storage()
-    latitude = ((box.struct.field("ymin") + box.struct.field("ymax")) / 2).radians()
-    radius = metres * (1 - ECCENTRICITY_SQUARED * latitude.sin() ** 2).sqrt() / latitude.cos()
+    latitude = _middle_latitude(geo, ground)
+    radius = metres * _stretch(latitude)
     northward = radius**2 * latitude.sin() / (2 * EARTH_RADIUS)
     drawn = geo.buffer(
         geo.to_crs(ground, MERCATOR),
@@ -470,3 +504,309 @@ def geo_find_nearest_frames(
     )
     unmatched = rows.join(near.select(TARGET_ROW).unique(), on=TARGET_ROW, how="anti").drop(TARGET_ROW)
     return matched, unmatched
+
+
+def _scaled(geo: ModuleType, shape: pl.Expr, kind: str, factor: pl.Expr) -> pl.Expr:
+    """A line, polygon or multipolygon in ``MERCATOR`` with every coordinate times a *factor* per row."""
+
+    def coordinates(axis: str) -> pl.Expr:
+        numbers = pl.element().struct.field(axis)
+        for _ in range({_LINE: 0, _POLYGON: 1, _MULTIPOLYGON: 2}[kind]):
+            numbers = pl.element().list.eval(numbers)
+        return shape.ext.storage().list.eval(numbers) * factor
+
+    build = {
+        _LINE: geo.line_string,
+        _POLYGON: geo.polygons_from_nested_coordinates,
+        _MULTIPOLYGON: geo.multi_polygons_from_nested_coordinates,
+    }[kind]
+    return build(coordinates("x"), coordinates("y"), crs=MERCATOR)
+
+
+def _generalized_part(geo: ModuleType, ground: pl.Expr, kind: str, metres: float, keep_small_parts: bool) -> pl.Expr:
+    """A line, polygon or multipolygon in longitude and latitude with fewer points, in ``MERCATOR``.
+
+    GeoPolars takes one distance for a whole column. So each shape is first shrunk by what the map stretches it at its
+    middle latitude, which makes a metre on the map one over the ground, and enlarged again afterwards.
+    """
+    stretch = _stretch(_middle_latitude(geo, ground))
+    small = _scaled(geo, geo.to_crs(ground, MERCATOR), kind, 1 / stretch)
+    return _scaled(geo, geo.simplify(small, metres, preserve_topology=keep_small_parts), kind, stretch)
+
+
+def _as_multipolygon(geo: ModuleType, polygon: pl.Expr) -> pl.Expr:
+    return geo.multi_polygons_from_polygons(pl.concat_list([polygon]))
+
+
+def geo_generalize_frame(
+    lf: pl.LazyFrame, settings: GeoGeneralizeInput, schema: pl.Schema | None = None
+) -> pl.LazyFrame:
+    """*lf* with the lines or polygons of one column drawn with fewer points, in that column's coordinate system.
+
+    The distance is measured over the ground at the middle latitude of each part, or flat in the coordinate system's
+    own units. Points come back as they are. A polygon can fall apart when it loses points, so polygons give
+    multipolygons, unless small parts are kept, which also keeps every polygon whole. A shape that disappears gives
+    null.
+
+    Raises:
+        ValueError: The distance is in a unit of length and the geometry names no coordinate system.
+    """
+    settings.check()
+    geo = _geopolars()
+    schema = lf.collect_schema() if schema is None else schema
+    name, dtype = settings.geometry_column, geometry_dtype(schema, settings.geometry_column)
+    kind, metres, keep = dtype.ext_name(), METRES_PER_UNIT.get(settings.unit), settings.keep_small_parts
+    if kind in (_POINT, _MULTIPOINT):
+        return lf.with_columns(pl.col(name).alias(settings.output_column_name))
+    can_split = kind == _POLYGON and not keep
+    if metres is None:
+        flat = geo.force_2d(pl.col(name))
+        shape = _as_multipolygon(geo, flat) if can_split else flat
+        drawn = geo.simplify(shape, settings.distance, preserve_topology=keep)
+    else:
+        size, ground = settings.distance * metres, _on_the_ground(geo, name, dtype)
+        if can_split:
+            drawn = _generalized_part(geo, _as_multipolygon(geo, ground), _MULTIPOLYGON, size, keep)
+        elif kind == _MULTILINE:
+            parts = geo.parts(ground).list.eval(_generalized_part(geo, pl.element(), _LINE, size, keep))
+            drawn = geo.multi_line_string_from_line_strings(parts)
+        elif kind == _MULTIPOLYGON:
+            part = _generalized_part(geo, _as_multipolygon(geo, pl.element()), _MULTIPOLYGON, size, keep)
+            drawn = geo.multi_polygons_from_polygons(geo.parts(ground).list.eval(geo.parts(part).explode()))
+        else:
+            drawn = _generalized_part(geo, ground, kind, size, keep)
+        drawn = geo.to_crs(drawn, crs_of(dtype))
+    return lf.with_columns(pl.when(~geo.is_empty(drawn)).then(drawn).alias(settings.output_column_name))
+
+
+def _polygons_only(node: str, name: str, dtype: pl.DataType) -> None:
+    """Raise ``ValueError`` unless geometry column *name* holds polygons."""
+    if dtype.ext_name() not in (_POLYGON, _MULTIPOLYGON):
+        kind = dtype.ext_name().removeprefix("geoarrow.")
+        raise ValueError(f'{node} works on polygons, and "{name}" holds {kind} geometries')
+
+
+def _combined(geo: ModuleType, shapes: list[tuple[pl.Expr, pl.DataType]]) -> pl.Expr:
+    """The area any of the polygons covers: their parts in one multipolygon, which buffering by 0 merges.
+
+    One null shape gives null."""
+    parts = [
+        geo.parts(shape) if dtype.ext_name() == _MULTIPOLYGON else pl.concat_list([shape]) for shape, dtype in shapes
+    ]
+    return geo.buffer(geo.multi_polygons_from_polygons(pl.concat_list(parts)), 0, promote_to_multi="always")
+
+
+def _stop_on_crossed(geo: ModuleType, shape: pl.Expr, sources: list[pl.Expr]) -> pl.Expr:
+    """*shape*, unless one of its *sources* crosses itself: merging would drop a part of it without a word."""
+    crossed = pl.any_horizontal((~geo.is_valid_ogc(source)).fill_null(False) for source in sources).sum()
+    stop = pl.format(CROSSED, crossed)
+    return pl.when(pl.when(crossed > 0).then(stop).cast(pl.Int64).is_null()).then(shape)
+
+
+def geo_spatial_process_frame(
+    lf: pl.LazyFrame, settings: GeoSpatialProcessInput, schema: pl.Schema | None = None
+) -> pl.LazyFrame:
+    """*lf* with a multipolygon per row, made of the polygons in the two columns *settings* names.
+
+    Heights are left out. A missing shape counts as no area, so combining it with a polygon gives that polygon. Nothing
+    left gives null. A polygon that crosses itself stops the run: which area it means is not for this node to guess.
+
+    Raises:
+        ValueError: A column holds no polygons, or the two are in different coordinate systems.
+    """
+    settings.check()
+    geo = _geopolars()
+    schema = lf.collect_schema() if schema is None else schema
+    names = settings.first_column, settings.second_column
+    first_dtype, second_dtype = (geometry_dtype(schema, name) for name in names)
+    for name, dtype in zip(names, (first_dtype, second_dtype), strict=True):
+        _polygons_only("Spatial process", name, dtype)
+    _same_crs(names[0], first_dtype, names[1], second_dtype)
+    first, second = (geo.force_2d(pl.col(name)) for name in names)
+
+    whole = {
+        name: shape if dtype.ext_name() == _MULTIPOLYGON else _as_multipolygon(geo, shape)
+        for name, shape, dtype in (("first", first, first_dtype), ("second", second, second_dtype))
+    }
+    if settings.action == "combine":
+        shape = _combined(geo, [(first, first_dtype), (second, second_dtype)])
+    elif settings.action == "intersection":
+        shape = geo.intersection(first, second, promote_to_multi="always")
+    elif settings.action == "inverse_intersection":
+        both = geo.intersection(first, second, promote_to_multi="always")
+        either = _combined(geo, [(first, first_dtype), (second, second_dtype)])
+        shape = geo.difference(either, both, promote_to_multi="always")
+    else:
+        kept, cut = (first, second) if settings.action == "first_minus_second" else (second, first)
+        shape = geo.difference(kept, cut, promote_to_multi="always")
+    if settings.action not in ("intersection", "second_minus_first"):
+        shape = pl.when(second.is_null()).then(whole["first"]).otherwise(shape)
+    if settings.action not in ("intersection", "first_minus_second"):
+        shape = pl.when(first.is_null()).then(whole["second"]).otherwise(shape)
+    if settings.action in ("combine", "inverse_intersection"):
+        shape = _stop_on_crossed(geo, shape, [first, second])
+    return lf.with_columns(pl.when(~geo.is_empty(shape)).then(shape).alias(settings.output_column_name))
+
+
+def geo_build_shapes_frame(
+    lf: pl.LazyFrame, settings: GeoBuildShapesInput, schema: pl.Schema | None = None
+) -> pl.LazyFrame:
+    """One row per group of *lf*: the group columns and the polygon or line its points make.
+
+    A row without a point adds nothing. A group with too few points for the shape gives null: two for a line, three
+    that do not all lie on one line for a convex hull, and three for a polygon.
+
+    Raises:
+        ValueError: The point column holds other shapes, or a group or order column is not in the input.
+    """
+    settings.check()
+    geo = _geopolars()
+    schema = lf.collect_schema() if schema is None else schema
+    name, dtype = settings.point_column, geometry_dtype(schema, settings.point_column)
+    if dtype.ext_name() != _POINT:
+        kind = dtype.ext_name().removeprefix("geoarrow.")
+        raise ValueError(f'Build shapes works on points, and "{name}" holds {kind} geometries')
+    ordered = settings.shape != "convex_hull"
+    for column in [*settings.group_columns, *([settings.order_column] if ordered else [])]:
+        if column not in schema:
+            raise ValueError(f'The column "{column}" is not in the input')
+
+    point = geo.force_2d(pl.col(name))
+    placed = geo.x(point).is_finite() & geo.y(point).is_finite()
+    corners = point.filter(placed)
+    if ordered:
+        order = pl.col(settings.order_column).filter(placed)
+        corners = corners.sort_by(order, nulls_last=True, maintain_order=True)
+    output = settings.output_column_name
+    keys = list(dict.fromkeys(settings.group_columns)) or [TARGET_ROW]
+    rows = lf if settings.group_columns else lf.with_columns(pl.lit(0).alias(TARGET_ROW))
+    built = rows.group_by(keys).agg(corners.alias(output))
+    if not ordered:
+        shape = geo.convex_hull(geo.multi_point_from_points(output))
+        shape = pl.when(~geo.is_empty(shape)).then(shape)
+    else:
+        line = geo.line_string_from_vertices(output)
+        if settings.shape == "line":
+            shape = pl.when(pl.col(output).list.len() >= 2).then(line)
+        else:
+            ring = geo.close_rings(line)
+            polygon = geo.polygons_from_rings_in_single_column(pl.concat_list([ring]))
+            shape = pl.when(geo.count_coordinates(ring) >= 4).then(polygon)
+    built = built.with_columns(shape.alias(output))
+    return built if settings.group_columns else built.drop(TARGET_ROW)
+
+
+def _with_grid_edges(
+    geo: ModuleType, lf: pl.LazyFrame, name: str, dtype: pl.DataType, metres: float | None
+) -> pl.LazyFrame:
+    """*lf* with the edges of the box around geometry column *name*, in the coordinates its grid is laid in.
+
+    An empty shape has none. A straight side in a projected coordinate system is bent in ``MERCATOR``, so its box is
+    moved there in pieces: the grid then covers the whole shape and not only its corners.
+    """
+
+    def edges(box: pl.Expr) -> list[pl.Expr]:
+        return [box.struct.field(bound).alias(edge) for bound, edge in zip(_BOUNDS, _GRID_EDGES, strict=True)]
+
+    own = pl.col(name) if metres is None else _on_the_ground(geo, name, dtype, crs_of(dtype))
+    own = pl.when(~geo.is_empty(own)).then(own)
+    if metres is None:
+        return lf.with_columns(edges(geo.bounds(own).ext.storage()))
+    if pl.select(geo.is_geographic(pl.lit(None, dtype=dtype))).item():
+        return lf.with_columns(edges(geo.bounds(geo.to_crs(own, MERCATOR)).ext.storage()))
+    left, bottom, right, top = (pl.col(edge) for edge in _GRID_EDGES)
+    steps = [step / BOX_STEPS for step in range(BOX_STEPS + 1)]
+    xs, ys = [left + (right - left) * step for step in steps], [bottom + (top - bottom) * step for step in steps]
+    around = geo.line_string(
+        pl.concat_list([*xs, *xs, *([left] * len(ys)), *([right] * len(ys))]),
+        pl.concat_list([*([bottom] * len(xs)), *([top] * len(xs)), *ys, *ys]),
+        crs=crs_of(dtype),
+    )
+    moved = geo.bounds(geo.to_crs(around, MERCATOR)).ext.storage()
+    lf = lf.with_columns(edges(geo.bounds(own).ext.storage())).with_columns(moved.alias(_GRID_SIDE))
+    return lf.with_columns(edges(pl.col(_GRID_SIDE)))
+
+
+def geo_make_grid_frame(lf: pl.LazyFrame, settings: GeoMakeGridInput, schema: pl.Schema | None = None) -> pl.LazyFrame:
+    """A row per cell of a grid over the shapes of *lf*: one grid over all of them, or one per shape.
+
+    Cells are squares as large over the ground as asked for at the middle latitude of what the grid covers, and are
+    named by their column and row, counted from the north-west corner: ``Grid1_1``. One grid for all covers the whole
+    rectangle around the shapes. A grid per shape only keeps the cells that cover a part of it. An empty shape and a
+    point without a place get no cells. A grid ends at the 180 degree meridian, where its last cells are narrower.
+
+    Raises:
+        ValueError: The size is in a unit of length and the geometry names no coordinate system, or cells are to be
+            clipped to a geometry that is no polygon.
+    """
+    settings.check()
+    geo = _geopolars()
+    schema = lf.collect_schema() if schema is None else schema
+    name, dtype = settings.geometry_column, geometry_dtype(schema, settings.geometry_column)
+    is_area = dtype.ext_name() in (_POLYGON, _MULTIPOLYGON)
+    if settings.clip:
+        _polygons_only("Clipping a grid", name, dtype)
+    crs, metres = crs_of(dtype), METRES_PER_UNIT.get(settings.unit)
+    system = crs if metres is None else MERCATOR
+    drawn = pl.col(name) if metres is None else _on_the_ground(geo, name, dtype, MERCATOR)
+
+    left, bottom, right, top = (pl.col(edge) for edge in _GRID_EDGES)
+    grids = _with_grid_edges(geo, lf, name, dtype, metres)
+    has_place = pl.all_horizontal(pl.col(edge).is_finite() for edge in _GRID_EDGES)
+    grids = grids.filter(has_place)
+    if not settings.per_shape:
+        grids = grids.select(pl.min(*_GRID_EDGES[:2]), pl.max(*_GRID_EDGES[2:])).filter(has_place)
+    if metres is None:
+        side = pl.lit(settings.cell_size)
+    else:
+        corner = (geo.y(geo.to_crs(geo.point(left, edge, crs=MERCATOR), DEGREES)) for edge in (bottom, top))
+        side = settings.cell_size * metres * _stretch((sum(corner) / 2).radians())
+    grids = grids.with_columns(side.alias(_GRID_SIDE))
+
+    across, up = (
+        ((high - low) / pl.col(_GRID_SIDE) - 1e-9).ceil().clip(lower_bound=1)
+        for low, high in ((left, right), (bottom, top))
+    )
+    cells = (across * up).sum()
+    refused = pl.format(GRID_LIMIT, cells.clip(upper_bound=9e18).cast(pl.Int64), pl.lit(MAX_GRID_CELLS))
+    refusal = pl.when(cells > MAX_GRID_CELLS).then(refused)
+    if settings.per_shape:
+        corners = (across * up * geo.count_coordinates(name)).sum()
+        copied = pl.format(GRID_CORNER_LIMIT, corners.clip(upper_bound=9e18).cast(pl.Int64), pl.lit(MAX_GRID_CORNERS))
+        refusal = refusal.when(corners > MAX_GRID_CORNERS).then(copied)
+    is_fine = refusal.cast(pl.Int64).is_null()
+    grids = (
+        grids.with_columns(
+            pl.int_ranges(0, pl.when(is_fine).then(across).cast(pl.Int64)).alias(GRID_COLUMN),
+            pl.when(is_fine).then(up).cast(pl.Int64).alias(GRID_ROW),
+        )
+        .explode(GRID_COLUMN)
+        .with_columns(pl.int_ranges(0, pl.col(GRID_ROW)).alias(GRID_ROW))
+        .explode(GRID_ROW)
+    )
+
+    def edges(start: pl.Expr, index: str, sign: int, steps: tuple[int, ...]) -> pl.Expr:
+        return pl.concat_list([start + sign * (pl.col(index) + step) * pl.col(_GRID_SIDE) for step in steps])
+
+    x, y = edges(left, GRID_COLUMN, 1, (0, 1, 1, 0, 0)), edges(top, GRID_ROW, -1, (1, 1, 0, 0, 1))
+    if metres is not None:
+        x = x.list.eval(pl.element().clip(-MAP_EDGE, MAP_EDGE))
+    cell = geo.polygons_from_coordinates(x, y, crs=system)
+    output, cell_name = settings.output_column_name, settings.name_column_name
+    if settings.per_shape and not is_area:
+        # in the grid's own coordinates, where a point on the first corner is exactly on it
+        grids = grids.with_columns(cell.alias(UNIVERSE_SHAPE)).filter(
+            _related(geo, pl.col(UNIVERSE_SHAPE), drawn, "intersects")
+        )
+    grids = grids.with_columns((cell if system == crs else geo.to_crs(cell, crs)).alias(UNIVERSE_SHAPE))
+    result = pl.col(UNIVERSE_SHAPE)
+    if settings.per_shape and is_area:
+        shared = geo.intersection(result, geo.force_2d(pl.col(name)), promote_to_multi="always")
+        grids = grids.with_columns(shared.alias(TARGET_SHAPE)).filter(~geo.is_empty(TARGET_SHAPE))
+        result = pl.col(TARGET_SHAPE) if settings.clip else result
+    label = pl.format("Grid{}_{}", pl.col(GRID_COLUMN) + 1, pl.col(GRID_ROW) + 1)
+    grids = grids.with_columns(label.alias(cell_name), result.alias(output))
+    if not settings.per_shape:
+        return grids.select(cell_name, output)
+    helpers = {*_GRID_EDGES, _GRID_SIDE, GRID_COLUMN, GRID_ROW, UNIVERSE_SHAPE}
+    return grids.drop(*helpers, *([TARGET_SHAPE] if is_area else []))

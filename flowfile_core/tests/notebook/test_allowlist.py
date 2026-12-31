@@ -215,6 +215,10 @@ EMITTED_OUTSIDE_THE_CORPUS: dict[tuple[str, str], str] = {
             "geo_distance",
             "geo_spatial_match",
             "geo_find_nearest",
+            "geo_generalize",
+            "geo_spatial_process",
+            "geo_build_shapes",
+            "geo_make_grid",
         )
     },
     ("FlowFrame", "rename"): f"{_CG}.join_handlers:JoinHandlersMixin._apply_pre_join_transformations",

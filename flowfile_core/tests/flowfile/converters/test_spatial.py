@@ -21,7 +21,10 @@ pytest.importorskip("geopolars")
 
 FIXTURE = Path(__file__).parent / "fixtures" / "spatial.yxmd"
 SYNTHETIC_YXDB = Path(__file__).parents[2] / "support_files" / "data" / "yxdb" / "synthetic_classic_extras.yxdb"
-SPATIAL = ("CreatePoints", "TradeArea", "Buffer", "SpatialInfo", "Distance", "SpatialMatch", "FindNearest", "MapInput")
+SPATIAL = (
+    *("CreatePoints", "TradeArea", "Buffer", "SpatialInfo", "Distance", "SpatialMatch", "FindNearest", "MapInput"),
+    *("Generalize", "SpatialProcess", "PolyBuild", "MakeGrid"),
+)
 PLUGINS = dict.fromkeys(SPATIAL, "AlteryxSpatialPluginsGui")
 
 CUSTOMERS = [["p", "4.95", "52.35"], ["q", "9.0", "50.0"], ["r", "5.10", "52.10"]]
@@ -1298,6 +1301,41 @@ def nearest(
     return tool(tool_id, "FindNearest", config)
 
 
+def generalize(
+    tool_id: int, distance_: str, column: str = "Shape", units: str = "Miles", keep: str = "True", layer: str = "False"
+) -> str:
+    config = (
+        f'<SpatialObjectField>{column}</SpatialObjectField><IncludeSourceInOutput value="{keep}"/>'
+        f'<Threshold>{distance_}</Threshold><Units>{units}</Units><Layerwise value="{layer}"/>'
+    )
+    return tool(tool_id, "Generalize", config)
+
+
+def process(tool_id: int, action: str, first: str = "A", second: str = "B", no_empty: str = "False") -> str:
+    config = f'<SpatialObjFields field1="{first}" field2="{second}"/><Action action="{action}" noEmpty="{no_empty}"/>'
+    return tool(tool_id, "SpatialProcess", config)
+
+
+def poly_build(tool_id: int, build: str, column: str = "at", group: str = "route", order: str | None = "step") -> str:
+    sequence = "" if order is None else f'<SequenceField field="{order}"/>'
+    return tool(
+        tool_id,
+        "PolyBuild",
+        f'<SpatialObj field="{column}"/><GroupField field="{group}"/><BuildType>{build}</BuildType>{sequence}',
+    )
+
+
+def make_grid(
+    tool_id: int, size: str = "1", column: str = "Shape", units: str = "Miles", each: bool = False, clip: str = ""
+) -> str:
+    cut = f'<ClipToPoly value="{clip}"/>' if clip else ""
+    config = (
+        f'<SpatialObjIn>{column}</SpatialObjIn><GridSize value="{size}"/><Units>{units}</Units>'
+        f'<GridPerObject value="{each}"/>{cut}'
+    )
+    return tool(tool_id, "MakeGrid", config)
+
+
 def square_miles(rings: list[list[dict[str, float]]]) -> float:
     """The area of one polygon, its holes taken off: shoelace on a map that keeps areas on the ellipsoid."""
     a, squared = 6378137.0, 0.00669437999014
@@ -1791,6 +1829,10 @@ def test_a_union_with_a_buffer_says_whether_it_stacks(tmp_path: Path, other: str
         (info(2, "AreaMi", column="SpatialObj"), "polygons"),
         (distance(2, "SpatialObj", "SpatialObj"), "points"),
         (nearest(2, "SpatialObj", "at"), "points"),
+        (generalize(2, "1", "SpatialObj"), "polygons"),
+        (process(2, "Combine", "SpatialObj", "SpatialObj"), "polygons"),
+        (poly_build(2, "ConvexHull", "SpatialObj", ""), "points"),
+        (make_grid(2, column="SpatialObj"), "polygons"),
     ],
 )
 def test_what_a_yxdb_column_is_read_as_depends_on_the_tool(reader: str, shapes: str):
@@ -1852,6 +1894,21 @@ NO_DISTANCE = distance(2, "Centroid", "Centroid").replace('<OutputDistance value
         (nearest(2, "Centroid", "Shape", "0"), "mapper_refused", "The number of matches '0' could not be used"),
         (nearest(2, "Centroid", "Shape", "1", ""), "mapper_refused", "The maximum distance '(not stated)'"),
         (nearest(2, "Centroid", "Shape"), "mapper_refused", "connected to this tool's Universe input"),
+        (generalize(2, "1", ""), "mapper_refused", "does not name its spatial field"),
+        (generalize(2, "1", "gone"), "mapper_refused", "'gone' do not reach"),
+        *((generalize(2, size), "mapper_refused", f"'{size}' could not be used") for size in ("0", "-1", "wide")),
+        (generalize(2, "1", units="Feet"), "option_unsupported", "The unit 'Feet' is not one"),
+        (process(2, "Combine", "Shape", ""), "mapper_refused", "does not name its two spatial fields"),
+        (process(2, "Combine", "Shape", "gone"), "mapper_refused", "'gone' do not reach"),
+        (process(2, "Union", "Shape", "Shape"), "option_unsupported", "The action 'Union' has no Flowfile equivalent"),
+        (poly_build(2, "ConvexHull", ""), "mapper_refused", "does not name its spatial field"),
+        (poly_build(2, "ConvexHull", "Centroid"), "mapper_refused", "'route' do not reach"),
+        (poly_build(2, "SequencePolygon", "Centroid", ""), "mapper_refused", "'step' do not reach"),
+        (poly_build(2, "AlphaShape", "Centroid"), "option_unsupported", "The build type 'AlphaShape'"),
+        (make_grid(2, column=""), "mapper_refused", "does not name its spatial field"),
+        (make_grid(2, column="gone"), "mapper_refused", "'gone' do not reach"),
+        (make_grid(2, "0"), "mapper_refused", "The grid size '0' could not be used"),
+        (make_grid(2, units="Acres"), "option_unsupported", "The unit 'Acres' is not one"),
     ],
 )
 def test_a_spatial_tool_it_cannot_convert_becomes_a_placeholder(spatial: str, reason: str, text: str):
@@ -1874,6 +1931,10 @@ def test_a_spatial_tool_it_cannot_convert_becomes_a_placeholder(spatial: str, re
         info(2, "RectXY"),
         distance(2, "Shape", "at"),
         distance(2, "at", "Shape"),
+        generalize(2, "1"),
+        process(2, "Combine", "Shape", "Shape"),
+        poly_build(2, "ConvexHull", "Shape", ""),
+        make_grid(2),
     ],
 )
 def test_a_column_of_mixed_shapes_is_no_geometry(spatial: str):
@@ -1944,6 +2005,395 @@ def test_behind_unknown_columns_every_new_name_is_doubted():
     assert outcome(result, 3) == ("partial", "option_unsupported")
 
 
+# The tools that make other shapes
+
+
+def flat_area(parts: list[list[list[dict[str, float]]]] | None) -> float | None:
+    """The area of a multipolygon in square degrees, its holes taken off."""
+    if parts is None:
+        return None
+
+    def area(ring: list[dict[str, float]]) -> float:
+        return abs(sum(p["x"] * q["y"] - q["x"] * p["y"] for p, q in zip(ring, ring[1:], strict=False))) / 2
+
+    return sum(area(part[0]) - sum(area(hole) for hole in part[1:]) for part in parts)
+
+
+BUMPED = [[4.9, 52.3], [4.95, 52.3005], [5.0, 52.3], [5.0, 52.4], [4.9, 52.4], [4.9, 52.3]]
+"""NORTH with a corner some 55.6 m, or 0.035 miles, above its south side."""
+
+
+@pytest.mark.parametrize(
+    ("distance_", "units", "is_dropped"),
+    [(".1", "Miles", True), ("0.03", "Miles", False), (".06", "Kilometers", True), ("0.05", "Kilometers", False)],
+)
+def test_generalize_drops_the_corners_within_its_distance(tmp_path: Path, distance_: str, units: str, is_dropped: bool):
+    tiny = polygon_text(square(4.9, 52.3, 4.9001, 52.3001))
+    source = typed(1, ["zone", "Shape"], [["a", polygon_text(BUMPED)], ["tiny", tiny], ["none", None]])
+    result = workflow([source, generalize(2, distance_, units=units)], CHAIN[0])
+    assert outcome(result, 2) == ("partial", "option_unsupported")
+    assert says(result, 2, "can keep other corner points than in Alteryx")
+    assert says(result, 2, "up to about twice the distance across disappears here")
+    assert not says(result, 2, "Preserve Consistency")
+    frame = RunFlow(result, tmp_path).frame(2)
+    assert frame.columns == ["zone", "Shape", "Shape_Generalize"]
+    found, small, empty = frame["Shape_Generalize"].to_list()
+    left = {(round(corner["x"], 6), round(corner["y"], 6)) for corner in found[0][0]}
+    assert left == {tuple(corner) for corner in (NORTH if is_dropped else BUMPED)}
+    assert small is None and empty is None
+
+
+def test_generalize_can_leave_out_its_source_and_keeps_no_borders_together(tmp_path: Path):
+    """The Buffer behind it reads the new column; the Spatial Info asks for the one that is gone."""
+    result = workflow(
+        [
+            zones(1),
+            generalize(2, "0.1", keep="False", layer="True"),
+            buffer(3, "1", "Shape_Generalize"),
+            info(4, "AreaMi"),
+        ],
+        *CHAIN,
+        (2, "Output", 4, "Input"),
+    )
+    assert node_types(result, 2) == ["geo_generalize", "select"]
+    assert says(result, 2, "Preserve Consistency for Entire Layer")
+    assert outcome(result, 4) == ("placeholder", "mapper_refused")
+    assert says(result, 4, "'Shape' do not reach this tool")
+    assert not says(result, 3, "could not follow")
+    run = RunFlow(result, tmp_path)
+    assert run.frame(2).columns == ["zone", "Shape_Generalize"]
+    assert run.frame(3)["Buffer"].null_count() == 0
+
+
+def test_generalize_leaves_points_as_they_are(tmp_path: Path):
+    points = [[4.95, 52.35], [9, 50], [5.1, 52.1]]
+    result = workflow(
+        [customers(), tool(2, "CreatePoints", CREATE_POINTS), generalize(3, "1", "Centroid", layer="True")], *CHAIN
+    )
+    assert outcome(result, 3) == ("converted", "converted")
+    assert RunFlow(result, tmp_path).frame(3)["Centroid_Generalize"].to_list() == corners(points)
+
+
+A, B = polygon_text(square(0, 0, 2, 1)), polygon_text(square(1, 0, 3, 1))
+FAR, BESIDE = polygon_text(square(5, 0, 6, 1)), polygon_text(square(2, 0, 3, 1))
+SHAPE_PAIRS = [["both", A, B], ["apart", A, FAR], ["beside", A, BESIDE], ["one", A, None], ["other", None, B]]
+
+
+@pytest.mark.parametrize(
+    ("action", "status", "areas", "west"),
+    [
+        ("Combine", "converted", [3, 3, 3, 2, 2, None], 0),
+        ("Cut1_From2", "partial", [1, 1, 1, None, 2, None], 2),
+        ("Cut2_From1", "partial", [1, 2, 2, 2, None, None], 0),
+        ("Intersection", "converted", [1, None, None, None, None, None], 1),
+        ("InverseIntersection", "converted", [2, 3, 3, 2, 2, None], 0),
+    ],
+)
+def test_each_spatial_process_action(tmp_path: Path, action: str, status: str, areas: list, west: float):
+    """Squares two wide that share one square degree, and pairs without an overlap or without a shape."""
+    result = workflow(
+        [
+            typed(1, ["pair", "A", "B"], [*SHAPE_PAIRS, ["none", None, None]]),
+            process(2, action),
+            process(3, action, no_empty="True"),
+        ],
+        CHAIN[0],
+        (1, "Output", 3, "Input"),
+    )
+    assert outcome(result, 2)[0] == status
+    assert says(result, 2, "do not overlap, the cut gives the whole polygon here") == action.startswith("Cut")
+    assert says(result, 3, "leave out rows without one")
+    assert (node_types(result, 2), node_types(result, 3)) == (
+        ["geo_spatial_process"],
+        ["geo_spatial_process", "filter"],
+    )
+    run = RunFlow(result, tmp_path)
+    frame = run.frame(2)
+    assert frame.columns == ["pair", "A", "B", "SpatialObj_Process"]
+    found = [flat_area(shape) for shape in frame["SpatialObj_Process"].to_list()]
+    assert [area and round(area, 9) for area in found] == areas
+    assert min(corner["x"] for part in frame["SpatialObj_Process"][0].to_list() for corner in part[0]) == west
+    kept = [row for row, area in zip([*(name for name, *_ in SHAPE_PAIRS), "none"], areas, strict=True) if area]
+    assert run.frame(3)["pair"].to_list() == kept
+
+
+def test_a_second_spatial_process_gets_the_next_name(tmp_path: Path):
+    """Alteryx numbers without a line in between, so the third tool finds the result of the second."""
+    result = workflow(
+        [
+            process(4, "Intersection", "SpatialObj_Process", "SpatialObj_Process2"),
+            process(3, "Combine", "SpatialObj_Process", "B"),
+            process(2, "Combine"),
+            typed(1, ["A", "B"], [[A, FAR]]),
+            union(5),
+            tool(
+                6,
+                "AlteryxSelect",
+                f"<SelectFields>{selected('SpatialObj_Process', keep=False)}{selected('SpatialObj_Process2', 'SpatialObj_Process')}{selected('*Unknown')}</SelectFields>",
+            ),
+        ],
+        *CHAIN,
+        (3, "Output", 4, "Input"),
+        (3, "Output", 6, "Input"),
+        (2, "Output", 5, "Input"),
+        (6, "Output", 5, "Input"),
+    )
+    assert [outcome(result, number) for number in (2, 3, 4, 5)] == [("converted", "converted")] * 4
+    run = RunFlow(result, tmp_path)
+    frame = run.frame(4)
+    assert frame.columns == ["A", "B", "SpatialObj_Process", "SpatialObj_Process2", "SpatialObj_Process3"]
+    assert flat_area(frame["SpatialObj_Process3"][0].to_list()) == 3
+    assert run.frame(5).height == 2
+
+
+def test_a_spatial_process_reads_a_file_as_polygons_before_a_trade_area_does():
+    """A Trade Area starts from the middle of any shape, so its guess may not take the column from the Spatial Process."""
+    readers = [trade_area(2, "5", "area"), process(3, "Combine", "area", "area")]
+    result = workflow([yxdb(1), *readers], CHAIN[0], (1, "Output", 3, "Input"))
+    assert "SHAPES = 'polygons'" in code_of(nodes_of(result, 1)[1])
+    assert node_types(result, 3) == ["geo_spatial_process"]
+    assert says(result, 3, "already has a column 'SpatialObj_Process', that one is replaced")
+    build = poly_build(2, "ConvexHull", "area", "")
+    points = workflow([yxdb(1), build, readers[1]], CHAIN[0], (1, "Output", 3, "Input"))
+    assert outcome(points, 3) == ("partial", "option_unsupported")
+    assert says(points, 3, "read column 'area' as points, and this one only takes polygons")
+
+
+ROUTE = [
+    *(["b", "3", 1, 1], ["b", "1", 0, 0], ["b", "4", 0, 1], ["b", "2", 1, 0]),
+    *(["a", "2", 7, 5], ["a", "1", 5, 5], ["a", "3", 7, 7], ["a", "4", 6, 5.5]),
+    *(["c", "1", 9, 9], ["c", "2", 9, 8]),
+]
+"""Corners of three routes, out of order; the last corner of route a lies inside the others."""
+
+
+def route(tool_id: int = 1) -> str:
+    return typed(tool_id, ["route", "step", "at"], [[name, step, point_text(x, y)] for name, step, x, y in ROUTE])
+
+
+def ring_of(*points: tuple[float, float]) -> list[dict[str, float]]:
+    return corners([list(point) for point in points])
+
+
+@pytest.mark.parametrize(
+    ("build", "b", "a", "c"),
+    [
+        (
+            "SequencePolygon",
+            [ring_of((0, 0), (1, 0), (1, 1), (0, 1), (0, 0))],
+            [ring_of((5, 5), (7, 5), (7, 7), (6, 5.5), (5, 5))],
+            None,
+        ),
+        (
+            "SequencePolyline",
+            ring_of((0, 0), (1, 0), (1, 1), (0, 1)),
+            ring_of((5, 5), (7, 5), (7, 7), (6, 5.5)),
+            ring_of((9, 9), (9, 8)),
+        ),
+    ],
+)
+def test_poly_build_follows_the_sequence(tmp_path: Path, build: str, b: list, a: list, c: list | None):
+    result = workflow([route(), poly_build(2, build)], CHAIN[0])
+    assert outcome(result, 2) == ("partial", "option_unsupported")
+    assert report_row(result, 2).messages == [
+        "Too few points for the shape give an empty shape here. Alteryx does not state what it does with those."
+    ]
+    assert node_types(result, 2) == ["geo_build_shapes", "sort"]
+    frame = RunFlow(result, tmp_path).frame(2)
+    assert frame.columns == ["route", "SpatialObj_Built"]
+    assert frame.rows() == [("a", a), ("b", b), ("c", c)]
+
+
+@pytest.mark.parametrize("order", [None, "step"])
+def test_a_convex_hull_leaves_out_the_corner_inside(tmp_path: Path, order: str | None):
+    """A sequence field a hull does not need is not read."""
+    result = workflow(
+        [route(), poly_build(2, "ConvexHull", order=order), poly_build(3, "ConvexHull", group="")],
+        CHAIN[0],
+        (1, "Output", 3, "Input"),
+    )
+    run = RunFlow(result, tmp_path)
+    (_, hull), (_, whole_square), (_, line) = run.frame(2).rows()
+    assert {tuple(corner.values()) for corner in hull[0]} == {(5, 5), (7, 5), (7, 7)}
+    assert len(whole_square[0]) == 5 and line is None
+    assert node_types(result, 3) == ["geo_build_shapes"]
+    assert run.frame(3).shape == (1, 1)
+
+
+def test_poly_build_without_a_sequence_takes_the_points_as_they_arrive(tmp_path: Path):
+    """As typed in, or sorted; behind a Summarize nothing says in which order they arrive."""
+    build = poly_build(3, "SequencePolyline", "Centroid", "", "")
+    source = [customers(), tool(2, "CreatePoints", CREATE_POINTS)]
+    typed_in = workflow([*source, build], *CHAIN)
+    assert node_types(typed_in, 3) == ["record_id", "geo_build_shapes"]
+    assert says(typed_in, 3, "joins the points in the order they arrive")
+    points = [[4.95, 52.35], [9, 50], [5.1, 52.1]]
+    assert RunFlow(typed_in, tmp_path).frame(3).rows() == [(corners(points),)]
+
+    by_name = '<SortInfo><Field field="customer" order="Descending"/></SortInfo>'
+    group = '<SummarizeFields><SummarizeField field="Centroid" action="GroupBy" rename="Centroid"/></SummarizeFields>'
+    wires = [CHAIN[0], (2, "Output", 4, "Input"), (4, "Output", 3, "Input")]
+    ordered = workflow([*source, tool(4, "Sort", by_name), build], *wires)
+    assert RunFlow(ordered, tmp_path).frame(3).rows() == [(corners(points[::-1]),)]
+    grouped = workflow([*source, tool(4, "Summarize", group), build], *wires)
+    assert outcome(grouped, 3) == ("placeholder", "row_order_unknown")
+    assert says(grouped, 3, "cannot tell in which order its points arrive")
+
+
+def test_only_the_group_leaves_a_poly_build(tmp_path: Path):
+    """A later tool can read the shape and the group, and not the points or the sequence."""
+    result = workflow(
+        [
+            route(),
+            poly_build(2, "SequencePolygon"),
+            info(3, "RectXY", column="SpatialObj_Built"),
+            info(4, "CentroidXY", column="at"),
+            tool(5, "CreatePoints", '<Fields fieldX="route" fieldY="step"/><Mode>Double</Mode>'),
+        ],
+        CHAIN[0],
+        *((2, "Output", number, "Input") for number in (3, 4, 5)),
+    )
+    assert outcome(result, 3) == ("converted", "converted")
+    assert says(result, 4, "'at' do not reach this tool; what arrives is 'route', 'SpatialObj_Built'")
+    assert says(result, 5, "the column(s) 'step' do not reach this tool")
+    assert RunFlow(result, tmp_path).frame(3)["BR_Left"].to_list() == [5, 0, None]
+
+
+def test_a_group_field_keeps_its_name_beside_the_built_shape():
+    source = typed(1, ["SpatialObj_Built", "at"], [["x", point_text(1, 2)]])
+    result = workflow([source, poly_build(2, "ConvexHull", group="SpatialObj_Built")], CHAIN[0])
+    settings = nodes_of(result, 2)[0].setting_input.geo_build_shapes_input
+    assert (settings.group_columns, settings.output_column_name) == (["SpatialObj_Built"], "SpatialObj_Built_1")
+    assert says(result, 2, "so the new column is called 'SpatialObj_Built_1'")
+
+
+def test_built_lines_stack_with_each_other_and_not_with_those_of_a_file(tmp_path: Path):
+    """A built line has one part, one of a file can have several; a Buffer around the built ones has one part too."""
+    lines = [poly_build(2, "SequencePolyline"), route(1), poly_build(3, "SequencePolyline")]
+    wires = [CHAIN[0], (1, "Output", 3, "Input"), (2, "Output", 4, "Input"), (3, "Output", 4, "Input")]
+    simple = generalize(6, "1", "SpatialObj_Built")
+    result = workflow(
+        [*lines, union(4), buffer(5, "1", "SpatialObj_Built"), simple],
+        *wires,
+        (4, "Output", 5, "Input"),
+        (4, "Output", 6, "Input"),
+    )
+    assert outcome(result, 4) == ("converted", "converted")
+    assert not says(result, 6, "smaller than the distance")
+    run = RunFlow(result, tmp_path)
+    assert run.frame(4).height == run.frame(5)["Buffer"].count() == 6
+    assert run.frame(6)["SpatialObj_Built_Generalize"].to_list()[-1] == [
+        pytest.approx(corner) for corner in ring_of((9, 9), (9, 8))
+    ]
+
+    file = yxdb(7, route="V_String", SpatialObj_Built="SpatialObj")
+    mixed = workflow([*lines, union(4), file], *wires, (7, "Output", 4, "Input"))
+    assert "SHAPES = 'lines'" in code_of(nodes_of(mixed, 7)[1])
+    assert says(mixed, 4, "reaches this Union as lines of several parts and as single lines")
+
+
+GRID_ZONES = [["1", polygon_text(square(4.9, 52.3, 4.93, 52.32))], ["2", polygon_text(square(5.0, 52.3, 5.01, 52.31))]]
+
+
+def grid_of(*tools: str, wires: tuple = CHAIN[:1]) -> ConversionResult:
+    return workflow([typed(1, ["zone", "Shape"], GRID_ZONES), *tools], *wires)
+
+
+def test_one_grid_covers_the_rectangle_around_all_shapes(tmp_path: Path):
+    """7.5 by 2.2 km, so 5 by 2 cells of a mile; a later tool finds the grid and no input column."""
+    result = grid_of(
+        make_grid(2), info(3, "AreaMi", column="Grid"), info(4, "AreaMi"), wires=(*CHAIN, (2, "Output", 4, "Input"))
+    )
+    assert outcome(result, 2) == ("partial", "option_unsupported")
+    assert says(result, 2, "1 to 1.5% wider")
+    assert says(result, 2, "from the north-west corner, such as Grid21_10")
+    assert says(result, 2, "does not state the order of its rows")
+    assert says(result, 2, "Only the grid comes out")
+    assert says(result, 4, "'Shape' do not reach this tool; what arrives is 'GridName', 'Grid'")
+    frame = RunFlow(result, tmp_path).frame(3)
+    assert frame.columns == ["GridName", "Grid", "AreaSqMi"]
+    assert set(frame["GridName"]) == {f"Grid{column}_{row}" for column in range(1, 6) for row in (1, 2)}
+    assert frame["AreaSqMi"].to_list() == pytest.approx([1] * 10, rel=0.01)
+    first = dict(zip(frame["GridName"], frame["Grid"].to_list(), strict=True))["Grid1_1"][0]
+    assert min(corner["x"] for corner in first) == pytest.approx(4.9)
+    assert max(corner["y"] for corner in first) == pytest.approx(52.32)
+
+
+@pytest.mark.parametrize("clip", ["False", "True"])
+def test_a_grid_per_shape_repeats_its_row(tmp_path: Path, clip: str):
+    """The shapes are 2.05 by 2.23 and 0.68 by 1.11 km."""
+    result = grid_of(make_grid(2, "1", units="Kilometers", each=True, clip=clip), passes(3), wires=CHAIN)
+    assert node_types(result, 2) == ["geo_make_grid", "select"]
+    assert says(result, 2, "The input column 'Shape' is left out, as Alteryx seems to do")
+    frame = RunFlow(result, tmp_path).frame(3)
+    assert frame.columns == ["zone", "GridName", "Grid"]
+    second = frame.filter(pl.col("zone") == 2)
+    assert sorted(second["GridName"]) == ["Grid1_1", "Grid1_2"]
+    assert frame.height == 9 + 2
+    if clip == "True":
+        assert sum(flat_area(cell) for cell in second["Grid"].to_list()) == pytest.approx(0.0001, rel=1e-6)
+    else:
+        assert sum(square_miles(cell) for cell in second["Grid"].to_list()) == pytest.approx(2 * 0.386102, rel=0.01)
+
+
+def test_a_grid_of_a_grid_keeps_both_names_apart(tmp_path: Path):
+    """The second grid lies over the cells of the first, whose column it leaves out."""
+    result = grid_of(
+        make_grid(2, each=True),
+        make_grid(3, "0.5", "Grid", each=True, clip="True"),
+        union(4),
+        zones(5, "Grid"),
+        wires=(*CHAIN, (2, "Output", 4, "Input"), (5, "Output", 4, "Input")),
+    )
+    assert outcome(result, 4) == ("converted", "converted")
+    assert says(result, 3, "already has a column 'GridName', so the new one is called 'GridName_1'")
+    assert says(result, 3, "already has a column 'Grid', so the new one is called 'Grid_1'")
+    frame = RunFlow(result, tmp_path).frame(3)
+    assert frame.columns == ["zone", "GridName", "GridName_1", "Grid_1"]
+    behind_a_file = workflow([yxdb(1), make_grid(2, column="Grid", each=True)], CHAIN[0])
+    assert nodes_of(behind_a_file, 2)[0].setting_input.geo_make_grid_input.output_column_name == "Grid_1"
+
+
+def test_points_get_a_grid_too(tmp_path: Path):
+    result = workflow([route(), make_grid(2, "100", "at", each=True)], CHAIN[0])
+    frame = RunFlow(result, tmp_path).frame(2)
+    assert frame.columns == ["route", "step", "GridName", "Grid"]
+    assert frame["GridName"].to_list() == ["Grid1_1"] * 10
+
+
+@pytest.mark.parametrize(
+    ("spatial", "text"),
+    [
+        (
+            process(3, "Combine", "Centroid", "Shape"),
+            "'Centroid' holds points. The Spatial process node only takes polygons.",
+        ),
+        (
+            poly_build(3, "ConvexHull", "Shape", "", None),
+            "'Shape' holds polygons. The Build shapes node only takes points.",
+        ),
+        (
+            make_grid(3, "1", "Centroid", each=True, clip="True"),
+            "'Centroid' holds points. Clipping a grid only takes polygons.",
+        ),
+    ],
+)
+def test_a_kind_of_shape_the_node_cannot_take_is_a_placeholder(tmp_path: Path, spatial: str, text: str):
+    source = typed(1, ["lon", "lat", "Shape"], [["1", "2", polygon_text(NORTH)]])
+    result = workflow([source, tool(2, "CreatePoints", CREATE_POINTS), spatial], *CHAIN)
+    assert outcome(result, 3) == ("placeholder", "option_unsupported")
+    assert says(result, 3, text)
+    assert RunFlow(result, tmp_path).frame(3).columns == ["lon", "lat", "Shape", "Centroid"]
+
+
+def test_the_shape_tools_behind_a_column_the_import_cannot_follow_are_partial():
+    source = tool(1, "DbFileInput", "<File>D:\\in.csv</File>")
+    for spatial in (generalize(2, "1"), process(2, "Combine"), poly_build(2, "ConvexHull"), make_grid(2)):
+        result = workflow([source, spatial], CHAIN[0])
+        assert outcome(result, 2) == ("partial", "option_unsupported")
+        assert says(result, 2, "back to where it was made. It has to be a geometry column")
+
+
 # The fixture
 
 
@@ -1968,6 +2418,12 @@ def test_the_spatial_fixture_reports_every_tool():
         15: ("partial", ["geo_distance"]),
         16: ("partial", ["geo_find_nearest"]),
         17: ("placeholder", ["polars_code"]),
+        18: ("partial", ["geo_generalize", "select"]),
+        19: ("partial", ["geo_spatial_process", "filter"]),
+        20: ("partial", ["geo_build_shapes"]),
+        21: ("partial", ["geo_build_shapes", "sort"]),
+        22: ("partial", ["geo_make_grid"]),
+        23: ("partial", ["geo_make_grid", "select"]),
     }
     assert nodes_of(result, 2)[0].setting_input.geo_create_points_input.crs == "EPSG:4326"
     assert match_settings(result, 4) == ("Centroid", "within", "Shape")
@@ -1982,3 +2438,47 @@ def test_the_generated_code_runs_without_geopolars():
     for body in code:
         polars_code_parser.get_executable(body, num_inputs=1)
         assert "geo." not in body
+
+
+JOIN_ON_ID = (
+    '<JoinInfo connection="Left"><Field field="id"/></JoinInfo><JoinInfo connection="Right"><Field field="id"/></JoinInfo>'
+)
+
+
+@pytest.mark.parametrize(("build", "group", "order"), [("ConvexHull", "Right_route", None), ("SequencePolyline", "", "Right_step")])
+def test_the_fields_of_a_poly_build_have_their_alteryx_name_behind_a_join(tmp_path: Path, build: str, group: str, order: str):
+    """The Join comes first in the file, so only the plan can tell it which name a later tool reads."""
+    left = typed(1, ["id", "route", "step"], [["1", "x", "9"], ["2", "x", "9"], ["3", "x", "9"]])
+    corners_ = [["1", "a", "1", point_text(0, 0)], ["2", "a", "2", point_text(1, 0)], ["3", "a", "3", point_text(1, 1)]]
+    result = workflow(
+        [left, typed(2, ["id", "route", "step", "at"], corners_), tool(3, "Join", JOIN_ON_ID), poly_build(4, build, group=group, order=order)],
+        (1, "Output", 3, "Left"), (2, "Output", 3, "Right"), (3, "Join", 4, "Input"),
+    )  # fmt: skip
+    assert RunFlow(result, tmp_path).frame(4)["SpatialObj_Built"].null_count() == 0
+
+
+def test_a_poly_build_behind_a_sort_says_that_ties_can_change_places():
+    rows = [["a", "1", "0", "0"], ["a", "2", "1", "0"], ["a", "3", "1", "1"]]
+    sort = tool(3, "Sort", '<SortInfo><Field field="route" order="Ascending"/></SortInfo>')
+    chain = [typed(1, ["route", "step", "lon", "lat"], rows), tool(2, "CreatePoints", CREATE_POINTS), sort]
+    wires = ((1, "Output", 2, "Input"), (2, "Output", 3, "Input"), (3, "Output", 4, "Input"))
+    result = workflow([*chain, poly_build(4, "SequencePolygon", column="Centroid", order="")], *wires)
+    assert report_row(result, 4).status == "partial"
+    assert says(result, 4, "equal in every field of the Sort in front")
+
+
+@pytest.mark.parametrize(("each", "warns"), [(True, True), (False, False)])
+def test_a_grid_says_when_it_stops_the_run(each: bool, warns: bool):
+    result = grid_of(make_grid(2, each=each))
+    assert says(result, 2, "more than 1,000,000 cells stops the run")
+    assert says(result, 2, "crosses itself stops the run") is warns
+
+
+def test_a_tool_behind_one_that_was_not_converted_says_the_run_stops(tmp_path: Path):
+    """Points cannot be combined, which only the data shows, so the plan still counts on the column."""
+    shapes = typed(1, ["A", "B"], [[point_text(0, 0), polygon_text(NORTH)]])
+    result = workflow([shapes, process(2, "Combine"), process(3, "Combine", "SpatialObj_Process", "B")], *CHAIN)
+    assert report_row(result, 2).status == "placeholder"
+    assert report_row(result, 3).status in ("partial", "placeholder")
+    assert says(result, 3, "SpatialObj_Process")
+    assert not RunFlow(result, tmp_path).info.success

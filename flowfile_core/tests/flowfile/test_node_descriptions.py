@@ -608,6 +608,34 @@ class TestNodeExplodeHierarchyDescription:
          transform_schema.GeoFindNearestInput(target_column="point", universe_column="store",
                                               number_of_matches=3, max_distance=500, unit="feet"),
          "Nearest 3 of store to point within 500 feet"),
+        (input_schema.NodeGeoGeneralize, "geo_generalize_input",
+         transform_schema.GeoGeneralizeInput(geometry_column="region"), "region to within 100 metres"),
+        (input_schema.NodeGeoGeneralize, "geo_generalize_input",
+         transform_schema.GeoGeneralizeInput(geometry_column="region", distance=0.5, unit="crs"),
+         "region to within 0.5"),
+        *(
+            (input_schema.NodeGeoSpatialProcess, "geo_spatial_process_input",
+             transform_schema.GeoSpatialProcessInput(first_column="a", second_column="b", action=action), expected)
+            for action, expected in (
+                ("combine", "a and b combined"),
+                ("intersection", "Overlap of a and b"),
+                ("inverse_intersection", "a and b without their overlap"),
+                ("first_minus_second", "a without b"),
+                ("second_minus_first", "b without a"),
+            )
+        ),
+        (input_schema.NodeGeoBuildShapes, "geo_build_shapes_input",
+         transform_schema.GeoBuildShapesInput(point_column="point", order_column="stop"), "Convex hull of point"),
+        (input_schema.NodeGeoBuildShapes, "geo_build_shapes_input",
+         transform_schema.GeoBuildShapesInput(point_column="point", shape="line", order_column="stop",
+                                              group_columns=["route", "day"]),
+         "Line of point in order of stop per route, day"),
+        (input_schema.NodeGeoMakeGrid, "geo_make_grid_input",
+         transform_schema.GeoMakeGridInput(geometry_column="region"), "1 kilometres grid over all of region"),
+        (input_schema.NodeGeoMakeGrid, "geo_make_grid_input",
+         transform_schema.GeoMakeGridInput(geometry_column="region", cell_size=2.5, unit="miles", per_shape=True,
+                                           clip=True),
+         "2.5 miles grid over each region, clipped"),
     ],
 )
 def test_spatial_node_description(node_class, field, settings, expected):

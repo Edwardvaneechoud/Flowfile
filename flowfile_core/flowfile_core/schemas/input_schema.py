@@ -2383,6 +2383,61 @@ class NodeGeoFindNearest(NodeMultiInput):
         return f"Nearest {f.number_of_matches} of {f.universe_column} to {f.target_column}{reach}"
 
 
+class NodeGeoGeneralize(NodeSingleInput):
+    """Settings for a node that draws lines and polygons with fewer points."""
+
+    geo_generalize_input: transform_schema.GeoGeneralizeInput
+
+    def get_default_description(self) -> str:
+        """Describes the geometry column and how far its outline may move."""
+        g = self.geo_generalize_input
+        return f"{g.geometry_column} to within {g.distance:g}{_in_unit(g.unit)}"
+
+
+class NodeGeoSpatialProcess(NodeSingleInput):
+    """Settings for a node that makes one shape out of the polygons in two columns."""
+
+    geo_spatial_process_input: transform_schema.GeoSpatialProcessInput
+
+    def get_default_description(self) -> str:
+        """Describes what is made of which two columns."""
+        p = self.geo_spatial_process_input
+        first, second = p.first_column, p.second_column
+        return {
+            "combine": f"{first} and {second} combined",
+            "intersection": f"Overlap of {first} and {second}",
+            "inverse_intersection": f"{first} and {second} without their overlap",
+            "first_minus_second": f"{first} without {second}",
+            "second_minus_first": f"{second} without {first}",
+        }[p.action]
+
+
+class NodeGeoBuildShapes(NodeSingleInput):
+    """Settings for a node that makes a polygon or a line out of the points of several rows."""
+
+    geo_build_shapes_input: transform_schema.GeoBuildShapesInput
+
+    def get_default_description(self) -> str:
+        """Describes the shape, the points, their order and the groups."""
+        b = self.geo_build_shapes_input
+        words = {"convex_hull": "Convex hull", "polygon": "Polygon", "line": "Line"}
+        order = f" in order of {b.order_column}" if b.order_column and b.shape != "convex_hull" else ""
+        groups = f" per {', '.join(b.group_columns)}" if b.group_columns else ""
+        return f"{words[b.shape]} of {b.point_column}{order}{groups}"
+
+
+class NodeGeoMakeGrid(NodeSingleInput):
+    """Settings for a node that lays a grid of square cells over shapes."""
+
+    geo_make_grid_input: transform_schema.GeoMakeGridInput
+
+    def get_default_description(self) -> str:
+        """Describes the size of a cell and what the grid covers."""
+        g = self.geo_make_grid_input
+        covers = f"each {g.geometry_column}" if g.per_shape else f"all of {g.geometry_column}"
+        return f"{g.cell_size:g}{_in_unit(g.unit)} grid over {covers}{', clipped' if g.clip else ''}"
+
+
 class NodeUnique(NodeSingleInput):
     """Settings for a node that returns the unique rows from the data."""
 

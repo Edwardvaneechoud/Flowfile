@@ -290,6 +290,83 @@
         </Configuration>
       </Properties>
     </Node>
+    <Node ToolID="18">
+      <GuiSettings Plugin="AlteryxSpatialPluginsGui.Generalize.Generalize">
+        <Position x="774" y="54" />
+      </GuiSettings>
+      <Properties>
+        <Configuration>
+          <SpatialObjectField>Shape</SpatialObjectField>
+          <IncludeSourceInOutput value="False" />
+          <Threshold>.25</Threshold>
+          <Units>Kilometers</Units>
+          <Layerwise value="True" />
+        </Configuration>
+      </Properties>
+    </Node>
+    <Node ToolID="19">
+      <GuiSettings Plugin="AlteryxSpatialPluginsGui.SpatialProcess.SpatialProcess">
+        <Position x="486" y="270" />
+      </GuiSettings>
+      <Properties>
+        <Configuration>
+          <SpatialObjFields field1="Shape" field2="Buffer" />
+          <Action action="Cut2_From1" noEmpty="True" />
+        </Configuration>
+      </Properties>
+    </Node>
+    <Node ToolID="20">
+      <GuiSettings Plugin="AlteryxSpatialPluginsGui.PolyBuild.PolyBuild">
+        <Position x="774" y="198" />
+      </GuiSettings>
+      <Properties>
+        <Configuration>
+          <SpatialObj field="Centroid" />
+          <GroupField field="" />
+          <BuildType>ConvexHull</BuildType>
+        </Configuration>
+      </Properties>
+    </Node>
+    <Node ToolID="21">
+      <GuiSettings Plugin="AlteryxSpatialPluginsGui.PolyBuild.PolyBuild">
+        <Position x="774" y="270" />
+      </GuiSettings>
+      <Properties>
+        <Configuration>
+          <SpatialObj field="Centroid" />
+          <GroupField field="customer" />
+          <BuildType>SequencePolyline</BuildType>
+          <SequenceField field="lat" />
+        </Configuration>
+      </Properties>
+    </Node>
+    <Node ToolID="22">
+      <GuiSettings Plugin="AlteryxSpatialPluginsGui.MakeGrid.MakeGrid">
+        <Position x="774" y="342" />
+      </GuiSettings>
+      <Properties>
+        <Configuration>
+          <SpatialObjIn>Shape</SpatialObjIn>
+          <GridSize value="2" />
+          <Units>Miles</Units>
+          <GridPerObject value="False" />
+        </Configuration>
+      </Properties>
+    </Node>
+    <Node ToolID="23">
+      <GuiSettings Plugin="AlteryxSpatialPluginsGui.MakeGrid.MakeGrid">
+        <Position x="774" y="414" />
+      </GuiSettings>
+      <Properties>
+        <Configuration>
+          <SpatialObjIn>Shape</SpatialObjIn>
+          <GridSize value="2" />
+          <Units>Miles</Units>
+          <GridPerObject value="True" />
+          <ClipToPoly value="True" />
+        </Configuration>
+      </Properties>
+    </Node>
   </Nodes>
   <Connections>
     <Connection>
@@ -363,6 +440,30 @@
     <Connection>
       <Origin ToolID="2" Connection="Output" />
       <Destination ToolID="17" Connection="Input" />
+    </Connection>
+    <Connection>
+      <Origin ToolID="3" Connection="Output" />
+      <Destination ToolID="18" Connection="Input" />
+    </Connection>
+    <Connection>
+      <Origin ToolID="13" Connection="Output" />
+      <Destination ToolID="19" Connection="Input" />
+    </Connection>
+    <Connection>
+      <Origin ToolID="2" Connection="Output" />
+      <Destination ToolID="20" Connection="Input" />
+    </Connection>
+    <Connection>
+      <Origin ToolID="2" Connection="Output" />
+      <Destination ToolID="21" Connection="Input" />
+    </Connection>
+    <Connection>
+      <Origin ToolID="3" Connection="Output" />
+      <Destination ToolID="22" Connection="Input" />
+    </Connection>
+    <Connection>
+      <Origin ToolID="3" Connection="Output" />
+      <Destination ToolID="23" Connection="Input" />
     </Connection>
   </Connections>
 </AlteryxDocument>

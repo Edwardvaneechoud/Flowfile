@@ -16,12 +16,16 @@ vi.mock("../../../baseNode/genericNodeSettings.vue", () => ({
 import { element, mountIn, settle, text } from "@/__fixtures__/mount";
 import { useNodeStore } from "@/stores/node-store";
 import GeoBuffer from "../geoBuffer/GeoBuffer.vue";
+import GeoBuildShapes from "../geoBuildShapes/GeoBuildShapes.vue";
 import GeoCreatePoints from "../geoCreatePoints/GeoCreatePoints.vue";
 import GeoDistance from "../geoDistance/GeoDistance.vue";
 import GeoFindNearest from "../geoFindNearest/GeoFindNearest.vue";
+import GeoGeneralize from "../geoGeneralize/GeoGeneralize.vue";
+import GeoMakeGrid from "../geoMakeGrid/GeoMakeGrid.vue";
 import GeoSpatialInfo from "../geoSpatialInfo/GeoSpatialInfo.vue";
 import GeoSpatialMatch from "../geoSpatialMatch/GeoSpatialMatch.vue";
-import { NO_GEOMETRY_HINT, UNIT_OPTIONS } from "./geo";
+import GeoSpatialProcess from "../geoSpatialProcess/GeoSpatialProcess.vue";
+import { ACTION_OPTIONS, NO_GEOMETRY_HINT, UNIT_OPTIONS } from "./geo";
 
 interface Panel {
   loadNodeData: (id: number) => Promise<void>;
@@ -58,9 +62,11 @@ control.inheritAttrs = false;
 
 const stubs = {
   "el-option": element("div"),
-  "el-checkbox": element("div"),
   ...Object.fromEntries(
-    ["el-select", "el-input", "el-input-number", "el-checkbox-group"].map((tag) => [tag, control]),
+    ["el-select", "el-input", "el-input-number", "el-checkbox", "el-checkbox-group"].map((tag) => [
+      tag,
+      control,
+    ]),
   ),
 };
 
@@ -121,7 +127,17 @@ describe("the spatial panels", () => {
     expect(saved()).toMatchObject({ is_setup: true, [key]: chosen });
   });
 
-  it.each([GeoBuffer, GeoSpatialInfo, GeoDistance, GeoSpatialMatch, GeoFindNearest])(
+  it.each([
+    GeoBuffer,
+    GeoSpatialInfo,
+    GeoDistance,
+    GeoSpatialMatch,
+    GeoFindNearest,
+    GeoGeneralize,
+    GeoSpatialProcess,
+    GeoBuildShapes,
+    GeoMakeGrid,
+  ])(
     "says how to get a geometry column when the input has none, and refuses the save",
     async (panel) => {
       const { host, panel: opened } = await open(panel as Component, {
@@ -238,5 +254,214 @@ describe("the unit of a spatial panel", () => {
     expect(host.querySelector("#geo-buffer-crs")).toBeNull();
     expect(await panel.saveSettings()).toBe(true);
     expect(saved().geo_buffer_input).toMatchObject({ unit: "kilometers", calculation_crs: null });
+  });
+});
+
+describe("the panels that make new shapes", () => {
+  const inputs = { main_input: input(1, "shop", "zone") };
+
+  const PANELS: [string, Component, string, string, Record<string, unknown>][] = [
+    [
+      "Generalize",
+      GeoGeneralize,
+      "geo_generalize_input",
+      "geo-generalize",
+      {
+        geometry_column: "shop",
+        distance: 100,
+        unit: "meters",
+        keep_small_parts: false,
+        output_column_name: "generalized",
+      },
+    ],
+    [
+      "Build shapes",
+      GeoBuildShapes,
+      "geo_build_shapes_input",
+      "geo-build-shapes",
+      {
+        point_column: "shop",
+        shape: "convex_hull",
+        group_columns: [],
+        order_column: null,
+        output_column_name: "shape",
+      },
+    ],
+    [
+      "Make grid",
+      GeoMakeGrid,
+      "geo_make_grid_input",
+      "geo-make-grid",
+      {
+        geometry_column: "shop",
+        cell_size: 1,
+        unit: "kilometers",
+        per_shape: false,
+        clip: false,
+        name_column_name: "grid_name",
+        output_column_name: "grid",
+      },
+    ],
+  ];
+
+  it.each(PANELS)("saves a fresh %s with the defaults of core", async (_, panel, key, id, all) => {
+    const { panel: opened } = await open(panel, { main_input: input(1, "shop") });
+    expect(await opened.saveSettings()).toBe(true);
+    expect(saved()).toMatchObject({ is_setup: true, depending_on_id: 1 });
+    expect(saved()[key]).toEqual(all);
+  });
+
+  const SAVED: [string, Component, string, Record<string, unknown>, Record<string, unknown>][] = [
+    [
+      "Generalize",
+      GeoGeneralize,
+      "geo_generalize_input",
+      {
+        geometry_column: "zone",
+        distance: 0.01,
+        unit: "crs",
+        keep_small_parts: true,
+        output_column_name: "simple",
+      },
+      { "geo-generalize-distance": 0.01, "geo-generalize-keep": true },
+    ],
+    [
+      "Spatial process",
+      GeoSpatialProcess,
+      "geo_spatial_process_input",
+      {
+        first_column: "zone",
+        second_column: "shop",
+        action: "second_minus_first",
+        output_column_name: "rest",
+      },
+      { "geo-spatial-process-first": "zone", "geo-spatial-process-action": "second_minus_first" },
+    ],
+    [
+      "Build shapes",
+      GeoBuildShapes,
+      "geo_build_shapes_input",
+      {
+        point_column: "shop",
+        shape: "line",
+        group_columns: ["city", "route"],
+        order_column: "stop",
+        output_column_name: "road",
+      },
+      { "geo-build-shapes-groups": ["city", "route"], "geo-build-shapes-order": "stop" },
+    ],
+    [
+      "Make grid",
+      GeoMakeGrid,
+      "geo_make_grid_input",
+      {
+        geometry_column: "zone",
+        cell_size: 2.5,
+        unit: "miles",
+        per_shape: true,
+        clip: true,
+        name_column_name: "cell",
+        output_column_name: "square",
+      },
+      { "geo-make-grid-coverage": "each", "geo-make-grid-clip": true },
+    ],
+  ];
+
+  it.each(SAVED)("shows the saved %s and changes none", async (_, panel, key, all, controls) => {
+    const settings = structuredClone(all);
+    const setting_input = { is_setup: true, node_id: 7, flow_id: 1, [key]: settings };
+    const { host, panel: opened } = await open(panel, { ...inputs, setting_input });
+    for (const [id, value] of Object.entries(controls)) expect(shown(host, id)).toEqual(value);
+    expect(settings).toEqual(all);
+    expect(await opened.pushNodeData()).toBe(true);
+    expect(saved()[key]).toEqual(all);
+  });
+
+  const refuses = async (panel: Panel, message: string) => {
+    warning.mockClear();
+    expect(await panel.saveSettings()).toBe(false);
+    expect(warning.mock.calls[0][0]).toMatchObject({ message });
+    expect(update).not.toHaveBeenCalled();
+  };
+
+  it.each([
+    ["Generalize", GeoGeneralize, "geo-generalize-distance", "a distance"],
+    ["Make grid", GeoMakeGrid, "geo-make-grid-size", "a cell size"],
+  ])("refuses %s without a size above 0", async (name, component, id, size) => {
+    const { host, panel } = await open(component, { main_input: input(1, "shop") });
+    await pick(host, id, 0);
+    await refuses(panel, `${name} needs ${size} above 0.`);
+    await pick(host, id, null);
+    await refuses(panel, `${name} still needs ${size}.`);
+  });
+
+  it.each([
+    [GeoGeneralize, "geo-generalize-unit"],
+    [GeoMakeGrid, "geo-make-grid-unit"],
+  ])("says that coordinate system units can be degrees", async (component, id) => {
+    const { host } = await open(component, inputs);
+    await pick(host, id, "crs");
+    expect(text(host)).toContain("degrees for longitude and latitude");
+  });
+
+  it("explains each of the five actions of Spatial process and needs both columns", async () => {
+    const { host, panel } = await open(GeoSpatialProcess, { main_input: input(1, "shop") });
+    expect(shown(host, "geo-spatial-process-action")).toBe("intersection");
+    await refuses(panel, "Spatial process still needs a second geometry column.");
+    await pick(host, "geo-spatial-process-second", "zone");
+    expect(ACTION_OPTIONS).toHaveLength(5);
+    for (const { value, description } of ACTION_OPTIONS) {
+      await pick(host, "geo-spatial-process-action", value);
+      expect(text(host)).toContain(`${description}.`);
+    }
+    expect(await panel.saveSettings()).toBe(true);
+    expect(saved().geo_spatial_process_input).toEqual({
+      first_column: "shop",
+      second_column: "zone",
+      action: "second_minus_first",
+      output_column_name: "processed",
+    });
+  });
+
+  it.each(["polygon", "line"])("asks for an order column to build a %s", async (shape) => {
+    const { host, panel } = await open(GeoBuildShapes, { main_input: input(1, "shop") });
+    expect(host.querySelector("#geo-build-shapes-order")).toBeNull();
+    await pick(host, "geo-build-shapes-shape", shape);
+    await refuses(panel, "Build shapes still needs an order column.");
+    await pick(host, "geo-build-shapes-order", "city");
+    expect(await panel.saveSettings()).toBe(true);
+    expect(saved().geo_build_shapes_input).toMatchObject({ shape, order_column: "city" });
+    await pick(host, "geo-build-shapes-shape", "convex_hull");
+    expect(host.querySelector("#geo-build-shapes-order")).toBeNull();
+    expect(await panel.saveSettings()).toBe(true);
+    expect(saved().geo_build_shapes_input.order_column).toBeNull();
+  });
+
+  it("offers plain columns to group by and refuses a group column's name for the shape", async () => {
+    const { host, panel } = await open(GeoBuildShapes, { main_input: input(1, "shop") });
+    const groups = Array.from(host.querySelectorAll("#geo-build-shapes-groups > div"));
+    expect(groups.map((o) => o.getAttribute("value"))).toEqual(["city"]);
+    await pick(host, "geo-build-shapes-groups", ["city"]);
+    await pick(host, "geo-build-shapes-output", "city");
+    await refuses(panel, 'The output column needs another name: "city" is a group column.');
+  });
+
+  it("offers Make grid to clip only with a grid per shape, and saves no clip otherwise", async () => {
+    const { host, panel } = await open(GeoMakeGrid, { main_input: input(1, "shop") });
+    expect(host.querySelector("#geo-make-grid-clip")).toBeNull();
+    await pick(host, "geo-make-grid-coverage", "each");
+    await pick(host, "geo-make-grid-clip", true);
+    expect(await panel.saveSettings()).toBe(true);
+    expect(saved().geo_make_grid_input).toMatchObject({ per_shape: true, clip: true });
+    await pick(host, "geo-make-grid-coverage", "all");
+    expect(host.querySelector("#geo-make-grid-clip")).toBeNull();
+    expect(await panel.saveSettings()).toBe(true);
+    expect(saved().geo_make_grid_input).toMatchObject({ per_shape: false, clip: false });
+  });
+
+  it("refuses one name for both new columns of Make grid", async () => {
+    const { host, panel } = await open(GeoMakeGrid, { main_input: input(1, "shop") });
+    await pick(host, "geo-make-grid-name", "grid");
+    await refuses(panel, "The cell name and cell columns need different names.");
   });
 });

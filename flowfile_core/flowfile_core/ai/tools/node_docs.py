@@ -448,6 +448,43 @@ NODE_LONG_DESCRIPTIONS: Final[dict[str, str]] = {
         '"store_point", "number_of_matches": 1, "max_distance": 5, "unit": "kilometers"}}. '
         "Often paired downstream of two 'geo_create_points'."
     ),
+    "geo_generalize": (
+        "Simplify outlines. Draws lines and polygons with fewer points, to make maps lighter: it adds a shape whose "
+        "outline stays within ``distance`` of the old one. ``distance`` is in ``unit``: ``meters`` (default), "
+        "``kilometers``, ``miles``, ``feet`` or ``crs`` (the coordinate system's own). Areas up to about "
+        "twice the distance across disappear unless ``keep_small_parts`` is true. Needs a geometry column. "
+        "Don't use to draw an outline around points — that's 'geo_build_shapes'. Example: "
+        '{"geo_generalize_input": {"geometry_column": "region", "distance": 100, "unit": "meters", '
+        '"output_column_name": "generalized"}}. '
+        "Often paired upstream of 'geo_spatial_match'."
+    ),
+    "geo_spatial_process": (
+        "Combine or cut polygons. Makes one shape out of two polygon columns of the SAME row. ``action``: "
+        "``combine``, ``intersection``, ``inverse_intersection`` (all but the overlap), ``first_minus_second`` or "
+        "``second_minus_first``. Both columns must be in one coordinate system; no area left gives null. Don't use "
+        "to pair rows of two tables — that's 'geo_spatial_match', whose matched output holds both polygons. Example: "
+        '{"geo_spatial_process_input": {"first_column": "zone", "second_column": "region", '
+        '"action": "intersection", "output_column_name": "processed"}}. '
+        "Often paired upstream of 'geo_spatial_info' (size of the overlap)."
+    ),
+    "geo_build_shapes": (
+        "Points to a shape. Makes one polygon or line out of the points of several rows: one row per combination of "
+        "``group_columns``, holding those columns and the shape only. ``shape``: ``convex_hull`` (outer outline), "
+        "``polygon`` or ``line``; the last two need ``order_column``. Needs a point column, made by "
+        "'geo_create_points'. Don't use to draw a circle around each point — that's 'geo_buffer'. Example: "
+        '{"geo_build_shapes_input": {"point_column": "point", "shape": "line", "group_columns": ["route"], '
+        '"order_column": "stop", "output_column_name": "shape"}}. '
+        "Often paired downstream of 'geo_create_points'."
+    ),
+    "geo_make_grid": (
+        "Grid of square cells. One row per cell of ``cell_size`` in ``unit`` (``kilometers`` by default, ``meters``, "
+        "``miles``, ``feet`` or ``crs``). By default one grid covers all shapes together and the output holds ONLY the "
+        "cell's name and shape; with ``per_shape`` every row gets its own grid and keeps its columns, and ``clip`` "
+        "cuts those cells to the polygon. Above 1,000,000 cells the run stops. Needs a geometry column. "
+        "Don't use to draw circles — that's 'geo_buffer'. Example: "
+        '{"geo_make_grid_input": {"geometry_column": "region", "cell_size": 1, "unit": "kilometers"}}. '
+        "Often paired upstream of 'geo_spatial_match' (count points per cell)."
+    ),
     "python_script": (
         "Run a Python function in the isolated kernel_runtime sandbox; receives "
         "upstream inputs as polars DataFrames, returns a DataFrame. Use only when "
@@ -1089,6 +1126,30 @@ NODE_USER_INSTRUCTIONS: Final[dict[str, str]] = {
         "match. Pitfall: every target row is compared with every universe row, so two large inputs "
         "are slow — filter one first. "
         "Both inputs need a geometry column in the same coordinate system."
+    ),
+    "geo_generalize": (
+        "Settings panel: the geometry column, the distance and its unit, whether to keep small parts, and the name of "
+        "the new column. Worked example: 'make the region borders lighter' → drag 'Generalize' from Spatial, geometry "
+        "column=region, distance=100, unit=Metres. Pitfall: an area up to about twice the distance across disappears "
+        "unless small parts are kept."
+    ),
+    "geo_spatial_process": (
+        "Settings panel: the two polygon columns, the action (combine, intersection, inverse intersection, or one "
+        "without the other) and the name of the new column. Worked example: 'which part of each zone lies in its "
+        "region?' → drag 'Spatial process' from Spatial, pick zone and region, action=intersection. "
+        "Pitfall: it works within one row; bring two tables together with 'Spatial match' first."
+    ),
+    "geo_build_shapes": (
+        "Settings panel: the point column, the shape (convex hull, polygon or line), the columns to group by, the "
+        "order column and the name of the new column. Worked example: 'draw each delivery route' → drag 'Build "
+        "shapes' from Spatial, point column=point, shape=line, group by route, order by stop. "
+        "Pitfall: only the group columns and the shape are left; a polygon and a line need an order column."
+    ),
+    "geo_make_grid": (
+        "Settings panel: the geometry column, the cell size and its unit, one grid for all shapes or one per shape, "
+        "whether to clip cells to the shape, and the names of the new columns. Worked example: 'lay a 1 km grid over "
+        "the city' → drag 'Make grid' from Spatial, geometry column=city, cell size=1, unit=Kilometres. "
+        "Pitfall: a small cell on a large area makes many rows; a run stops above 1,000,000 cells."
     ),
     "python_script": (
         "Settings panel: 'Kernel' (the runtime the script executes in), "

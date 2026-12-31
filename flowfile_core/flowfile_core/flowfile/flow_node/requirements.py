@@ -38,6 +38,10 @@ _SPATIAL_NODES = (
     "geo_distance",
     "geo_spatial_match",
     "geo_find_nearest",
+    "geo_generalize",
+    "geo_spatial_process",
+    "geo_build_shapes",
+    "geo_make_grid",
 )
 
 

@@ -45,6 +45,7 @@ from flowfile_core.flowfile.converters.alteryx.mappers import (
     _config,
     _description,
     _extension,
+    _feeds_in_stated_order,
     _file_element_path,
     _flag_connection_source,
     _input_column_type,
@@ -84,17 +85,20 @@ from flowfile_core.flowfile.converters.alteryx.mappers import (
 )
 from flowfile_core.flowfile.converters.alteryx.report import ToolReportRow
 from flowfile_core.flowfile.converters.alteryx.yxmd_parser import AlteryxTool
-from flowfile_core.flowfile.flow_data_engine.geospatial import RIGHT_SUFFIX, universe_renames
+from flowfile_core.flowfile.flow_data_engine.geospatial import MAX_GRID_CELLS, RIGHT_SUFFIX, universe_renames
 from flowfile_core.schemas import input_schema, schemas, transform_schema
 
-ShapeKind = Literal["points", "lines", "polygons", "multipolygons", "mixed"]
-"""What a geometry column holds. ``polygons`` have one part each and ``multipolygons`` one or more, which Flowfile
-cannot stack in one column; ``mixed`` is text that holds something else than only points or only polygons."""
+ShapeKind = Literal["points", "lines", "multilines", "polygons", "multipolygons", "mixed"]
+"""What a geometry column holds. ``lines`` and ``polygons`` have one part each, ``multilines`` and ``multipolygons`` one
+or more, which Flowfile cannot stack in one column; ``mixed`` is text that holds something else than only points or
+only polygons."""
 
+LINES = ("lines", "multilines")
 POLYGONS = ("polygons", "multipolygons")
 KIND_WORDS: dict[ShapeKind, str] = {
     "points": "points",
-    "lines": "lines",
+    "lines": "single lines",
+    "multilines": "lines of several parts",
     "polygons": "single polygons",
     "multipolygons": "polygons of several parts",
     "mixed": "text",
@@ -107,11 +111,17 @@ CENTROID = "Centroid"
 WALK_LIMIT = 30
 """How many questions about the workflow may lead to one another in one go, so a long chain cannot exhaust the stack."""
 
+
 Step = tuple[int, str, str]
 """A column as it leaves a tool: the tool's id, its output anchor and the column's name."""
 
 Refusal = tuple[str, str]
 """Why a tool becomes a placeholder: the message and the reason slug of its report row."""
+
+
+def _plain_word(kind: ShapeKind) -> str:
+    """*kind* without saying whether its shapes can have several parts."""
+    return kind.removeprefix("multi")
 
 
 class Read(NamedTuple):
@@ -266,18 +276,22 @@ class ShapePlan:
     def build(self) -> None:
         """Claim the source columns the spatial tools read, then those that meet them in a Union.
 
-        The first claim on a column wins, so the matches whose settings fix the kind on both sides go first and the
-        others, which go by what they find on either side, last.
+        The first claim on a column wins, so the tools that can only read one kind go first, with the matches whose
+        settings fix it on both sides. The other matches, which go by what they find on either side, go last.
         """
 
         def turn(tool: AlteryxTool) -> tuple[bool, bool]:
-            return not _states_both_kinds(tool), tool.tool_name == "SpatialMatch"
+            needs_one_kind = _states_both_kinds(tool) or tool.tool_name in ("SpatialProcess", "PolyBuild")
+            return not needs_one_kind, tool.tool_name == "SpatialMatch"
 
         for tool in sorted(self._spatial_tools(), key=turn):
             for read in SPATIAL_TOOLS[tool.tool_name].reads(self.ctx, tool):
                 self._claim(self.arriving(tool.tool_id, read.anchor, read.column), read.kind)
             if tool.tool_name == "CreatePoints":
                 for column in _coordinate_fields(tool):
+                    self.arriving(tool.tool_id, DEFAULT_INPUT_ANCHOR, column)
+            if tool.tool_name == "PolyBuild":
+                for column in filter(None, (_group_field(tool), _sequence_field(tool))):
                     self.arriving(tool.tool_id, DEFAULT_INPUT_ANCHOR, column)
         while self._claim_across_unions():
             pass
@@ -339,7 +353,7 @@ class ShapePlan:
         ``MAY_BE_TAKEN`` when the workflow does not show whether the input has that name already.
 
         Decided once from the workflow alone, so the tools behind this one look for the same name whether they are
-        mapped before or after it.
+        mapped before or after it. How Alteryx numbers a name that is taken is only known for Spatial Process.
         """
         key = (tool.tool_id, wanted)
         if key not in self._names:
@@ -378,7 +392,7 @@ class ShapePlan:
             if origin.role != "source" or key in self.columns or _refuse_in_code(origin.column):
                 continue
             typed = _typed_kind(self.ctx.tools[origin.tool_id], origin.column)
-            self.columns[key] = typed or ("multipolygons" if kind == "polygons" else kind)
+            self.columns[key] = typed or {"polygons": "multipolygons", "lines": "multilines"}.get(kind, kind)
             self._kinds.known.clear()
             claimed = True
         return claimed
@@ -433,7 +447,11 @@ class ShapePlan:
         return sorted(self._spellings.get(name.lower(), set()) - {name})
 
     def _free_name(self, tool: AlteryxTool, wanted: str) -> tuple[str, str | None]:
+        read = {read.column for read in SPATIAL_TOOLS[tool.tool_name].reads(self.ctx, tool)}
+
         def taken_by(name: str) -> str | None:
+            if name in read:
+                return name
             for found in (name, *self._spelled_otherwise(name)):
                 if any(self.arrives(tool.tool_id, anchor, found) for anchor in _input_anchors(tool)):
                     return found
@@ -445,6 +463,11 @@ class ShapePlan:
 
         if (taken := taken_by(wanted)) is None:
             return wanted, MAY_BE_TAKEN if is_doubtful(wanted) else None
+        if tool.tool_name == "SpatialProcess":
+            number = 2
+            while taken_by(name := f"{wanted}{number}"):
+                number += 1
+            return name, MAY_BE_TAKEN if is_doubtful(name) else None
         later = _name_used_later(self.ctx, tool, wanted)
         if later is not None and not taken_by(later):
             return later, (
@@ -605,6 +628,16 @@ def _follow_unless_dropped(plan: ShapePlan, tool: AlteryxTool, column: str) -> f
     return _follow_input(plan, tool, column)
 
 
+def _follow_built(plan: ShapePlan, tool: AlteryxTool, column: str) -> frozenset[Origin]:
+    """A Poly-Build hands on its group field alone."""
+    return _follow_input(plan, tool, column) if column == _group_field(tool) else frozenset()
+
+
+def _follow_grid(plan: ShapePlan, tool: AlteryxTool, column: str) -> frozenset[Origin]:
+    """One grid over all shapes has no column of the input."""
+    return _follow_unless_dropped(plan, tool, column) if _is_grid_per_shape(tool) else frozenset()
+
+
 def _follow_two_inputs(plan: ShapePlan, tool: AlteryxTool, anchor: str, column: str) -> frozenset[Origin]:
     """A column of a joined output is one the tool adds, or comes from the first input that provably has it, else
     from the input Alteryx names in front of it (``Right_Shape``), else from either. What a universe file holds is not
@@ -672,6 +705,10 @@ _FOLLOW: dict[str, Callable[[ShapePlan, AlteryxTool, str], frozenset[Origin]]] =
     "Buffer": _follow_unless_dropped,
     "SpatialInfo": _follow_input,
     "Distance": _follow_input,
+    "Generalize": _follow_unless_dropped,
+    "SpatialProcess": _follow_input,
+    "PolyBuild": _follow_built,
+    "MakeGrid": _follow_grid,
 }
 
 
@@ -771,7 +808,7 @@ def _emit_geometry_step(
     dy: int,
 ) -> int:
     """Emit the code node that turns one column of text or ``.yxdb`` shapes into geometry; its input is not wired."""
-    word = "polygons" if kind in POLYGONS else kind
+    word = _plain_word(kind)
     if _typed_kind(tool, column):
         template = spatial_code.TEXT_POINTS if kind == "points" else spatial_code.TEXT_POLYGONS
         code = spatial_code.fill(template, column=column)
@@ -967,11 +1004,34 @@ def flag_mixed_unions(ctx: EmitContext, rows: dict[int, ToolReportRow]) -> None:
             row.status, row.reason = "partial", "option_unsupported"
 
 
+def flag_unmade_shapes(ctx: EmitContext, rows: dict[int, ToolReportRow]) -> None:
+    """Say so on every spatial tool that reads a column of one that became a placeholder while it was mapped.
+
+    The plan goes by the configuration alone, so to it such a tool still adds its column.
+    """
+    plan = _plan(ctx)
+    for tool in ctx.tools.values():
+        row = rows[tool.tool_id]
+        if row.status == "placeholder" or not _is_converted(tool):
+            continue
+        for read in SPATIAL_TOOLS[tool.tool_name].reads(ctx, tool):
+            for origin in plan.arriving(tool.tool_id, read.anchor, read.column):
+                if origin.role == "added" and rows[origin.tool_id].status == "placeholder":
+                    notes = _Notes(row.messages)
+                    notes.differ(
+                        f"Column '{read.column}' is not made here, because ToolID {origin.tool_id} was not converted. "
+                        "The run stops at this tool until you rebuild that one."
+                    )
+                    notes.add_to(row)
+
+
 # What the spatial mappers share
 
 MAY_BE_TAKEN = "may be taken"
 """What ``ShapePlan.name_for`` says of a name when the workflow does not show whether the input has it already."""
-NOT_POINTS = ("lines", *POLYGONS)
+CROSSED_STOPS = "A polygon that crosses itself stops the run here."
+NOT_POINTS = (*LINES, *POLYGONS)
+ANY_SHAPE = "points, lines or polygons"
 EARTH_DIFFERS = "the two programs use a slightly different shape of the earth"
 DISTANCE_DIFFERS = f"Distances can differ from Alteryx by about 0.5%: {EARTH_DIFFERS}."
 _UNITS: dict[str, transform_schema.SpatialUnit] = {
@@ -1017,12 +1077,32 @@ def _refuse_mixed(column: str, kind: ShapeKind | None) -> Refusal | None:
     ), "option_unsupported"
 
 
+def _refuse_kind(
+    ctx: EmitContext, tool: AlteryxTool, column: str, kind: ShapeKind | None, needed: ShapeKind, node: str
+) -> Refusal | None:
+    """Why *node*, which takes only *needed*, cannot read *column*: the workflow shows that it holds other shapes."""
+    if kind is None or _plain_word(kind) == needed or _plan(ctx).is_guess(tool.tool_id, DEFAULT_INPUT_ANCHOR, column):
+        return None
+    if kind == "mixed":
+        return _refuse_mixed(column, kind)
+    return f"Column '{column}' holds {_plain_word(kind)}. {node} only takes {needed}.", "option_unsupported"
+
+
+def _note_other_guess(notes: _Notes, column: str, kind: ShapeKind | None, needed: ShapeKind) -> None:
+    """Say so when another tool made the import read the shapes of a file as a kind this tool cannot take."""
+    if kind is not None and _plain_word(kind) != needed:
+        notes.differ(
+            f"Another tool made the import read column '{column}' as {_plain_word(kind)}, and this one only takes "
+            f"{needed}. The run stops here, or already where the file is read if it holds {needed}."
+        )
+
+
 def _note_unknown_shape(
     notes: _Notes,
     column: str,
     kind: ShapeKind | None,
     known: list[str] | None,
-    holds: str = "points, lines or polygons",
+    holds: str = ANY_SHAPE,
 ) -> None:
     if kind is None or (known is not None and column not in known):
         notes.differ(
@@ -1228,12 +1308,15 @@ def _middle_name(column: str) -> str:
 
 
 def _dropped_source(tool: AlteryxTool) -> str | None:
-    """The shape a Trade Area or Buffer read, when it is set to leave that column out."""
+    """The shape a tool read, when it leaves that column out."""
     config = _config(tool)
     if tool.tool_name == "TradeArea" and _attribute(config, "SpatialObj", "includeOut").lower() == "false":
         return _attribute(config, "SpatialObj", "field")
-    if tool.tool_name == "Buffer" and _attribute(config, "IncludeSourceInOutput", "value").lower() == "false":
-        return _text(config, "SpatialObjectField")
+    if tool.tool_name in ("Buffer", "Generalize"):
+        is_left_out = _attribute(config, "IncludeSourceInOutput", "value").lower() == "false"
+        return _text(config, "SpatialObjectField") if is_left_out else None
+    if tool.tool_name == "MakeGrid" and _is_grid_per_shape(tool):
+        return _text(config, "SpatialObjIn")
     return None
 
 
@@ -1485,12 +1568,12 @@ def _buffer_name(ctx: EmitContext, tool: AlteryxTool) -> tuple[str, bool]:
 
 
 def _buffer_adds(ctx: EmitContext, tool: AlteryxTool) -> dict[str, ShapeKind | None]:
-    """The zone around a point or a single polygon is one polygon; any other can fall into parts."""
+    """The zone around a shape of one part is one polygon; any other can fall into parts."""
     source = _plan(ctx).shape_of(tool.tool_id, DEFAULT_INPUT_ANCHOR, _text(_config(tool), "SpatialObjectField"))
     kind: ShapeKind | None = None
-    if _buffer_size(tool) < 0 or source in ("lines", "multipolygons"):
+    if _buffer_size(tool) < 0 or source in ("multilines", "multipolygons"):
         kind = "multipolygons"
-    elif source in ("points", "polygons"):
+    elif source in ("points", "lines", "polygons"):
         kind = "polygons"
     return {_plan(ctx).name_for(tool, _buffer_name(ctx, tool)[0])[0]: kind}
 
@@ -1869,7 +1952,7 @@ def _note_match_differences(notes: _Notes, method: str, target: ShapeKind | None
     border = f"Points exactly on a border are {is_matched} here. Alteryx does not state its rule."
     if method == "touches":
         notes.differ(border)
-    kinds = tuple("polygons" if kind in POLYGONS else kind for kind in (target, universe))
+    kinds = tuple(kind and _plain_word(kind) for kind in (target, universe))
     if kinds == ("points", "points"):
         notes.differ(POINTS_DIFFER)
     elif kinds not in _SAME_MATCHES.get(method, ()):
@@ -2299,6 +2382,368 @@ def map_find_nearest(tool: AlteryxTool, ctx: EmitContext) -> ToolReportRow:
     return _match_row(tool, sides, notes, node_ids, "geo_find_nearest")
 
 
+# Generalize
+
+
+def _refuse_generalize(tool: AlteryxTool) -> Refusal | None:
+    config = _config(tool)
+    if not _text(config, "SpatialObjectField"):
+        return "This Alteryx Generalize does not name its spatial field.", "mapper_refused"
+    if (_number(_text(config, "Threshold")) or 0) <= 0:
+        distance = _one_line(_text(config, "Threshold")) or "(not stated)"
+        return f"The distance '{distance}' could not be used.", "mapper_refused"
+    return _refuse_unit(_text(config, "Units"), _MILES_OR_KILOMETERS)
+
+
+def _generalized_name(tool: AlteryxTool) -> str:
+    return f"{_text(_config(tool), 'SpatialObjectField')}_Generalize"
+
+
+def _generalize_adds(ctx: EmitContext, tool: AlteryxTool) -> dict[str, ShapeKind | None]:
+    """Points and lines stay what they are; a polygon can fall apart when it loses corner points."""
+    source = _plan(ctx).shape_of(tool.tool_id, DEFAULT_INPUT_ANCHOR, _text(_config(tool), "SpatialObjectField"))
+    kind = {"polygons": "multipolygons", "mixed": None}.get(source, source)
+    return {_plan(ctx).name_for(tool, _generalized_name(tool))[0]: kind}
+
+
+def map_generalize(tool: AlteryxTool, ctx: EmitContext) -> ToolReportRow:
+    """Alteryx's Generalize onto the Generalize node, in the unit and with the distance it states."""
+    config = _config(tool)
+    column = _text(config, "SpatialObjectField")
+    known = _known_columns(ctx, tool.tool_id, DEFAULT_INPUT_ANCHOR)
+    kind = _plan(ctx).shape_of(tool.tool_id, DEFAULT_INPUT_ANCHOR, column)
+    refusal = (
+        _refuse_generalize(tool) or _absent(tool, ctx, DEFAULT_INPUT_ANCHOR, [column]) or _refuse_mixed(column, kind)
+    )
+    if refusal is not None:
+        return _refused(tool, ctx, refusal)
+
+    notes = _Notes()
+    _note_unknown_shape(notes, column, kind, known)
+    names = _new_names(ctx, tool, [_generalized_name(tool)], notes)
+    if kind != "points":
+        notes.differ(f"The outline can keep other corner points than in Alteryx: {EARTH_DIFFERS}.")
+        if kind not in LINES:
+            notes.differ(
+                "A polygon, a part or a hole up to about twice the distance across disappears here. Alteryx does not "
+                "state what it does with those."
+            )
+        if _is_true(_attribute(config, "Layerwise", "value")):
+            notes.differ(
+                "Alteryx is set to keep the borders that shapes share equal (Preserve Consistency for Entire Layer). "
+                "Flowfile does every row by itself, so gaps and overlaps can appear between neighbours."
+            )
+    chain = _Chain(tool, ctx)
+    chain.add(
+        "geo_generalize",
+        input_schema.NodeGeoGeneralize,
+        description=_description(tool),
+        geo_generalize_input=transform_schema.GeoGeneralizeInput(
+            geometry_column=column,
+            distance=_number(_text(config, "Threshold")),
+            unit=_UNITS[_normalise_mode(_text(config, "Units"))],
+            output_column_name=names[0],
+        ),
+    )
+    chain.drop([column] if _dropped_source(tool) else [])
+    return chain.finish(notes, "geo_generalize", known, names)
+
+
+# Spatial Process
+
+PROCESSED = "SpatialObj_Process"
+_ACTIONS: dict[str, transform_schema.SpatialAction] = {
+    "combine": "combine",
+    "cut1from2": "second_minus_first",
+    "cut2from1": "first_minus_second",
+    "intersection": "intersection",
+    "inverseintersection": "inverse_intersection",
+}
+"""Alteryx's action, normalised, to that of the Spatial process node. Alteryx's help text describes the two cuts the
+other way round; its own table of results and a real workflow show that Cut1_From2 is the second without the first."""
+
+
+def _process_columns(tool: AlteryxTool) -> tuple[str, str]:
+    """The two spatial fields of a Spatial Process."""
+    config = _config(tool)
+    return _attribute(config, "SpatialObjFields", "field1"), _attribute(config, "SpatialObjFields", "field2")
+
+
+def _refuse_spatial_process(tool: AlteryxTool) -> Refusal | None:
+    if not all(_process_columns(tool)):
+        return "This Alteryx Spatial Process does not name its two spatial fields.", "mapper_refused"
+    action = _attribute(_config(tool), "Action", "action")
+    if _normalise_mode(action) not in _ACTIONS:
+        return f"The action '{_one_line(action) or '(not stated)'}' has no Flowfile equivalent.", "option_unsupported"
+    return None
+
+
+def map_spatial_process(tool: AlteryxTool, ctx: EmitContext) -> ToolReportRow:
+    """Alteryx's Spatial Process onto the Spatial process node, with a Filter behind it when it leaves out empties."""
+    columns = _process_columns(tool)
+    known = _known_columns(ctx, tool.tool_id, DEFAULT_INPUT_ANCHOR)
+    kinds = {column: _plan(ctx).shape_of(tool.tool_id, DEFAULT_INPUT_ANCHOR, column) for column in columns}
+    refusal = _refuse_spatial_process(tool) or _absent(tool, ctx, DEFAULT_INPUT_ANCHOR, list(kinds))
+    for column, kind in kinds.items():
+        refusal = refusal or _refuse_kind(ctx, tool, column, kind, "polygons", "The Spatial process node")
+    if refusal is not None:
+        return _refused(tool, ctx, refusal)
+
+    notes = _Notes()
+    for column, kind in kinds.items():
+        _note_unknown_shape(notes, column, kind, known, holds="polygons")
+        _note_other_guess(notes, column, kind, "polygons")
+    names = _new_names(ctx, tool, [PROCESSED], notes)
+    action = _ACTIONS[_normalise_mode(_attribute(_config(tool), "Action", "action"))]
+    chain = _Chain(tool, ctx)
+    chain.add(
+        "geo_spatial_process",
+        input_schema.NodeGeoSpatialProcess,
+        description=_description(tool),
+        geo_spatial_process_input=transform_schema.GeoSpatialProcessInput(
+            first_column=columns[0], second_column=columns[1], action=action, output_column_name=names[0]
+        ),
+    )
+    if action in ("first_minus_second", "second_minus_first"):
+        notes.differ(
+            "Where the two polygons do not overlap, the cut gives the whole polygon here. Alteryx's help says that it "
+            "gives an empty shape."
+        )
+    if _is_true(_attribute(_config(tool), "Action", "noEmpty")):
+        chain.add(
+            "filter",
+            input_schema.NodeFilter,
+            filter_input=transform_schema.FilterInput(mode="advanced", advanced_filter=f"not(is_empty([{names[0]}]))"),
+        )
+        notes.differ("This tool is set to give no empty shapes. The import takes that as: leave out rows without one.")
+    notes.tell(CROSSED_STOPS)
+    return chain.finish(notes, "geo_spatial_process", known, names)
+
+
+# Poly-Build
+
+BUILT = "SpatialObj_Built"
+_BUILD_TYPES: dict[str, transform_schema.BuiltShape] = {
+    "convexhull": "convex_hull",
+    "sequencepolygon": "polygon",
+    "sequencepolyline": "line",
+}
+"""Alteryx's build type, normalised, to the shape of the Build shapes node."""
+_KEEPS_ROW_ORDER = frozenset(
+    {
+        *("AlteryxSelect", "Filter", "Formula", "MultiFieldFormula"),
+        *("CreatePoints", "Buffer", "SpatialInfo", "Distance", "Generalize", "SpatialProcess"),
+    }
+)
+"""Tools that hand on their rows in the order they arrive, in Alteryx and in Flowfile."""
+
+
+def _group_field(tool: AlteryxTool) -> str:
+    """The field a Poly-Build makes a shape per value of; empty when it makes one of all points."""
+    return _attribute(_config(tool), "GroupField", "field")
+
+
+def _sequence_field(tool: AlteryxTool) -> str:
+    """The field a Poly-Build joins its points in the order of; a convex hull has none."""
+    return "" if _built_shape(tool) == "convex_hull" else _attribute(_config(tool), "SequenceField", "field")
+
+
+def _built_shape(tool: AlteryxTool) -> transform_schema.BuiltShape | None:
+    return _BUILD_TYPES.get(_normalise_mode(_text(_config(tool), "BuildType")))
+
+
+def _built_name(tool: AlteryxTool) -> str:
+    """What the new shape is called; only the group field can be in the way, since no other column stays."""
+    return f"{BUILT}_1" if _group_field(tool).lower() == BUILT.lower() else BUILT
+
+
+def _refuse_poly_build(tool: AlteryxTool) -> Refusal | None:
+    if not _attribute(_config(tool), "SpatialObj", "field"):
+        return "This Alteryx Poly-Build does not name its spatial field.", "mapper_refused"
+    if _built_shape(tool) is None:
+        build_type = _one_line(_text(_config(tool), "BuildType")) or "(not stated)"
+        return f"The build type '{build_type}' has no Flowfile equivalent.", "option_unsupported"
+    return None
+
+
+def _arrival_order(ctx: EmitContext, tool: AlteryxTool) -> Literal["sorted", "as made"] | None:
+    """How the rows reach *tool* in the order they have in Alteryx: sorted, or as typed in or read from a file.
+    ``None`` when that is not certain."""
+    seen: set[int] = set()
+    while tool.tool_id not in seen:
+        seen.add(tool.tool_id)
+        if _feeds_in_stated_order(ctx, tool.tool_id):
+            return "sorted"
+        wires = ctx.inbound.get(tool.tool_id, [])
+        origin = ctx.resolve_output(wires[0].origin_tool_id, wires[0].origin_anchor) if len(wires) == 1 else None
+        if origin is None or origin[0] not in ctx.tools:
+            return None
+        tool = ctx.tools[origin[0]]
+        if tool.tool_name in ("TextInput", "MapInput", "DbFileInput"):
+            return "as made"
+        if tool.tool_name not in _KEEPS_ROW_ORDER:
+            return None
+    return None
+
+
+def map_poly_build(tool: AlteryxTool, ctx: EmitContext) -> ToolReportRow:
+    """Alteryx's Poly-Build onto the Build shapes node, and a Sort, since Alteryx's rows are in the order of the group.
+
+    Without a sequence field a Record ID numbers the points as they arrive, but only where Flowfile provably keeps the
+    order they have in Alteryx: another order draws another shape, and nothing would show it.
+    """
+    config, shape = _config(tool), _built_shape(tool)
+    column, group = _attribute(config, "SpatialObj", "field"), _group_field(tool)
+    order = _sequence_field(tool)
+    needs_order = shape != "convex_hull" and not order
+    known = _known_columns(ctx, tool.tool_id, DEFAULT_INPUT_ANCHOR)
+    kind = _plan(ctx).shape_of(tool.tool_id, DEFAULT_INPUT_ANCHOR, column)
+    refusal = (
+        _refuse_poly_build(tool)
+        or _absent(tool, ctx, DEFAULT_INPUT_ANCHOR, [name for name in (column, group, order) if name])
+        or _refuse_kind(ctx, tool, column, kind, "points", "The Build shapes node")
+    )
+    arrival = _arrival_order(ctx, tool) if needs_order else None
+    if refusal is None and needs_order and arrival is None:
+        refusal = (
+            (
+                "This tool names no sequence field, and the import cannot tell in which order its points arrive. Add a "
+                "column with their order and use a Build shapes node."
+            ),
+            "row_order_unknown",
+        )
+    if refusal is not None:
+        return _refused(tool, ctx, refusal)
+
+    notes, name = _Notes(), _built_name(tool)
+    _note_unknown_shape(notes, column, kind, known, holds="points")
+    _note_other_guess(notes, column, kind, "points")
+    if name != BUILT:
+        notes.differ(f"The group field is called '{group}', so the new column is called '{name}'.")
+    chain = _Chain(tool, ctx)
+    if needs_order:
+        order = _unique_column("__ff_order", known)
+        chain.add(
+            "record_id",
+            input_schema.NodeRecordId,
+            record_id_input=transform_schema.RecordIdInput(output_column_name=order, offset=1),
+        )
+        notes.differ("This tool names no sequence field. The import joins the points in the order they arrive.")
+        if arrival == "sorted":
+            notes.differ(
+                "Points that are equal in every field of the Sort in front can be joined in another order here: add "
+                "the field with their order to that Sort."
+            )
+    chain.add(
+        "geo_build_shapes",
+        input_schema.NodeGeoBuildShapes,
+        description=_description(tool),
+        geo_build_shapes_input=transform_schema.GeoBuildShapesInput(
+            point_column=column,
+            shape=shape,
+            group_columns=[group] if group else [],
+            order_column=order or None,
+            output_column_name=name,
+        ),
+    )
+    if group:
+        chain.add("sort", input_schema.NodeSort, sort_input=[transform_schema.SortByInput(column=group, how="asc")])
+    notes.differ(
+        "Too few points for the shape give an empty shape here. Alteryx does not state what it does with those."
+    )
+    return chain.finish(notes, "geo_build_shapes", [group] if group else [], [name])
+
+
+# Make Grid
+
+GRID_NAME, GRID = "GridName", "Grid"
+
+
+def _is_grid_per_shape(tool: AlteryxTool) -> bool:
+    return _is_true(_attribute(_config(tool), "GridPerObject", "value"))
+
+
+def _is_grid_clipped(tool: AlteryxTool) -> bool:
+    """Whether the cells are cut along the shape, which Alteryx only offers for a grid per shape."""
+    return _is_grid_per_shape(tool) and _is_true(_attribute(_config(tool), "ClipToPoly", "value"))
+
+
+def _refuse_make_grid(tool: AlteryxTool) -> Refusal | None:
+    config = _config(tool)
+    if not _text(config, "SpatialObjIn"):
+        return "This Alteryx Make Grid does not name its spatial field.", "mapper_refused"
+    size = _attribute(config, "GridSize", "value")
+    if (_number(size) or 0) <= 0:
+        return f"The grid size '{_one_line(size) or '(not stated)'}' could not be used.", "mapper_refused"
+    return _refuse_unit(_text(config, "Units"), _MILES_OR_KILOMETERS)
+
+
+def _grid_adds(ctx: EmitContext, tool: AlteryxTool) -> dict[str, ShapeKind | None]:
+    """A cell is one square, unless it is cut. One grid over all shapes has no other column its names can meet."""
+    names = (GRID_NAME, GRID)
+    if _is_grid_per_shape(tool):
+        names = tuple(_plan(ctx).name_for(tool, name)[0] for name in names)
+    return dict(zip(names, (None, "multipolygons" if _is_grid_clipped(tool) else "polygons"), strict=True))
+
+
+def map_make_grid(tool: AlteryxTool, ctx: EmitContext) -> ToolReportRow:
+    """Alteryx's Make Grid onto the Make grid node: one grid over all shapes, or one per shape."""
+    config = _config(tool)
+    column = _text(config, "SpatialObjIn")
+    is_per_shape, is_clipped = _is_grid_per_shape(tool), _is_grid_clipped(tool)
+    known = _known_columns(ctx, tool.tool_id, DEFAULT_INPUT_ANCHOR)
+    kind = _plan(ctx).shape_of(tool.tool_id, DEFAULT_INPUT_ANCHOR, column)
+    refusal = (
+        _refuse_make_grid(tool)
+        or _absent(tool, ctx, DEFAULT_INPUT_ANCHOR, [column])
+        or _refuse_mixed(column, kind)
+        or (_refuse_kind(ctx, tool, column, kind, "polygons", "Clipping a grid") if is_clipped else None)
+    )
+    if refusal is not None:
+        return _refused(tool, ctx, refusal)
+
+    notes = _Notes()
+    _note_unknown_shape(notes, column, kind, known, holds="polygons" if is_clipped else ANY_SHAPE)
+    if is_clipped:
+        _note_other_guess(notes, column, kind, "polygons")
+    cell_name, cell = _new_names(ctx, tool, [GRID_NAME, GRID], notes) if is_per_shape else (GRID_NAME, GRID)
+    notes.differ(
+        "The cells can lie a little differently than in Alteryx, whose 1-mile cells seem to be 1 to 1.5% wider, so a "
+        "shape can also get other cells."
+    )
+    notes.differ(
+        "Cells are named by column and row from the north-west corner, such as Grid21_10, which Alteryx seems to do "
+        "too. Alteryx does not state the order of its rows."
+    )
+    if is_per_shape:
+        notes.differ(f"The input column '{column}' is left out, as Alteryx seems to do. The other columns stay.")
+    else:
+        notes.differ("Only the grid comes out, without the columns of the input, as Alteryx seems to do.")
+    notes.tell(
+        f"A grid of more than {MAX_GRID_CELLS:,} cells stops the run: choose a larger cell size, or filter the shapes "
+        "first."
+    )
+    if is_per_shape and kind not in ("points", *LINES):
+        notes.tell(CROSSED_STOPS)
+    chain = _Chain(tool, ctx)
+    chain.add(
+        "geo_make_grid",
+        input_schema.NodeGeoMakeGrid,
+        description=_description(tool),
+        geo_make_grid_input=transform_schema.GeoMakeGridInput(
+            geometry_column=column,
+            cell_size=_number(_attribute(config, "GridSize", "value")),
+            unit=_UNITS[_normalise_mode(_text(config, "Units"))],
+            per_shape=is_per_shape,
+            clip=is_clipped,
+            name_column_name=cell_name,
+            output_column_name=cell,
+        ),
+    )
+    chain.drop([column] if is_per_shape else [])
+    return chain.finish(notes, "geo_make_grid", known if is_per_shape else [], [cell_name, cell])
+
+
 SPATIAL_TOOLS: dict[str, SpatialTool] = {
     "CreatePoints": SpatialTool(
         mapper=map_create_points,
@@ -2389,6 +2834,36 @@ SPATIAL_TOOLS: dict[str, SpatialTool] = {
                 "SelectConfiguration",
             }
         ),
+    ),
+    "Generalize": SpatialTool(
+        mapper=map_generalize,
+        refusal=_refuse_generalize,
+        reads=lambda ctx, tool: [Read(DEFAULT_INPUT_ANCHOR, _text(_config(tool), "SpatialObjectField"), "polygons")],
+        adds=_generalize_adds,
+        settings=frozenset({"SpatialObjectField", "IncludeSourceInOutput", "Threshold", "Units", "Layerwise"}),
+    ),
+    "SpatialProcess": SpatialTool(
+        mapper=map_spatial_process,
+        refusal=_refuse_spatial_process,
+        reads=lambda ctx, tool: [Read(DEFAULT_INPUT_ANCHOR, column, "polygons") for column in _process_columns(tool)],
+        adds=lambda ctx, tool: {_plan(ctx).name_for(tool, PROCESSED)[0]: "multipolygons"},
+        settings=frozenset({"SpatialObjFields", "Action"}),
+    ),
+    "PolyBuild": SpatialTool(
+        mapper=map_poly_build,
+        refusal=_refuse_poly_build,
+        reads=lambda ctx, tool: [
+            Read(DEFAULT_INPUT_ANCHOR, _attribute(_config(tool), "SpatialObj", "field"), "points")
+        ],
+        adds=lambda ctx, tool: {_built_name(tool): "lines" if _built_shape(tool) == "line" else "polygons"},
+        settings=frozenset({"SpatialObj", "GroupField", "BuildType", "SequenceField"}),
+    ),
+    "MakeGrid": SpatialTool(
+        mapper=map_make_grid,
+        refusal=_refuse_make_grid,
+        reads=lambda ctx, tool: [Read(DEFAULT_INPUT_ANCHOR, _text(_config(tool), "SpatialObjIn"), "polygons")],
+        adds=_grid_adds,
+        settings=frozenset({"SpatialObjIn", "GridSize", "Units", "GridPerObject", "ClipToPoly"}),
     ),
 }
 

@@ -71,6 +71,10 @@ _NODE_CLASS_MAP: Final[dict[str, NodeClass]] = {
     "geo_distance": "static",
     "geo_spatial_match": "static",
     "geo_find_nearest": "static",
+    "geo_generalize": "static",
+    "geo_spatial_process": "static",
+    "geo_build_shapes": "static",
+    "geo_make_grid": "static",
     "python_script": "dynamic",
     "polars_code": "dynamic",
     # sql_query has a schema_callback (add_sql_query) that resolves the output

@@ -125,7 +125,7 @@ The result is a new table with the columns `ancestor`, `descendant`, `level`, `q
 
 ## Spatial
 
-Six methods are the Python form of the [Spatial nodes](../../visual-editor/nodes/spatial.md), which describe geometry columns, coordinate systems and units. They need the `geo` extra: `pip install "flowfile[geo]"`.
+These methods are the Python form of the [Spatial nodes](../../visual-editor/nodes/spatial.md), which describe geometry columns, coordinate systems and units. They need the `geo` extra: `pip install "flowfile[geo]"`.
 
 | Method | Result |
 |---|---|
@@ -135,14 +135,18 @@ Six methods are the Python form of the [Spatial nodes](../../visual-editor/nodes
 | `geo_distance(from_geometry, to_geometry)` | Adds the distance between two geometry columns. |
 | `geo_spatial_match(universe, target_geometry, universe_geometry)` | Returns two frames: the matching pairs, and the rows without a match. `relation` is `"intersects"` (the default), `"contains"`, `"within"` or `"touches"`. |
 | `geo_find_nearest(universe, target_geometry, universe_geometry)` | Returns two frames: the closest `universe` rows per row, with a `distance` and a `nearest_rank` column, and the rows without a match. `number_of_matches` and `max_distance` limit the matches. |
+| `geo_generalize(geometry, distance)` | Adds a line or polygon with fewer points, at most `distance` from the points that are left out. A polygon, part or hole up to about twice that across disappears unless `keep_small_parts=True`. |
+| `geo_spatial_process(first_geometry, second_geometry, action)` | Adds a multipolygon made of the polygons in two columns. `action` is `"combine"`, `"intersection"`, `"inverse_intersection"`, `"first_minus_second"` or `"second_minus_first"`. |
+| `geo_build_shapes(point, shape)` | Returns one row per combination of values in `group_by`, with those columns and one shape made of the points. `shape` is `"convex_hull"`, `"polygon"` or `"line"`; the last two need `order_by`. |
+| `geo_make_grid(geometry, cell_size)` | Returns one row per square cell, with its name and shape, over all shapes together. `per_shape=True` gives every row a grid of its own and keeps its columns, and `clip=True` then cuts the cells along the edge of a polygon. |
 
-`geo_buffer()`, `geo_spatial_info()`, `geo_distance()` and `geo_find_nearest()` take a `unit`: `"meters"` (the default), `"kilometers"`, `"miles"` or `"feet"`, measured over the ground, or `"crs"` for the units of the coordinate system. In `geo_find_nearest()` it applies to `max_distance` as well. See [Units](../../visual-editor/nodes/spatial.md#units).
+`geo_buffer()`, `geo_spatial_info()`, `geo_distance()`, `geo_find_nearest()`, `geo_generalize()` and `geo_make_grid()` take a `unit`: `"meters"` (the default, except for `geo_make_grid()`, where it is `"kilometers"`), `"kilometers"`, `"miles"` or `"feet"`, measured over the ground, or `"crs"` for the units of the coordinate system. In `geo_find_nearest()` it applies to `max_distance` as well. See [Units](../../visual-editor/nodes/spatial.md#units).
 
 ```python
 --8<-- "docs/examples/spatial_nodes.py:example"
 ```
 
-The two methods that take a `universe` frame need both geometry columns in the same coordinate system. A `universe` column whose name the frame also has gets the suffix `_right`. `geo_find_nearest()` compares every row with every `universe` row, so it is slow on two large frames.
+The methods that take two geometry columns need both in the same coordinate system. A `universe` column whose name the frame also has gets the suffix `_right`. `geo_find_nearest()` compares every row with every `universe` row, so it is slow on two large frames.
 
 ## SQL queries
 

@@ -1083,6 +1083,12 @@
       "doc_first_line": "Draw a polygon around every geometry, ``distance`` away from it."
     },
     {
+      "name": "geo_build_shapes",
+      "kind": "method",
+      "signature": "(point, shape, *, group_by=None, order_by=None, output_column='shape', description=None)",
+      "doc_first_line": "Make one polygon or line out of the points of several rows, per group."
+    },
+    {
       "name": "geo_create_points",
       "kind": "method",
       "signature": "(x, y, *, crs='EPSG:4326', output_column='point', description=None)",
@@ -1101,6 +1107,18 @@
       "doc_first_line": "Find the nearest rows of ``universe`` for every row of this frame (the target)."
     },
     {
+      "name": "geo_generalize",
+      "kind": "method",
+      "signature": "(geometry, distance, *, unit='meters', keep_small_parts=False, output_column='generalized', description=None)",
+      "doc_first_line": "Draw lines and polygons with fewer points."
+    },
+    {
+      "name": "geo_make_grid",
+      "kind": "method",
+      "signature": "(geometry, cell_size, *, unit='kilometers', per_shape=False, clip=False, name_column='grid_name', output_column='grid', description=None)",
+      "doc_first_line": "Lay a grid of square cells over shapes, one row per cell."
+    },
+    {
       "name": "geo_spatial_info",
       "kind": "method",
       "signature": "(geometry, measures=('area', 'length', 'centroid'), *, unit='meters', description=None)",
@@ -1111,6 +1129,12 @@
       "kind": "method",
       "signature": "(universe, target_geometry, universe_geometry, *, relation='intersects', description=None)",
       "doc_first_line": "Match this frame (the target) to ``universe`` on how their geometries relate."
+    },
+    {
+      "name": "geo_spatial_process",
+      "kind": "method",
+      "signature": "(first_geometry, second_geometry, action, *, output_column='processed', description=None)",
+      "doc_first_line": "Make one shape out of the polygons in two columns, row by row."
     },
     {
       "name": "get_node_settings",

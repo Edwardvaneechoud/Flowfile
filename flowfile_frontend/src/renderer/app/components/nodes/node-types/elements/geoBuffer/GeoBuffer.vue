@@ -24,11 +24,7 @@
           />
         </geo-field>
 
-        <geo-unit-field
-          id="geo-buffer-unit"
-          v-model="settings.unit"
-          crs-hint="Measured flat, in the units of the coordinate system: degrees for longitude and latitude."
-        />
+        <geo-unit-field id="geo-buffer-unit" v-model="settings.unit" :crs-hint="DEGREES_CRS_HINT" />
 
         <geo-field
           v-if="settings.unit === 'crs'"
@@ -67,6 +63,7 @@ import GeoUnitField from "../geoShared/GeoUnitField.vue";
 import {
   CRS_OPTIONS,
   DEFAULT_UNIT,
+  DEGREES_CRS_HINT,
   NO_GEOMETRY_HINT,
   createNodeBase,
   geometryOptions,

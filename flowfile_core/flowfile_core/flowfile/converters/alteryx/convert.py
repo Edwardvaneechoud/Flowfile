@@ -44,7 +44,7 @@ from flowfile_core.flowfile.converters.alteryx.report import (
     build_coverage,
 )
 from flowfile_core.flowfile.converters.alteryx.scope import census_tool_name
-from flowfile_core.flowfile.converters.alteryx.spatial import SPATIAL_MAPPERS, flag_mixed_unions
+from flowfile_core.flowfile.converters.alteryx.spatial import SPATIAL_MAPPERS, flag_mixed_unions, flag_unmade_shapes
 from flowfile_core.flowfile.converters.alteryx.tool_identity import tool_key
 from flowfile_core.flowfile.converters.alteryx.yxmd_parser import AlteryxConnection, AlteryxWorkflow, parse_yxmd
 from flowfile_core.flowfile.utils import create_unique_id
@@ -497,6 +497,7 @@ def emit_tools(workflow: AlteryxWorkflow) -> tuple[EmitContext, dict[int, ToolRe
     rows_by_tool = {tool.tool_id: get_mapper(tool)(tool, ctx) for tool in workflow.tools}
     _report_multi_stream_reads(ctx, rows_by_tool)
     flag_mixed_unions(ctx, rows_by_tool)
+    flag_unmade_shapes(ctx, rows_by_tool)
     return ctx, rows_by_tool
 
 

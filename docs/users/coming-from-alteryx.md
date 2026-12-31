@@ -57,7 +57,7 @@ Open the flow and the report's notes are on the canvas: a placeholder node carri
 
 ## Spatial tools
 
-Seven spatial tools become [Spatial nodes](visual-editor/nodes/spatial.md). Miles and kilometres stay as they are in the workflow, and both outputs of Spatial Match and Find Nearest are connected. On a pip install, running the imported flow needs the `geo` extra: `pip install "flowfile[geo]"`.
+The spatial tools in this table become [Spatial nodes](visual-editor/nodes/spatial.md). Miles and kilometres stay as they are in the workflow, and both outputs of Spatial Match and Find Nearest are connected. On a pip install, running the imported flow needs the `geo` extra: `pip install "flowfile[geo]"`.
 
 | Alteryx tool | Becomes | Differences |
 |---|---|---|
@@ -69,6 +69,12 @@ Seven spatial tools become [Spatial nodes](visual-editor/nodes/spatial.md). Mile
 | Distance | [Distance](visual-editor/nodes/spatial.md#distance) | A Distance set to measure to the inside edge gives `0` from inside a polygon here, not the distance to that edge. No direction and no nearest point. |
 | Spatial Match | [Spatial match](visual-editor/nodes/spatial.md#spatial-match) | A point exactly on a border does not match for Within and Contains, and does for Intersects and Touches. Alteryx does not state its rule. Matches on lines, and of polygons with polygons, can differ; the report says how. |
 | Find Nearest | [Find nearest](visual-editor/nodes/spatial.md#find-nearest) | At most the number of matches asked for, where Alteryx returns more when several are equally near. The distance to a line or polygon runs to its nearest edge. No `Direction` column. |
+| Generalize | [Generalize](visual-editor/nodes/spatial.md#generalize), and a Select when the source column is left out | Other corner points can stay. A polygon, part or hole up to about twice the threshold across disappears; Alteryx does not state what it does with those. With **Preserve Consistency for Entire Layer** on, neighbours can get gaps or overlaps here, because Flowfile draws every row by itself. |
+| Spatial Process | [Spatial process](visual-editor/nodes/spatial.md#spatial-process), and a Filter when the tool gives no empty shapes | Polygons only. Where two polygons do not overlap, a cut gives the whole polygon, where Alteryx's help says it gives an empty shape. A polygon that crosses itself stops the run. |
+| Poly-Build | [Build shapes](visual-editor/nodes/spatial.md#build-shapes), and a Sort on the group field | Points only. Too few points for the shape give an empty shape; Alteryx does not state what it does with those. |
+| Make Grid | [Make grid](visual-editor/nodes/spatial.md#make-grid), and a Select that drops the shape for a grid per object | Cells can lie a little differently, so a shape can also get other cells. Their names count from the north-west corner, such as `Grid21_10`. One grid over all shapes comes out without the input columns. Alteryx does not state its row order. |
+
+Poly-Build and Make Grid are always `partial`, and so is Generalize, except on points. No output of these four tools has been compared with Alteryx's.
 
 **Shape of the earth.** The two programs use a slightly different one. Distances can differ by about 0.5% and areas by about 1%, so a tool that measures is marked `partial` even when nothing else differs.
 
@@ -81,15 +87,18 @@ Seven spatial tools become [Spatial nodes](visual-editor/nodes/spatial.md). Mile
 - A Union of different kinds of shapes stops the run. The report marks it.
 - A Select keeps a geometry column as it is, also where the workflow changes it to text. A Filter or Formula can test whether a shape is missing. The report marks one that does more with a shape.
 
-**Not converted.** These settings turn a tool into a placeholder:
+**Not converted.** These cases turn a tool into a placeholder:
 
 - Trade Area and Find Nearest by drive time, and a Distance that asks for no straight-line distance.
 - Trade Area with areas that may not overlap.
 - Trade Area and Buffer with a size from a field.
 - Find Nearest that skips matches at distance 0.
 - Spatial Match on another relation than Within, Contains, Intersects, Touches, or Touches or Intersects.
+- Spatial Process on points or lines, and Poly-Build on lines or polygons.
+- Poly-Build that makes a polygon or line without a sequence field, unless the order of its points is known: typed in, read from a file or sorted, with only tools in between that keep the order.
+- Make Grid that clips its cells to points or lines.
 
-Spatial Process, Make Grid, Heat Map, Generalize, Smooth, Poly-Build and Poly-Split have no matching node and are `out_of_scope`.
+Heat Map, Smooth and Poly-Split have no matching node and are `out_of_scope`.
 
 ## Coverage, measured
 

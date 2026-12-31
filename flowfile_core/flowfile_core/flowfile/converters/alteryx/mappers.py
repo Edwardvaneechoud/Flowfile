@@ -3159,6 +3159,7 @@ _COLUMN_ADDING_TOOLS: dict[str, tuple[str, ...]] = {
     "CreatePoints": ("Centroid",),
     "Distance": ("Distance", "Direction"),
     "SpatialInfo": ("Area", "Centroid", "BR_", "Bounding"),
+    "SpatialProcess": ("SpatialObj_Process",),
     "TradeArea": ("SpatialObject_TradeArea", "RadiusSize"),
 }
 # A budget rather than a rule about workflows: `seen` already ends the aliased cycle a hand-written

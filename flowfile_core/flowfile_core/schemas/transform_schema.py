@@ -1,4 +1,5 @@
 import builtins
+import math
 import re
 from collections.abc import Callable
 from copy import deepcopy
@@ -1333,6 +1334,10 @@ SpatialRelation = Literal["intersects", "contains", "within", "touches"]
 SpatialUnit = Literal["meters", "kilometers", "miles", "feet", "crs"]
 """What a spatial node measures in: a unit of length over the ground, or ``crs``, the coordinate system's own unit."""
 METRES_PER_UNIT: dict[SpatialUnit, float] = {"meters": 1.0, "kilometers": 1000.0, "miles": 1609.344, "feet": 0.3048}
+SpatialAction = Literal["combine", "intersection", "inverse_intersection", "first_minus_second", "second_minus_first"]
+"""What Spatial process makes of two polygons: their joint area, the part both have, the part only one of them has, or
+one without the other."""
+BuiltShape = Literal["convex_hull", "polygon", "line"]
 SPATIAL_UNIT_WORDS: dict[SpatialUnit, str] = {
     "meters": "metres",
     "kilometers": "kilometres",
@@ -1488,6 +1493,109 @@ class GeoFindNearestInput(BaseModel):
             raise ValueError(
                 "Find nearest needs two different names for the distance and the rank column, "
                 f'got "{self.distance_column_name}" twice'
+            )
+
+
+class GeoGeneralizeInput(BaseModel):
+    """Settings for leaving out the points of a line or a polygon that hardly change its outline.
+
+    No point that is left out lies further than ``distance`` from the new outline. The distance is in ``unit``: over
+    the ground, or with ``crs`` flat in the coordinate system's units, degrees for longitude and latitude. A small
+    polygon, part or hole disappears, up to about twice the distance across, unless ``keep_small_parts`` is set.
+    """
+
+    geometry_column: str
+    distance: float = 100.0
+    unit: SpatialUnit = "meters"
+    keep_small_parts: bool = False
+    output_column_name: str = "generalized"
+
+    def check(self) -> None:
+        """Raise ``ValueError`` unless the geometry column and the output name are set and the distance is above 0."""
+        _require("Generalize", a_geometry_column=self.geometry_column, an_output_column=self.output_column_name)
+        if not 0 < self.distance < math.inf:
+            raise ValueError("Generalize needs a distance above 0")
+
+
+class GeoSpatialProcessInput(BaseModel):
+    """Settings for making one shape out of the polygons in two columns of the same row.
+
+    ``combine`` gives the area of either, ``intersection`` the area of both, ``inverse_intersection`` the area of
+    exactly one, and the other two what is left of one polygon without the other. A missing shape counts as no area.
+    """
+
+    first_column: str
+    second_column: str
+    action: SpatialAction = "intersection"
+    output_column_name: str = "processed"
+
+    def check(self) -> None:
+        """Raise ``ValueError`` unless both geometry columns and the output name are set."""
+        _require(
+            "Spatial process",
+            a_first_geometry_column=self.first_column,
+            a_second_geometry_column=self.second_column,
+            an_output_column=self.output_column_name,
+        )
+
+
+class GeoBuildShapesInput(BaseModel):
+    """Settings for making one shape out of the points of several rows, per group.
+
+    ``convex_hull`` is the smallest polygon without a dent around the points; ``polygon`` and ``line`` run past them in
+    the order of ``order_column``. There is one row per combination of values in ``group_columns``, or one in all.
+    """
+
+    point_column: str
+    shape: BuiltShape = "convex_hull"
+    group_columns: list[str] = Field(default_factory=list)
+    order_column: str | None = None
+    output_column_name: str = "shape"
+
+    def check(self) -> None:
+        """Raise ``ValueError`` unless the point column, the output name and, for a polygon or a line, the order
+        column are set."""
+        _require("Build shapes", a_point_column=self.point_column, an_output_column=self.output_column_name)
+        if self.shape != "convex_hull" and not self.order_column:
+            raise ValueError(f"Build shapes needs an order column to draw a {self.shape}")
+        if self.output_column_name in self.group_columns:
+            raise ValueError(
+                f'Build shapes cannot call its result "{self.output_column_name}", a group column has that name'
+            )
+
+
+class GeoMakeGridInput(BaseModel):
+    """Settings for laying a grid of square cells over shapes, one row per cell.
+
+    Without ``per_shape`` one grid covers the rectangle around all shapes together, and the result holds the cells
+    alone. With it every shape gets a grid of its own: its row comes out once per cell that covers a part of it, and
+    ``clip`` cuts those cells along the edge of the polygon. ``cell_size`` is in ``unit``: over the ground, or with
+    ``crs`` flat in the coordinate system's units, degrees for longitude and latitude.
+    """
+
+    geometry_column: str
+    cell_size: float = 1.0
+    unit: SpatialUnit = "kilometers"
+    per_shape: bool = False
+    clip: bool = False
+    name_column_name: str = "grid_name"
+    output_column_name: str = "grid"
+
+    def check(self) -> None:
+        """Raise ``ValueError`` unless the geometry column, a size above 0 and two different output names are set."""
+        _require(
+            "Make grid",
+            a_geometry_column=self.geometry_column,
+            a_name_column=self.name_column_name,
+            an_output_column=self.output_column_name,
+        )
+        if not 0 < self.cell_size < math.inf:
+            raise ValueError("Make grid needs a cell size above 0")
+        if self.clip and not self.per_shape:
+            raise ValueError("Make grid can only clip cells to a shape when every shape has a grid of its own")
+        if self.name_column_name == self.output_column_name:
+            raise ValueError(
+                f'Make grid needs two different names for its new columns, got "{self.output_column_name}" twice'
             )
 
 

@@ -216,6 +216,52 @@ def test_mirror_predicts_spatial_nodes(node_type, node_input, refs, added) -> No
     assert collect_column_refs(node_type, settings) == refs
 
 
+_SHAPE_CASES = [
+    ("geo_generalize", transform_schema.GeoGeneralizeInput(geometry_column="z"), ["z"], "xypz", ["generalized"]),
+    (
+        "geo_spatial_process",
+        transform_schema.GeoSpatialProcessInput(first_column="z", second_column="z"),
+        ["z"],
+        "xypz",
+        ["processed"],
+    ),
+    ("geo_build_shapes", transform_schema.GeoBuildShapesInput(point_column="p"), ["p"], "", ["shape"]),
+    (
+        "geo_build_shapes",
+        transform_schema.GeoBuildShapesInput(
+            point_column="p", shape="line", group_columns=["y", "x"], order_column="rank"
+        ),
+        ["p", "y", "x", "rank"],
+        "yx",
+        ["shape"],
+    ),
+    ("geo_make_grid", transform_schema.GeoMakeGridInput(geometry_column="z"), ["z"], "", ["grid_name", "grid"]),
+    (
+        "geo_make_grid",
+        transform_schema.GeoMakeGridInput(geometry_column="z", per_shape=True, clip=True),
+        ["z"],
+        "xypz",
+        ["grid_name", "grid"],
+    ),
+]
+
+
+@pytest.mark.parametrize(("node_type", "node_input", "refs", "kept", "added"), _SHAPE_CASES)
+def test_mirror_predicts_the_spatial_nodes_that_make_shapes(node_type, node_input, refs, kept, added) -> None:
+    """Build shapes and a single grid leave most columns out; a list of columns and an optional one are both refs."""
+    zone = transform_schema.GeoBufferInput(geometry_column="p", output_column_name="z")
+    buffer = input_schema.NodeGeoBuffer(flow_id=1, node_id=41, geo_buffer_input=zone)
+    zones = predict_schema_via_mirror("geo_buffer", buffer, {1: _points_schema("p")})
+    zones = [*zones, FlowfileColumn.from_input("rank", "Int64")] if "rank" in refs else zones
+    settings = schemas.NODE_TYPE_TO_SETTINGS_CLASS[node_type](flow_id=1, node_id=42, **{f"{node_type}_input": node_input})
+
+    predicted = predict_schema_via_mirror(node_type, settings, {1: zones})
+
+    assert is_predictable_via_mirror(node_type)
+    assert [c.column_name for c in predicted] == [*kept, *added]
+    assert collect_column_refs(node_type, settings) == refs
+
+
 # tier handler #
 
 

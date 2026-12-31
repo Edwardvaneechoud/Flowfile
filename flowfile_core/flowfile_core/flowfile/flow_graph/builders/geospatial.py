@@ -35,6 +35,13 @@ def _engine(frame_function: Callable[..., pl.LazyFrame], settings, main: FlowDat
     )
 
 
+def _new_rows_engine(frame_function: Callable[..., pl.LazyFrame], settings, main: FlowDataEngine) -> FlowDataEngine:
+    """As ``_engine``, for a *frame_function* that makes other rows than *main* has: how many shows when it runs."""
+    result = _engine(frame_function, settings, main)
+    result.number_of_records = -1
+    return result
+
+
 def _matched_and_unmatched(
     frames_function: Callable[..., tuple[pl.LazyFrame, pl.LazyFrame]],
     settings,
@@ -201,5 +208,97 @@ class GeospatialBuildersMixin(GraphMixinBase):
             node_type="geo_find_nearest",
             setting_input=settings,
             input_node_ids=settings.depending_on_ids,
+        )
+        return self
+
+    @with_history_capture(HistoryActionType.UPDATE_SETTINGS)
+    def add_geo_generalize(self, settings: input_schema.NodeGeoGeneralize) -> "FlowGraph":
+        """Adds a node that draws lines and polygons with fewer points.
+
+        Args:
+            settings: The generalize node configuration.
+
+        Returns:
+            The `FlowGraph` instance for method chaining.
+        """
+
+        def _func(fl: FlowDataEngine) -> FlowDataEngine:
+            return _engine(geospatial.geo_generalize_frame, settings.geo_generalize_input, fl)
+
+        self.add_node_step(
+            node_id=settings.node_id,
+            function=_func,
+            node_type="geo_generalize",
+            setting_input=settings,
+            input_node_ids=[settings.depending_on_id],
+        )
+        return self
+
+    @with_history_capture(HistoryActionType.UPDATE_SETTINGS)
+    def add_geo_spatial_process(self, settings: input_schema.NodeGeoSpatialProcess) -> "FlowGraph":
+        """Adds a node that makes one shape out of the polygons in two columns.
+
+        Args:
+            settings: The spatial-process node configuration.
+
+        Returns:
+            The `FlowGraph` instance for method chaining.
+        """
+
+        def _func(fl: FlowDataEngine) -> FlowDataEngine:
+            return _engine(geospatial.geo_spatial_process_frame, settings.geo_spatial_process_input, fl)
+
+        self.add_node_step(
+            node_id=settings.node_id,
+            function=_func,
+            node_type="geo_spatial_process",
+            setting_input=settings,
+            input_node_ids=[settings.depending_on_id],
+        )
+        return self
+
+    @with_history_capture(HistoryActionType.UPDATE_SETTINGS)
+    def add_geo_build_shapes(self, settings: input_schema.NodeGeoBuildShapes) -> "FlowGraph":
+        """Adds a node that makes a polygon or a line out of the points of several rows.
+
+        Args:
+            settings: The build-shapes node configuration.
+
+        Returns:
+            The `FlowGraph` instance for method chaining.
+        """
+
+        def _func(fl: FlowDataEngine) -> FlowDataEngine:
+            return _new_rows_engine(geospatial.geo_build_shapes_frame, settings.geo_build_shapes_input, fl)
+
+        self.add_node_step(
+            node_id=settings.node_id,
+            function=_func,
+            node_type="geo_build_shapes",
+            setting_input=settings,
+            input_node_ids=[settings.depending_on_id],
+        )
+        return self
+
+    @with_history_capture(HistoryActionType.UPDATE_SETTINGS)
+    def add_geo_make_grid(self, settings: input_schema.NodeGeoMakeGrid) -> "FlowGraph":
+        """Adds a node that lays a grid of square cells over shapes, one row per cell.
+
+        Args:
+            settings: The make-grid node configuration.
+
+        Returns:
+            The `FlowGraph` instance for method chaining.
+        """
+
+        def _func(fl: FlowDataEngine) -> FlowDataEngine:
+            return _new_rows_engine(geospatial.geo_make_grid_frame, settings.geo_make_grid_input, fl)
+
+        self.add_node_step(
+            node_id=settings.node_id,
+            function=_func,
+            node_type="geo_make_grid",
+            setting_input=settings,
+            input_node_ids=[settings.depending_on_id],
         )
         return self

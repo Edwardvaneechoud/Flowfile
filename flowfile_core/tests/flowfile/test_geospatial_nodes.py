@@ -1,4 +1,4 @@
-"""The spatial nodes: what each computes, what each refuses, and a flow of all six on a worker."""
+"""The spatial nodes: what each computes, what each refuses, and flows of them on a worker."""
 
 import math
 
@@ -24,6 +24,10 @@ SPATIAL_NODES = (
     "geo_distance",
     "geo_spatial_match",
     "geo_find_nearest",
+    "geo_generalize",
+    "geo_spatial_process",
+    "geo_build_shapes",
+    "geo_make_grid",
 )
 TEMPLATES = get_all_standard_nodes()[1]
 DEGREES = "EPSG:4326"
@@ -994,3 +998,386 @@ def test_the_default_description_says_what_the_node_does():
         "geo_spatial_match": "point within zone",
         "geo_find_nearest": "Nearest 3 of depot to point within 10 miles",
     }
+
+
+def flat_areas(frame: pl.LazyFrame, column: str) -> list[float | None]:
+    return frame.select(geo.area(column, distance_method="planar")).collect().to_series().to_list()
+
+
+def corner_counts(frame: pl.LazyFrame, column: str = "generalized") -> list[int | None]:
+    return frame.select(geo.count_coordinates(column)).collect().to_series().to_list()
+
+
+def bump(latitude: float) -> str:
+    """A ring whose second corner stands 0.0005 degrees, some 55.6 m, above its straight south side."""
+    corners = [(5, 0), (5.01, 0.0005), (5.02, 0), (5.1, 0), (5.1, 0.1), (5, 0.1), (5, 0)]
+    return "(" + ", ".join(f"{lon} {latitude + up}" for lon, up in corners) + ")"
+
+
+SMALL = "((8 52, 8.0001 52, 8.0001 52.0001, 8 52))"
+
+
+@pytest.mark.parametrize("crs", [DEGREES, UTM])
+@pytest.mark.parametrize("latitude", [3, 40, 52, 65])
+def test_generalize_measures_its_distance_over_the_ground(latitude, crs):
+    """The bump is as high in metres at every latitude, where raw degrees or the map would not say so."""
+    height = vincenty(5.01, latitude, 5.01, latitude + 0.0005)
+    ring = shapes(f"POLYGON({bump(latitude)})").with_columns(geo.to_crs("shape", crs))
+    counts = []
+    for share in (0.9, 1.1):
+        settings = transform_schema.GeoGeneralizeInput(geometry_column="shape", distance=height * share)
+        result = geospatial.geo_generalize_frame(ring, settings)
+        assert result.collect_schema()["generalized"] == geo.MultiPolygonXY(crs=crs)
+        assert result.collect().schema == result.collect_schema()
+        counts += corner_counts(result)
+    assert counts[0] > counts[1]
+
+
+def test_generalize_keeps_the_kind_of_a_line_and_leaves_points_alone():
+    line = shapes("LINESTRING(5 52, 5.01 52.0005, 5.02 52, 5.1 52)", None, dtype=geo.LineStringXY)
+    several = shapes("MULTILINESTRING((5 52, 5.01 52.0005, 5.02 52), (5 3, 5.01 3.0005, 5.02 3))", dtype=geo.MultiLineStringXY)
+    settings = transform_schema.GeoGeneralizeInput(geometry_column="shape", distance=0.06, unit="kilometers")
+
+    assert corner_counts(geospatial.geo_generalize_frame(line, settings)) == [2, None]
+    assert corner_counts(geospatial.geo_generalize_frame(several, settings)) == [4]
+    assert geospatial.geo_generalize_frame(line, settings).collect_schema()["generalized"] == geo.LineStringXY(crs=DEGREES)
+    dots = transform_schema.GeoGeneralizeInput(geometry_column="point", distance=5, unit="miles")
+    same = geospatial.geo_generalize_frame(points(CITIES), dots).collect()
+    assert wkt(same, "generalized") == wkt(same, "point")
+
+
+@pytest.mark.parametrize("unit", ["meters", "crs"])
+def test_generalize_drops_or_keeps_what_is_smaller_than_the_distance(unit):
+    frame = shapes(f"MULTIPOLYGON(({bump(52)}), {SMALL})", f"MULTIPOLYGON({SMALL})", None, dtype=geo.MultiPolygonXY)
+    distance = 100 if unit == "meters" else 0.001
+    settings = transform_schema.GeoGeneralizeInput(geometry_column="shape", distance=distance, unit=unit)
+
+    assert corner_counts(geospatial.geo_generalize_frame(frame, settings)) == [4, None, None]
+    kept = geospatial.geo_generalize_frame(frame, settings.model_copy(update={"keep_small_parts": True}))
+    assert [count is None for count in corner_counts(kept)] == [False, False, True]
+    single = shapes(f"POLYGON{SMALL}").pipe(
+        geospatial.geo_generalize_frame, settings.model_copy(update={"keep_small_parts": True})
+    )
+    assert single.collect_schema()["generalized"] == geo.PolygonXY(crs=DEGREES)
+
+
+def test_generalize_needs_a_distance_and_a_coordinate_system():
+    for distance in (0, math.inf, math.nan):
+        with pytest.raises(ValueError, match="Generalize needs a distance above 0"):
+            transform_schema.GeoGeneralizeInput(geometry_column="shape", distance=distance).check()
+    bare = shapes(f"POLYGON({bump(52)})", crs=None)
+    with pytest.raises(ValueError, match="names no coordinate system"):
+        geospatial.geo_generalize_frame(bare, transform_schema.GeoGeneralizeInput(geometry_column="shape"))
+
+
+SQUARE, SHIFTED = "POLYGON((0 0, 2 0, 2 2, 0 2, 0 0))", "POLYGON((1 1, 3 1, 3 3, 1 3, 1 1))"
+AWAY = "POLYGON((9 9, 10 9, 10 10, 9 10, 9 9))"
+
+
+def pairs(*rows: tuple[str | None, str | None], second=None) -> pl.LazyFrame:
+    first, other = zip(*rows, strict=True)
+    frames = [shapes(*first).rename({"shape": "a"}), shapes(*other, dtype=second).rename({"shape": "b"})]
+    return pl.concat(frames, how="horizontal")
+
+
+@pytest.mark.parametrize(
+    ("action", "areas"),
+    [
+        ("combine", [7, 5, 4, 4, 4, None]),
+        ("intersection", [1, None, 4, None, None, None]),
+        ("inverse_intersection", [6, 5, None, 4, 4, None]),
+        ("first_minus_second", [3, 4, None, 4, None, None]),
+        ("second_minus_first", [3, 1, None, None, 4, None]),
+    ],
+)
+def test_spatial_process_makes_the_area_its_action_names(action, areas):
+    """Overlapping, apart, the same, and with one or both missing: a missing shape is no area."""
+    frame = pairs((SQUARE, SHIFTED), (SQUARE, AWAY), (SQUARE, SQUARE), (SQUARE, None), (None, SHIFTED), (None, None))
+    settings = transform_schema.GeoSpatialProcessInput(first_column="a", second_column="b", action=action)
+
+    result = geospatial.geo_spatial_process_frame(frame, settings)
+
+    assert result.collect_schema()["processed"] == geo.MultiPolygonXY(crs=DEGREES)
+    assert result.collect().schema == result.collect_schema()
+    assert flat_areas(result, "processed") == areas
+
+
+def test_spatial_process_takes_shapes_of_several_parts():
+    parts = "MULTIPOLYGON(((1 1, 3 1, 3 3, 1 3, 1 1)), ((9 9, 10 9, 10 10, 9 10, 9 9)))"
+    frame = pairs((SQUARE, parts), second=geo.MultiPolygonXY)
+    for action, area in (("combine", 8), ("intersection", 1), ("second_minus_first", 4)):
+        settings = transform_schema.GeoSpatialProcessInput(first_column="a", second_column="b", action=action)
+        assert flat_areas(geospatial.geo_spatial_process_frame(frame, settings), "processed") == [area]
+
+
+def test_spatial_process_refuses_what_it_cannot_cut():
+    settings = transform_schema.GeoSpatialProcessInput(first_column="a", second_column="b")
+    mixed = pairs((SQUARE, SHIFTED)).with_columns(geo.to_crs("b", RD))
+    with pytest.raises(ValueError, match='"a" is in EPSG:4326 and "b" in EPSG:28992'):
+        geospatial.geo_spatial_process_frame(mixed, settings)
+    line = pairs((SQUARE, "LINESTRING(0 0, 1 1)"), second=geo.LineStringXY)
+    with pytest.raises(ValueError, match='Spatial process works on polygons, and "b" holds linestring geometries'):
+        geospatial.geo_spatial_process_frame(line, settings)
+    crossed = pairs((SQUARE, "POLYGON((0 0, 2 2, 2 0, 0 2, 0 0))"))
+    with pytest.raises(pl.exceptions.ComputeError, match="TopologyException"):
+        geospatial.geo_spatial_process_frame(crossed, settings).collect()
+
+
+STOPS = [
+    {"route": "a", "stop": 2, "lon": 0.0, "lat": 1.0},
+    {"route": "a", "stop": 1, "lon": 0.0, "lat": 0.0},
+    {"route": "a", "stop": 3, "lon": 1.0, "lat": 0.0},
+    {"route": "a", "stop": 4, "lon": None, "lat": 0.0},
+    {"route": None, "stop": 1, "lon": 5.0, "lat": 5.0},
+    {"route": None, "stop": 2, "lon": 6.0, "lat": 5.0},
+    {"route": "one", "stop": 1, "lon": 9.0, "lat": 9.0},
+    {"route": "none", "stop": 1, "lon": None, "lat": None},
+]
+
+
+@pytest.mark.parametrize(
+    ("shape", "built"),
+    [
+        ("convex_hull", {"a": "POLYGON((0 0,0 1,1 0,0 0))", None: None}),
+        ("polygon", {"a": "POLYGON((0 0,0 1,1 0,0 0))", None: None}),
+        ("line", {"a": "LINESTRING(0 0,0 1,1 0)", None: "LINESTRING(5 5,6 5)"}),
+    ],
+)
+def test_build_shapes_makes_one_shape_per_group_in_the_order_of_its_column(shape, built):
+    settings = transform_schema.GeoBuildShapesInput(
+        point_column="point", shape=shape, group_columns=["route"], order_column="stop", output_column_name="path"
+    )
+
+    result = geospatial.geo_build_shapes_frame(points(STOPS), settings).collect()
+
+    assert result.columns == ["route", "path"]
+    assert dict(zip(result["route"], wkt(result, "path"), strict=True)) == {**built, "one": None, "none": None}
+
+
+def test_build_shapes_without_a_group_makes_one_row_and_none_of_no_rows():
+    settings = transform_schema.GeoBuildShapesInput(point_column="point")
+
+    assert geospatial.geo_build_shapes_frame(points(STOPS), settings).collect().shape == (1, 1)
+    assert geospatial.geo_build_shapes_frame(points(STOPS).head(0), settings).collect().shape == (0, 1)
+
+
+def test_build_shapes_closes_a_polygon_once():
+    ring = [{"lon": x, "lat": y, "nr": n} for n, (x, y) in enumerate([(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 0.0)])]
+    settings = transform_schema.GeoBuildShapesInput(point_column="point", shape="polygon", order_column="nr")
+
+    result = geospatial.geo_build_shapes_frame(points(ring), settings).collect()
+
+    assert wkt(result, "shape") == ["POLYGON((0 0,1 0,1 1,0 0))"]
+
+
+def test_build_shapes_says_what_it_misses():
+    build = transform_schema.GeoBuildShapesInput
+    with pytest.raises(ValueError, match="Build shapes needs an order column to draw a line"):
+        build(point_column="point", shape="line").check()
+    with pytest.raises(ValueError, match='cannot call its result "route"'):
+        build(point_column="point", group_columns=["route"], output_column_name="route").check()
+    with pytest.raises(ValueError, match='The column "gone" is not in the input'):
+        geospatial.geo_build_shapes_frame(points(STOPS), build(point_column="point", group_columns=["gone"]))
+    with pytest.raises(ValueError, match='Build shapes works on points, and "zone" holds polygon geometries'):
+        geospatial.geo_build_shapes_frame(zones(CITIES, 5_000), build(point_column="zone"))
+
+
+BLOCKS = (
+    "POLYGON((5 52, 5.1 52, 5.1 52.1, 5 52.1, 5 52))",
+    "POLYGON((5.3 52.2, 5.4 52.2, 5.4 52.3, 5.3 52.2))",
+    None,
+)
+
+
+@pytest.mark.parametrize("crs", [DEGREES, RD])
+@pytest.mark.parametrize(("unit", "size"), [("kilometers", 2), ("miles", 1), ("feet", 5280)])
+def test_the_cells_of_a_grid_have_the_size_over_the_ground(unit, size, crs):
+    blocks = shapes(*BLOCKS).with_columns(geo.to_crs("shape", crs))
+    settings = transform_schema.GeoMakeGridInput(geometry_column="shape", cell_size=size, unit=unit)
+
+    result = geospatial.geo_make_grid_frame(blocks, settings)
+
+    assert result.collect_schema() == {"grid_name": pl.String, "grid": geo.PolygonXY(crs=crs)}
+    area = (size * transform_schema.METRES_PER_UNIT[unit]) ** 2
+    areas = result.select(geo.area(geo.to_crs("grid", DEGREES))).collect().to_series().to_list()
+    assert areas == pytest.approx([area] * len(areas), rel=0.01)
+
+
+def test_a_grid_is_named_from_its_north_west_corner():
+    settings = transform_schema.GeoMakeGridInput(geometry_column="shape", unit="crs")
+
+    result = geospatial.geo_make_grid_frame(shapes("POLYGON((0 0, 2 0, 2 1.5, 0 0))"), settings).collect()
+
+    corners = result.select("grid_name", geo.bounds("grid").ext.storage().alias("box")).sort("grid_name").rows()
+    assert [(name, box["xmin"], box["ymax"]) for name, box in corners] == [
+        ("Grid1_1", 0.0, 1.5),
+        ("Grid1_2", 0.0, 0.5),
+        ("Grid2_1", 1.0, 1.5),
+        ("Grid2_2", 1.0, 0.5),
+    ]
+
+
+def test_a_grid_per_shape_keeps_its_row_and_the_cells_that_cover_it():
+    blocks = shapes(*BLOCKS).with_row_index("block")
+    settings = transform_schema.GeoMakeGridInput(geometry_column="shape", per_shape=True)
+
+    whole = geospatial.geo_make_grid_frame(blocks, settings).collect()
+    cut = geospatial.geo_make_grid_frame(blocks, settings.model_copy(update={"clip": True})).collect()
+
+    assert whole.columns == cut.columns == ["block", "shape", "grid_name", "grid"]
+    assert whole.height == cut.height and set(whole["block"]) == {0, 1}
+    assert cut.schema["grid"] == geo.MultiPolygonXY(crs=DEGREES)
+    ground = lambda frame, name: frame.group_by("block").agg(geo.area(name).sum()).sort("block")[name].to_list()  # noqa: E731
+    own = blocks.collect().head(2).select(geo.area("shape")).to_series().to_list()
+    assert ground(cut, "grid") == pytest.approx(own, rel=1e-3)
+    assert all(size > area for size, area in zip(ground(whole, "grid"), own, strict=True))
+
+
+@pytest.mark.parametrize("crs", [DEGREES, RD])
+def test_a_point_or_a_line_gets_a_grid_too(crs):
+    """A point lies on the corner of its one cell, which rounding may not lose."""
+    places = points(CITIES).with_columns(geo.to_crs("point", crs))
+    line = shapes("LINESTRING(5 52, 5.1 52.1)", dtype=geo.LineStringXY).with_columns(geo.to_crs("shape", crs))
+    settings = transform_schema.GeoMakeGridInput(geometry_column="point", per_shape=True)
+
+    assert sorted(geospatial.geo_make_grid_frame(places, settings).collect()["city"]) == ["Amsterdam", "Rotterdam", "Utrecht"]
+    along = geospatial.geo_make_grid_frame(line, settings.model_copy(update={"geometry_column": "shape"})).collect()
+    assert 11 <= along.height <= 24
+
+
+def test_a_grid_of_no_shapes_has_no_cells():
+    for per_shape in (True, False):
+        settings = transform_schema.GeoMakeGridInput(geometry_column="shape", per_shape=per_shape)
+        for frame in (shapes(*BLOCKS).head(0), shapes(None)):
+            assert geospatial.geo_make_grid_frame(frame, settings).collect().is_empty()
+
+
+@pytest.mark.parametrize("per_shape", [True, False])
+@pytest.mark.parametrize("size", [1, 1e-200])
+def test_a_grid_of_too_many_cells_stops_the_run_and_says_so(per_shape, size):
+    settings = transform_schema.GeoMakeGridInput(
+        geometry_column="shape", cell_size=size, unit="meters", per_shape=per_shape
+    )
+    with pytest.raises(pl.exceptions.PolarsError, match=r"Make grid would make \d+ cells, more than 1000000: choose a larger"):
+        geospatial.geo_make_grid_frame(shapes(*BLOCKS), settings).collect()
+
+
+def test_make_grid_says_what_does_not_go_together():
+    grid = transform_schema.GeoMakeGridInput
+    with pytest.raises(ValueError, match="Make grid needs a cell size above 0"):
+        grid(geometry_column="shape", cell_size=0).check()
+    with pytest.raises(ValueError, match="can only clip cells to a shape when every shape has a grid of its own"):
+        grid(geometry_column="shape", clip=True).check()
+    with pytest.raises(ValueError, match='two different names for its new columns, got "x" twice'):
+        grid(geometry_column="shape", name_column_name="x", output_column_name="x").check()
+    with pytest.raises(ValueError, match='Clipping a grid works on polygons, and "point" holds point geometries'):
+        geospatial.geo_make_grid_frame(points(CITIES), grid(geometry_column="point", per_shape=True, clip=True))
+
+
+@pytest.mark.parametrize("action", ["combine", "inverse_intersection"])
+def test_combining_a_polygon_that_crosses_itself_stops_instead_of_losing_a_part(action):
+    crossed = pairs(("POLYGON((0 0, 2 2, 2 0, 0 2, 0 0))", AWAY), (SQUARE, None))
+    settings = transform_schema.GeoSpatialProcessInput(first_column="a", second_column="b", action=action)
+    with pytest.raises(pl.exceptions.PolarsError, match="cannot combine the shapes of 1 rows: a polygon that crosses"):
+        geospatial.geo_spatial_process_frame(crossed, settings).collect()
+
+
+@pytest.mark.parametrize("clip", [True, False])
+@pytest.mark.parametrize("crs", [DEGREES, RD])
+@pytest.mark.parametrize(("unit", "size"), [("kilometers", 5), ("crs", None)])
+def test_an_empty_shape_gets_no_cells_and_does_not_stop_the_others(unit, size, crs, clip):
+    size = size or (0.05 if crs == DEGREES else 5_000)
+    blocks = shapes("POLYGON EMPTY", BLOCKS[0], None).with_columns(geo.to_crs("shape", crs)).with_row_index("block")
+    grid = transform_schema.GeoMakeGridInput(geometry_column="shape", cell_size=size, unit=unit)
+
+    each = geospatial.geo_make_grid_frame(blocks, grid.model_copy(update={"per_shape": True, "clip": clip})).collect()
+    assert set(each["block"]) == {1}
+    assert geospatial.geo_make_grid_frame(blocks, grid).collect().height >= 4
+    assert geospatial.geo_make_grid_frame(blocks.head(1), grid).collect().is_empty()
+
+
+@pytest.mark.parametrize("unit", ["kilometers", "crs"])
+def test_a_point_without_a_place_gets_no_cell(unit):
+    places = points([{"lon": math.nan, "lat": 52.0}, {"lon": 5.0, "lat": 52.0}, {"lon": math.inf, "lat": 1.0}])
+    for per_shape in (True, False):
+        grid = transform_schema.GeoMakeGridInput(geometry_column="point", unit=unit, per_shape=per_shape)
+        assert geospatial.geo_make_grid_frame(places, grid).collect().height == 1
+
+
+def test_a_grid_that_fits_its_shape_gets_no_extra_cells():
+    for lon, lat in ((4, 52), (4.3, 51.7), (-3.1, 10.2)):
+        block = shapes(f"POLYGON(({lon} {lat}, {lon + 0.1} {lat}, {lon + 0.1} {lat + 0.1}, {lon} {lat + 0.1}, {lon} {lat}))")
+        grid = transform_schema.GeoMakeGridInput(geometry_column="shape", cell_size=0.05, unit="crs")
+        assert geospatial.geo_make_grid_frame(block, grid).collect().height == 4
+
+
+@pytest.mark.parametrize("size", [200, 1000])
+def test_a_grid_ends_at_the_edge_of_the_map(size):
+    """New Zealand: the last cells would reach past 180 degrees and come back around the whole globe."""
+    land = shapes("POLYGON((166.4 -47.3, 178.5 -47.3, 178.5 -34.4, 166.4 -34.4, 166.4 -47.3))")
+    grid = transform_schema.GeoMakeGridInput(geometry_column="shape", cell_size=size, per_shape=True, clip=True)
+
+    cells = geospatial.geo_make_grid_frame(land, grid)
+
+    [whole] = flat_areas(land, "shape")
+    assert sum(flat_areas(cells, "grid")) == pytest.approx(whole, rel=1e-6)
+    boxes = cells.select(geo.bounds("grid").ext.storage().alias("box")).unnest("box").collect()
+    assert (boxes["xmax"] - boxes["xmin"]).max() < 13
+
+
+@pytest.mark.parametrize("size", [5, 20])
+def test_a_grid_covers_the_long_straight_sides_of_a_projected_shape(size):
+    """A straight side of 100 km in the Dutch grid is bent on the map the cells are laid on."""
+    block = shapes("POLYGON((100000 400000, 200000 400000, 200000 500000, 100000 500000, 100000 400000))", crs=RD)
+    grid = transform_schema.GeoMakeGridInput(geometry_column="shape", cell_size=size, per_shape=True, clip=True)
+
+    cells = geospatial.geo_make_grid_frame(block, grid)
+
+    assert sum(flat_areas(cells, "grid")) == pytest.approx(1e10, rel=1e-6)
+
+
+def test_a_grid_per_shape_stops_before_it_copies_a_detailed_shape_too_often(monkeypatch):
+    circle = zones(CITIES[:1], 20_000)
+    grid = transform_schema.GeoMakeGridInput(geometry_column="zone", per_shape=True)
+    monkeypatch.setattr(geospatial, "MAX_GRID_CORNERS", 10_000)
+    with pytest.raises(pl.exceptions.PolarsError, match="corner points into its cells, more than 10000.*Generalize"):
+        geospatial.geo_make_grid_frame(circle, grid).collect()
+    assert geospatial.geo_make_grid_frame(circle, grid.model_copy(update={"per_shape": False})).collect().height > 1_000
+
+
+@pytest.mark.parametrize("mode", ["Development", "Performance"])
+@pytest.mark.parametrize("location", ["local", "remote"])
+def test_the_nodes_that_edit_shapes_run_in_a_flow(running_worker, location, mode):
+    """Cities 1 → points 2 → zones 3 and 4 → process 5 → generalize 6 → grid 7; points 2 → hull 8."""
+    graph = make_graph(9397)
+    graph.execution_location, graph.flow_settings.execution_mode = location, mode
+    add_manual_input(graph, 1, CITIES)
+    _add(graph, 2, "geo_create_points", [1], transform_schema.GeoCreatePointsInput(x_column="lon", y_column="lat"))
+    for node_id, source, size in ((3, 2, 10), (4, 3, 5)):
+        zone = transform_schema.GeoBufferInput(
+            geometry_column="point", distance=size, unit="kilometers", output_column_name=f"zone{size}"
+        )
+        _add(graph, node_id, "geo_buffer", [source], zone)
+    ring = transform_schema.GeoSpatialProcessInput(
+        first_column="zone10", second_column="zone5", action="first_minus_second", output_column_name="ring"
+    )
+    _add(graph, 5, "geo_spatial_process", [4], ring)
+    fewer = transform_schema.GeoGeneralizeInput(geometry_column="ring", distance=200, output_column_name="rough")
+    _add(graph, 6, "geo_generalize", [5], fewer)
+    grid = transform_schema.GeoMakeGridInput(geometry_column="rough", cell_size=5, per_shape=True, clip=True)
+    _add(graph, 7, "geo_make_grid", [6], grid)
+    _add(graph, 8, "geo_build_shapes", [2], transform_schema.GeoBuildShapesInput(point_column="point"))
+    try:
+        predicted = {node_id: graph.get_node(node_id).get_predicted_schema() for node_id in (6, 7, 8)}
+        run = graph.run_graph()
+        assert run.success, [(r.node_id, r.error) for r in run.node_step_result if not r.success]
+        frames = {n: graph.get_node(n).get_resulting_data() for n in (6, 7, 8)}
+        for node_id, columns in predicted.items():
+            assert [c.column_name for c in columns] == frames[node_id].columns
+        assert frames[6].known_record_count() == 3
+        cells, hull = (frames[node_id].data_frame.lazy().collect() for node_id in (7, 8))
+        assert set(cells["city"]) == {"Amsterdam", "Utrecht", "Rotterdam"}
+        assert cells["grid_name"].str.contains(r"^Grid\d+_\d+$").all()
+        assert wkt(hull, "shape")[0].startswith("POLYGON((")
+    finally:
+        graph.close_flow()

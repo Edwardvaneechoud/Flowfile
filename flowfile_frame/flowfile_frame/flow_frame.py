@@ -3690,6 +3690,225 @@ class FlowFrame:
         self.flow_graph.add_geo_find_nearest(settings)
         return self._matched_and_unmatched(universe, new_node_id)
 
+    def geo_generalize(
+        self,
+        geometry: str,
+        distance: float,
+        *,
+        unit: Literal["meters", "kilometers", "miles", "feet", "crs"] = "meters",
+        keep_small_parts: bool = False,
+        output_column: str = "generalized",
+        description: str | None = None,
+    ) -> FlowFrame:
+        """Draw lines and polygons with fewer points.
+
+        Parameters
+        ----------
+        geometry:
+            The geometry column to draw again. Points come back as they are.
+        distance:
+            How far a point that is left out may lie from the new outline, in ``unit``. It must be above 0.
+        unit:
+            ``"meters"``, ``"kilometers"``, ``"miles"`` and ``"feet"`` are measured over the ground, whatever
+            coordinate system the geometry is in. ``"crs"`` means the units of the coordinate system:
+            degrees for longitude and latitude.
+        keep_small_parts:
+            Keep small polygons, parts and holes; without it those up to about twice the distance across
+            disappear.
+        output_column:
+            Name of the new geometry column.
+        description:
+            Optional node description shown in the visual designer.
+
+        Returns
+        -------
+        FlowFrame
+            The input with the new geometry column added, in the geometry column's coordinate system. Polygons
+            give multipolygons unless ``keep_small_parts`` is set; a shape that disappears gives null.
+        """
+        generalize = transform_schema.GeoGeneralizeInput(
+            geometry_column=geometry,
+            distance=distance,
+            unit=unit,
+            keep_small_parts=keep_small_parts,
+            output_column_name=output_column,
+        )
+        generalize.check()
+        new_node_id = generate_node_id()
+        settings = input_schema.NodeGeoGeneralize(
+            flow_id=self.flow_graph.flow_id,
+            node_id=new_node_id,
+            depending_on_id=self.node_id,
+            geo_generalize_input=generalize,
+            description=description,
+        )
+        self.flow_graph.add_geo_generalize(settings)
+        return self._create_child_frame(new_node_id)
+
+    def geo_spatial_process(
+        self,
+        first_geometry: str,
+        second_geometry: str,
+        action: Literal["combine", "intersection", "inverse_intersection", "first_minus_second", "second_minus_first"],
+        *,
+        output_column: str = "processed",
+        description: str | None = None,
+    ) -> FlowFrame:
+        """Make one shape out of the polygons in two columns, row by row.
+
+        Parameters
+        ----------
+        first_geometry, second_geometry:
+            The two polygon columns, in the same coordinate system. A missing shape counts as no area.
+        action:
+            - ``"combine"`` — the area of either polygon.
+            - ``"intersection"`` — the area both have.
+            - ``"inverse_intersection"`` — the area only one of them has.
+            - ``"first_minus_second"`` and ``"second_minus_first"`` — one polygon without the other.
+        output_column:
+            Name of the new geometry column.
+        description:
+            Optional node description shown in the visual designer.
+
+        Returns
+        -------
+        FlowFrame
+            The input with a multipolygon column added; null where no area is left. A polygon that crosses
+            itself raises an error when the result is collected.
+        """
+        process = transform_schema.GeoSpatialProcessInput(
+            first_column=first_geometry, second_column=second_geometry, action=action, output_column_name=output_column
+        )
+        process.check()
+        new_node_id = generate_node_id()
+        settings = input_schema.NodeGeoSpatialProcess(
+            flow_id=self.flow_graph.flow_id,
+            node_id=new_node_id,
+            depending_on_id=self.node_id,
+            geo_spatial_process_input=process,
+            description=description,
+        )
+        self.flow_graph.add_geo_spatial_process(settings)
+        return self._create_child_frame(new_node_id)
+
+    def geo_build_shapes(
+        self,
+        point: str,
+        shape: Literal["convex_hull", "polygon", "line"],
+        *,
+        group_by: str | Sequence[str] | None = None,
+        order_by: str | None = None,
+        output_column: str = "shape",
+        description: str | None = None,
+    ) -> FlowFrame:
+        """Make one polygon or line out of the points of several rows, per group.
+
+        Parameters
+        ----------
+        point:
+            The point column. A row without a point adds nothing.
+        shape:
+            - ``"convex_hull"`` — the smallest polygon without a dent around the points.
+            - ``"polygon"`` and ``"line"`` — run past the points in the order of ``order_by``.
+        group_by:
+            One or more columns: every combination of their values gets a shape. Without them all points
+            make one shape.
+        order_by:
+            Column with the order of the points. A polygon and a line need it; a convex hull does not use it.
+        output_column:
+            Name of the new geometry column.
+        description:
+            Optional node description shown in the visual designer.
+
+        Returns
+        -------
+        FlowFrame
+            One row per group: the group columns and the shape. A group with too few points gives null.
+        """
+        build = transform_schema.GeoBuildShapesInput(
+            point_column=point,
+            shape=shape,
+            group_columns=[group_by] if isinstance(group_by, str) else list(group_by or []),
+            order_column=order_by,
+            output_column_name=output_column,
+        )
+        build.check()
+        new_node_id = generate_node_id()
+        settings = input_schema.NodeGeoBuildShapes(
+            flow_id=self.flow_graph.flow_id,
+            node_id=new_node_id,
+            depending_on_id=self.node_id,
+            geo_build_shapes_input=build,
+            description=description,
+        )
+        self.flow_graph.add_geo_build_shapes(settings)
+        return self._create_child_frame(new_node_id)
+
+    def geo_make_grid(
+        self,
+        geometry: str,
+        cell_size: float,
+        *,
+        unit: Literal["meters", "kilometers", "miles", "feet", "crs"] = "kilometers",
+        per_shape: bool = False,
+        clip: bool = False,
+        name_column: str = "grid_name",
+        output_column: str = "grid",
+        description: str | None = None,
+    ) -> FlowFrame:
+        """Lay a grid of square cells over shapes, one row per cell.
+
+        Parameters
+        ----------
+        geometry:
+            The geometry column the grid covers.
+        cell_size:
+            The length of one side of a cell, in ``unit``. More than 1,000,000 cells raise an error when the
+            result is collected.
+        unit:
+            ``"meters"``, ``"kilometers"``, ``"miles"`` and ``"feet"`` are measured over the ground, whatever
+            coordinate system the geometry is in. ``"crs"`` means the units of the coordinate system:
+            degrees for longitude and latitude.
+        per_shape:
+            Give every shape a grid of its own, with only the cells that cover a part of it. Without it one
+            grid covers the rectangle around all shapes together.
+        clip:
+            With ``per_shape=True`` and polygons only: cut the cells along the edge of the shape.
+        name_column:
+            Name of the column with the cell's name, such as ``Grid1_1``: its column and row, counted from the
+            north-west corner.
+        output_column:
+            Name of the column with the cell.
+        description:
+            Optional node description shown in the visual designer.
+
+        Returns
+        -------
+        FlowFrame
+            One row per cell: its name and its shape, with ``per_shape=True`` after the columns of the row it
+            was made for.
+        """
+        grid = transform_schema.GeoMakeGridInput(
+            geometry_column=geometry,
+            cell_size=cell_size,
+            unit=unit,
+            per_shape=per_shape,
+            clip=clip,
+            name_column_name=name_column,
+            output_column_name=output_column,
+        )
+        grid.check()
+        new_node_id = generate_node_id()
+        settings = input_schema.NodeGeoMakeGrid(
+            flow_id=self.flow_graph.flow_id,
+            node_id=new_node_id,
+            depending_on_id=self.node_id,
+            geo_make_grid_input=grid,
+            description=description,
+        )
+        self.flow_graph.add_geo_make_grid(settings)
+        return self._create_child_frame(new_node_id)
+
     def dynamic_rename(
         self,
         mode: Literal["prefix", "suffix", "formula", "first_row"] = "prefix",

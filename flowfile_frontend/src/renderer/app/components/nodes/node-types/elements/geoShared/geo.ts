@@ -1,6 +1,8 @@
 import type {
+  BuiltShape,
   FileColumn,
   NodeBase,
+  SpatialAction,
   SpatialMeasure,
   SpatialRelation,
   SpatialUnit,
@@ -16,6 +18,10 @@ export interface GeoOption {
 }
 
 export const NO_GEOMETRY_HINT = "No geometry column in the input. Add one with Create points.";
+
+/** What coordinate system units mean for a node that also takes them on longitude and latitude. */
+export const DEGREES_CRS_HINT =
+  "Measured flat, in the units of the coordinate system: degrees for longitude and latitude.";
 
 export const DEFAULT_CRS = "EPSG:4326";
 
@@ -64,6 +70,55 @@ export const RELATION_OPTIONS: readonly (GeoOption & { value: SpatialRelation })
   { value: "touches", description: "They share a border without overlapping" },
 ];
 
+export const ACTION_OPTIONS: readonly (GeoOption & { value: SpatialAction })[] = [
+  { value: "combine", label: "Combine", description: "The area of both polygons together" },
+  { value: "intersection", label: "Intersection", description: "The area the two share" },
+  {
+    value: "inverse_intersection",
+    label: "Inverse intersection",
+    description: "The area only one of the two covers",
+  },
+  {
+    value: "first_minus_second",
+    label: "First without second",
+    description: "The first polygon with the second cut out of it",
+  },
+  {
+    value: "second_minus_first",
+    label: "Second without first",
+    description: "The second polygon with the first cut out of it",
+  },
+];
+
+export const SHAPE_OPTIONS: readonly (GeoOption & { value: BuiltShape })[] = [
+  {
+    value: "convex_hull",
+    label: "Convex hull",
+    description: "The smallest polygon without dents around all points",
+  },
+  { value: "polygon", label: "Polygon", description: "An outline from point to point, in order" },
+  { value: "line", label: "Line", description: "A line from point to point, in order" },
+];
+
+export const COVERAGE_OPTIONS: readonly (GeoOption & { value: "all" | "each" })[] = [
+  {
+    value: "all",
+    label: "One grid for all shapes",
+    description: "Fills the rectangle around all shapes together",
+  },
+  {
+    value: "each",
+    label: "One grid per shape",
+    description: "Only the cells that cover a part of the shape",
+  },
+];
+
+/** The description of the option a select has chosen, as a sentence for the hint below it. */
+export const optionHint = (options: readonly GeoOption[], value: string): string => {
+  const chosen = options.find((option) => option.value === value);
+  return chosen ? `${chosen.description}.` : "";
+};
+
 type InputTable = TableExample | null | undefined;
 
 const describeColumn = (column: FileColumn): GeoOption => ({
@@ -79,6 +134,12 @@ export const columnOptions = (input: InputTable): GeoOption[] =>
 
 export const geometryOptions = (input: InputTable): GeoOption[] =>
   (input?.table_schema ?? []).filter(isGeometryColumn).map(describeColumn);
+
+/** Every column that holds plain values: what rows can be grouped or ordered by. */
+export const valueOptions = (input: InputTable): GeoOption[] => {
+  const geometries = new Set(geometryOptions(input).map((option) => option.value));
+  return columnOptions(input).filter((option) => !geometries.has(option.value));
+};
 
 /** The geometry column a fresh node starts with: the only one there is, else none. */
 export const onlyGeometryColumn = (input: InputTable): string => {

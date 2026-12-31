@@ -787,6 +787,20 @@ def test_spatial_nodes_flowframe_export_calls_the_native_methods():
     )
 
 
+def test_nodes_that_make_shapes_flowframe_export_calls_the_native_methods():
+    pytest.importorskip("geopolars")
+    from tests.flowfile.test_geospatial_export import build_shape_flow
+
+    code = export_flow_to_flowframe(build_shape_flow())
+    verify_code_contains(
+        code,
+        '.geo_build_shapes("point", "polygon", group_by=["route"], order_by="stop", output_column="area")',
+        '.geo_generalize("path", 2.0, unit="miles", output_column="rough")',
+        '.geo_spatial_process("wide", "narrow", "combine", output_column="combine")',
+        '.geo_make_grid("first_minus_second", 4.0, per_shape=True, clip=True)',
+    )
+
+
 def test_explode_hierarchy_flowframe_export_rebuilds_the_native_node():
     code = export_flow_to_flowframe(create_explode_hierarchy_flow("bom", output_detail="paths"))
     result = get_result_from_generated_code(code)
