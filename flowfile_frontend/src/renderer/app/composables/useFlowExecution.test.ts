@@ -594,7 +594,7 @@ describe("useFlowExecution.runFlow", () => {
   it("starts the run clock before the POST and shows no start notification", async () => {
     mocks.results.markRunStarted.mockImplementationOnce(() => mocks.calls.push("clock"));
 
-    await useFlowExecution(1).runFlow();
+    await expect(useFlowExecution(1).runFlow()).resolves.toBe(true);
 
     expect(mocks.calls).toEqual(["settings", "clock", "/flow/run/"]);
     expect(mocks.results.markRunStarted).toHaveBeenCalledWith(1, "Development");
@@ -609,7 +609,7 @@ describe("useFlowExecution.runFlow", () => {
     vi.spyOn(console, "error").mockImplementation(() => undefined);
     mocks.post.mockRejectedValueOnce(error);
 
-    await useFlowExecution(1).runFlow();
+    await expect(useFlowExecution(1).runFlow()).resolves.toBe(false);
 
     expect(mocks.results.markRunStarted).toHaveBeenCalledWith(1, "Development");
     expect(mocks.results.clearRunStarted).toHaveBeenCalledWith(1);

@@ -93,6 +93,24 @@ Ask for it by name: "save this as revenue_per_month". The assistant proposes a *
 
 The assistant only makes new tables. A second run of the flow stops at that node, because the table then exists. To refresh the table on every run, set **Write mode** to **Overwrite** yourself.
 
+## Run a flow
+
+With a flow open in the Designer, type "run the flow". The assistant asks before it starts the run. Use a button, or type "yes" or "no". This needs a provider model: with the on-device model selected, use **Run** in the toolbar.
+
+| Button | What it does |
+|---|---|
+| **Deny** | Runs nothing |
+| **Allow once** | Runs the flow now and asks again next time |
+| **Always allow in this flow** | Runs the flow now. A run you ask for in this flow then starts without the question, until you close the window or sign out |
+
+The run is the one **Run** in the toolbar starts, so its progress and outcome show under **Results** and **Logs**.
+
+Name a mode and the assistant sets it before the run: "run it in debug mode" switches the flow to **Development** mode, which keeps each node's data to look at, and "run it in performance mode" switches it to **Performance** mode. "Switch to development mode" changes only the [execution mode](../users/visual-editor/building-flows.md#flow-settings) and runs nothing. In **Auto** mode the assistant changes the mode without a question. In **Ask** mode a request to change only the mode is answered in words, and a run that also changes the mode is always asked about first.
+
+**Always allow in this flow** covers the mode too: in **Auto** mode, "run it in performance mode" then switches the mode and starts the run without the question. The mode is saved before the run starts. If the run then does not start, or you press **Deny** after that, the flow keeps the new mode and the assistant says so.
+
+A message that also changes the flow, such as "add a filter and run it", is handled as a change. Accept the change, then ask for the run.
+
 ## What's in this table?
 
 Add one table or file and press **What's in this table?**. The card shows, per column, how many rows are empty, how many values differ, the range and the most common values. The first 100 columns are counted.

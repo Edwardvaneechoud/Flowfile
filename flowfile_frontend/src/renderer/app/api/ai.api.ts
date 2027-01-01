@@ -28,6 +28,7 @@ export type {
   LineageQuestionRequest,
   RouteHistoryEntry,
   RouteKind,
+  RoutedRun,
   RouteRequestBody as RouteRequest,
   RouteResponseBody as RouteResponse,
   RouteVerdict,

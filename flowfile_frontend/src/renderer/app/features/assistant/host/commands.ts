@@ -27,7 +27,14 @@ export const parseAssistantCommand = (value: unknown): AssistantCommand | null =
     case "reloadFlow":
     case "resetLayout":
     case "undoLastChange":
+    case "runFlow":
       return hasOnly(v, ["flowId"]) && isId(v.flowId) ? { type: v.type, flowId: v.flowId } : null;
+    case "setExecutionMode":
+      return hasOnly(v, ["flowId", "mode"]) &&
+        isId(v.flowId) &&
+        (v.mode === "Development" || v.mode === "Performance")
+        ? { type: v.type, flowId: v.flowId, mode: v.mode }
+        : null;
     case "showAnswerStep":
       return hasOnly(v, ["flowId", "nodeId"]) && isId(v.flowId) && isId(v.nodeId)
         ? { type: v.type, flowId: v.flowId, nodeId: v.nodeId }
