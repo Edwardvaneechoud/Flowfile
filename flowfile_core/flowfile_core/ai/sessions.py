@@ -36,6 +36,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from flowfile_core import events
 from flowfile_core.ai.diff import AppliedNodeRecord, StagedToolEntry, get_diff_repo
+from flowfile_core.ai.memory import LaterRequest
 from flowfile_core.ai.providers.base import Message
 from flowfile_core.ai.session_store import (
     DiskSessionRepository,
@@ -175,6 +176,14 @@ class AgentSession(BaseModel):
     surface: PlannerSurface = "agent_staged"
     # The path that served the last run; None (an older session, another surface) follows up on the staged agent.
     path: Literal["one_call", "staged"] | None = None
+    # The steps the one-call path said the request needs when it handed the run over; empty when it named none.
+    needed_steps: list[str] = Field(default_factory=list)
+    # What the one-call path read from the sources before it handed the run over, as its message said it; "" when none.
+    source_facts_text: str = ""
+    # The flow's own sources and the named files (columns each) whose values that message showed; the messages since
+    # may quote them, so they stay for the record after the text above is gone.
+    shown_sources: list[tuple[str, int | None, int]] = Field(default_factory=list)
+    shown_files: dict[str, int] = Field(default_factory=dict)
     samples_mode: SamplesMode = "off"
     # Whether the flow's context may carry data values; every start, follow-up and resume sets it.
     send_values: bool = False
@@ -199,12 +208,23 @@ class AgentSession(BaseModel):
     rationale: str | None = None
     last_assistant_text: str | None = None
     staged_node_ids: list[int] = Field(default_factory=list)
+    # Ids of steps the run staged and withdrew again; never handed out to a later step of the run.
+    withdrawn_node_ids: list[int] = Field(default_factory=list)
     last_added_source: tuple[str, int] | None = None
     selected_node_ids: list[int] = Field(default_factory=list)
     # The request only adds steps (a question about the data); no path changes, removes or disconnects a step there is.
     adds_only: bool = False
     # The person's own words for the run (their message, then each message they type after it); None on older sessions.
     own_words: str | None = None
+    # The same words message by message, oldest first; empty until a second message is typed.
+    typed_messages: list[str] = Field(default_factory=list)
+    # How many chat turns stood before the message the last run was for, and whether a turn it got may quote data.
+    chat_length: int | None = None
+    # The app's chat line for the rejection the last run answered; None when that run was for a typed message.
+    last_rejection: str | None = None
+    chat_values: bool = False
+    # Each request of the person's by its place in ``messages``: what a step-by-step run's later calls get for it.
+    later_requests: dict[int, LaterRequest] = Field(default_factory=dict)
     pinned_node_ids: list[int] = Field(default_factory=list)
     stage: PlannerStage = "plan"
     picked_op_kind: PlannerOpKind | None = None
@@ -223,10 +243,16 @@ class AgentSession(BaseModel):
     # The catalog tables the run may add (``context.catalog.agent_menu``), built per request as the person reads them.
     catalog_menu: str | None = None
     catalog_offered: list[dict[str, Any]] = Field(default_factory=list)
+    # The schemas the person may write a new table to, by full name, the default one first.
+    catalog_schemas: list[str] = Field(default_factory=list)
+    # Why there are none, when that is the install's doing and not the person's.
+    no_catalog_schema: str | None = None
     catalog_table_ids: list[int] = Field(default_factory=list)
     # What the flow's context sent (``assist_stream.flow_sent``'s sources) and Live's rows shown since; for the record.
     context_sources: list[dict[str, Any]] | None = None
     rows_observed: int = 0
+    # What the replies on the staged source steps told of each source, as entries of ``Sent.sources``.
+    staged_sources: dict[str, dict[str, Any]] = Field(default_factory=dict)
     created_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
     updated_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
 
@@ -241,7 +267,14 @@ class AgentSession(BaseModel):
 
     def take_typed(self, text: str) -> None:
         """A message the person typed after the start counts as their words too."""
+        self.typed_messages = [*(self.typed_messages or [self.own_words or ""]), text]
         self.own_words = "\n".join(part for part in (self.own_words, text) if part)
+
+    def words_newest_first(self) -> list[str]:
+        """Each message the person typed for this run, the latest first: the reason of the rejection the run answers,
+        then what they typed, back to the message it started on."""
+        typed = self.typed_messages or [self.person_words()]
+        return [words for words in (self.last_rejection, *reversed(typed)) if words]
 
 
 def reset_stage_state(session: AgentSession) -> None:

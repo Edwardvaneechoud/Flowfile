@@ -46,6 +46,26 @@ export interface TableExample {
   has_run_with_current_setup: boolean;
 }
 
+// GET /node/map_rows: the first rows of a result, every geometry as WKT text in longitude and latitude.
+export interface MapGeometryColumn {
+  name: string;
+  /** The coordinate system the column itself is in; null when it names none. */
+  crs: string | null;
+  /** Rows whose shape has too many points and is sent as its bounding box. */
+  boxed: number;
+}
+
+export interface NodeMapRows {
+  geometry_columns: MapGeometryColumn[];
+  /** Geometry columns that are not drawn, each with the sentence that says why. */
+  skipped: Record<string, string>;
+  /** The other columns in `rows`, shown when a shape is pointed at. */
+  columns: string[];
+  rows: Record<string, any>[];
+  limit: number;
+  has_more: boolean;
+}
+
 // Node Data Types
 
 export interface NodeData {
@@ -758,6 +778,104 @@ export interface ExplodeHierarchyInput {
   max_depth: number | null;
 }
 
+// Spatial Types
+
+export interface GeoCreatePointsInput {
+  x_column: string;
+  y_column: string;
+  crs: string | null;
+  output_column_name: string;
+}
+
+/** A named unit is measured over the ground; "crs" is flat, in the coordinate system's own units. */
+export type SpatialUnit = "meters" | "kilometers" | "miles" | "feet" | "crs";
+
+export interface GeoBufferInput {
+  geometry_column: string;
+  distance: number;
+  unit: SpatialUnit;
+  /** Only with unit "crs". */
+  calculation_crs: string | null;
+  output_column_name: string;
+}
+
+export type SpatialMeasure = "area" | "length" | "centroid" | "bounding_box" | "point_count";
+
+export interface GeoSpatialInfoInput {
+  geometry_column: string;
+  measures: SpatialMeasure[];
+  unit: SpatialUnit;
+}
+
+export interface GeoDistanceInput {
+  from_column: string;
+  to_column: string;
+  unit: SpatialUnit;
+  output_column_name: string;
+}
+
+export type SpatialRelation = "intersects" | "contains" | "within" | "touches";
+
+export interface GeoSpatialMatchInput {
+  target_column: string;
+  universe_column: string;
+  relation: SpatialRelation;
+}
+
+export interface GeoFindNearestInput {
+  target_column: string;
+  universe_column: string;
+  number_of_matches: number;
+  max_distance: number | null;
+  unit: SpatialUnit;
+  distance_column_name: string;
+  rank_column_name: string;
+}
+
+export interface GeoGeneralizeInput {
+  geometry_column: string;
+  distance: number;
+  unit: SpatialUnit;
+  keep_small_parts: boolean;
+  output_column_name: string;
+}
+
+export type SpatialAction =
+  | "combine"
+  | "intersection"
+  | "inverse_intersection"
+  | "first_minus_second"
+  | "second_minus_first";
+
+export interface GeoSpatialProcessInput {
+  first_column: string;
+  second_column: string;
+  action: SpatialAction;
+  output_column_name: string;
+}
+
+export type BuiltShape = "convex_hull" | "polygon" | "line";
+
+export interface GeoBuildShapesInput {
+  point_column: string;
+  shape: BuiltShape;
+  group_columns: string[];
+  /** Required for a polygon or a line, unused for a convex hull. */
+  order_column: string | null;
+  output_column_name: string;
+}
+
+export interface GeoMakeGridInput {
+  geometry_column: string;
+  cell_size: number;
+  unit: SpatialUnit;
+  per_shape: boolean;
+  /** Only with per_shape. */
+  clip: boolean;
+  name_column_name: string;
+  output_column_name: string;
+}
+
 // Graph Solver Types
 
 export interface GraphSolverInput {
@@ -1277,6 +1395,46 @@ export interface NodeGraphSolver extends NodeSingleInput {
 
 export interface NodeExplodeHierarchy extends NodeSingleInput {
   explode_hierarchy_input: ExplodeHierarchyInput;
+}
+
+export interface NodeGeoCreatePoints extends NodeSingleInput {
+  geo_create_points_input: GeoCreatePointsInput;
+}
+
+export interface NodeGeoBuffer extends NodeSingleInput {
+  geo_buffer_input: GeoBufferInput;
+}
+
+export interface NodeGeoSpatialInfo extends NodeSingleInput {
+  geo_spatial_info_input: GeoSpatialInfoInput;
+}
+
+export interface NodeGeoDistance extends NodeSingleInput {
+  geo_distance_input: GeoDistanceInput;
+}
+
+export interface NodeGeoSpatialMatch extends NodeMultiInput {
+  geo_spatial_match_input: GeoSpatialMatchInput;
+}
+
+export interface NodeGeoFindNearest extends NodeMultiInput {
+  geo_find_nearest_input: GeoFindNearestInput;
+}
+
+export interface NodeGeoGeneralize extends NodeSingleInput {
+  geo_generalize_input: GeoGeneralizeInput;
+}
+
+export interface NodeGeoSpatialProcess extends NodeSingleInput {
+  geo_spatial_process_input: GeoSpatialProcessInput;
+}
+
+export interface NodeGeoBuildShapes extends NodeSingleInput {
+  geo_build_shapes_input: GeoBuildShapesInput;
+}
+
+export interface NodeGeoMakeGrid extends NodeSingleInput {
+  geo_make_grid_input: GeoMakeGridInput;
 }
 
 export interface NodeUserDefined extends NodeMultiInput {

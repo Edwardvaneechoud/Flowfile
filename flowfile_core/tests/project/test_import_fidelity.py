@@ -409,6 +409,30 @@ def test_a_flow_registered_from_a_json_path_stays_json(tmp_path):
         _delete_all(tag, [flow_uuid])
 
 
+def test_an_import_describes_the_registration(tmp_path):
+    """The imported file's description becomes the row's. A version that has none clears a copy of the text the
+    earlier file held, and leaves text that only the row ever held for the flow to take when it opens."""
+    tag = uuid.uuid4().hex[:6]
+    flow_uuid = _make_flow(tmp_path, f"described_{tag}", 880004)
+
+    def import_with(description):
+        data = yaml.safe_load(Path(_reg(flow_uuid).flow_path).read_text(encoding="utf-8"))
+        data["flow_uuid"] = flow_uuid
+        data["flowfile_settings"]["description"] = description
+        importer._import_flow(data, OWNER)
+        return _reg(flow_uuid).description
+
+    try:
+        with get_db_context() as db:
+            db.query(FlowRegistration).filter_by(flow_uuid=flow_uuid).one().description = "Older catalog text."
+            db.commit()
+        assert import_with(None) == "Older catalog text."
+        assert import_with("From the version.") == "From the version."
+        assert import_with(None) is None
+    finally:
+        _delete_all(tag, [flow_uuid])
+
+
 def test_an_imported_flow_renamed_and_moved_exports_its_new_name(tmp_path):
     tag = uuid.uuid4().hex[:6]
     root = tmp_path / "project"

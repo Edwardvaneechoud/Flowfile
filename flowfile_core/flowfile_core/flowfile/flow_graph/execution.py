@@ -9,7 +9,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import ExitStack
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
-from time import time
+from time import perf_counter, time
 from typing import Any, Literal
 
 import polars as pl
@@ -20,6 +20,7 @@ from polars_expr_transformer import simple_function_to_expr as to_expr
 from flowfile_core.catalog import table_sources
 from flowfile_core.configs import exchange_config, logger, settings
 from flowfile_core.configs.exchange_config import ExchangeConfig
+from flowfile_core.configs.flow_log_format import RUN_MESSAGES, count, format_elapsed
 from flowfile_core.configs.flow_logger import FlowLogger, NodeLogger
 from flowfile_core.database.connection import get_db_context
 from flowfile_core.events import publish
@@ -136,15 +137,15 @@ def _gate_formula_matches(source: FlowDataEngine, formula: str, graph: GraphMixi
 
 
 def skip_node_message(flow_logger: FlowLogger, nodes: list[FlowNode]) -> None:
-    """Logs a warning message listing all nodes that will be skipped during execution.
+    """Warns on each node's own log that the run leaves it out, and why.
 
     Args:
         flow_logger: The logger instance for the flow.
         nodes: A list of FlowNode objects to be skipped.
     """
-    if len(nodes) > 0:
-        msg = "\n".join(str(node) for node in nodes)
-        flow_logger.warning(f"skipping nodes:\n{msg}")
+    for node in nodes:
+        reason = "a step before it is not set up" if node.is_correct else "it is not set up or misses an input"
+        flow_logger.warning(f"Not run: {reason}", node_id=node.node_id)
 
 
 def execution_order_message(flow_logger: FlowLogger, stages: list[ExecutionStage]) -> None:
@@ -155,11 +156,12 @@ def execution_order_message(flow_logger: FlowLogger, stages: list[ExecutionStage
         stages: A list of ExecutionStage objects in execution order.
     """
     lines: list[str] = []
-    for i, stage in enumerate(stages):
-        node_strs = ", ".join(str(node) for node in stage)
-        parallel_tag = " (parallel)" if len(stage) > 1 else ""
-        lines.append(f"  Stage {i}{parallel_tag}: [{node_strs}]")
-    flow_logger.info("execution order:\n" + "\n".join(lines))
+    for i, stage in enumerate(stages, start=1):
+        node_strs = ", ".join(f"{node.node_type} (#{node.node_id})" for node in stage)
+        parallel_tag = " (in parallel)" if len(stage) > 1 else ""
+        lines.append(f"{i}. {node_strs}{parallel_tag}")
+    if lines:
+        flow_logger.info("Execution order:\n" + "\n".join(lines))
 
 
 @dataclass
@@ -562,7 +564,7 @@ class ExecutionMixin(GraphMixinBase):
                     return self.get_run_info()
                 placement, edges = self._place_run(ExecutionPlan(skip_nodes=[], stages=[stage]), exchange_run)
             except Exception as e:
-                node_logger.error(f"Error in node {flow_node.node_id}: {e}")
+                node_logger.error(f"Failed: {e}")
                 node_result.finish(success=False, error=str(e))
                 node_result.compute_error = type(e).__name__ if isinstance(e, ComputeError) else None
                 self.latest_run_info.node_step_result.append(node_result)
@@ -624,7 +626,7 @@ class ExecutionMixin(GraphMixinBase):
             self.latest_run_info.end_time = datetime.datetime.now()
             return self.get_run_info()
         except Exception as e:
-            node_logger.error(f"Error in node {flow_node.node_id}: {e}")
+            node_logger.error(f"Failed: {e}")
             node_result.finish(success=False, error=str(e))
         finally:
             self._end_remote_run(exchange_run, keep_preview=flow_node)
@@ -816,7 +818,7 @@ class ExecutionMixin(GraphMixinBase):
             except ValueError as e:
                 # Never executed this run: a stale class must not describe this failure.
                 node._last_exception_class = None
-                node_logger.error(f"Parameter resolution failed for node {node.node_id}: {e}")
+                node_logger.error(f"Its parameters could not be filled in: {e}")
                 node_result.finish(success=False, error=str(e))
                 return node_result, node
 
@@ -833,10 +835,9 @@ class ExecutionMixin(GraphMixinBase):
             if errors is not None:
                 node_result.compute_error = _compute_error(node)
         except Exception as e:
-            node_logger.error(f"Error in node {node.node_id}: {e}")
+            node_logger.error(f"Failed: {e}")
             node_result.finish(success=False, error=str(e))
 
-        node_logger.info(f"Completed node with success: {node_result.success}")
         if node_result.success:
             with run_info_lock:
                 self.latest_run_info.nodes_completed += 1
@@ -953,7 +954,7 @@ class ExecutionMixin(GraphMixinBase):
         try:
             for stage in execution_plan.stages:
                 if self.flow_settings.is_canceled:
-                    self.flow_logger.info("Flow canceled")
+                    self.flow_logger.info("The run was cancelled: the nodes still waiting do not run")
                     # Stages are left unrun, so the run did not finish even if every node so far succeeded.
                     self.latest_run_info.cancelled = True
                     break
@@ -966,7 +967,7 @@ class ExecutionMixin(GraphMixinBase):
                         if already_decided == NodeRunStatus.SKIPPED_DELIBERATE:
                             self._record_deliberate_skips({node.node_id}, count_toward_total=False)
                         else:
-                            self.flow_logger.get_node_logger(node.node_id).info(f"Skipping node {node.node_id}")
+                            self.flow_logger.info("Not run: a step before it did not finish", node_id=node.node_id)
                         continue
                     input_statuses = [
                         effective_input_status(statuses, input_node.node_id, src_handle, closed_gate_handles)
@@ -986,7 +987,7 @@ class ExecutionMixin(GraphMixinBase):
                         deliberate_skip_ids.add(node.node_id)
                         self._record_deliberate_skips({node.node_id}, count_toward_total=False)
                     else:
-                        self.flow_logger.get_node_logger(node.node_id).info(f"Skipping node {node.node_id}")
+                        self.flow_logger.info("Not run: a step before it did not finish", node_id=node.node_id)
 
                 if not nodes_to_run:
                     continue
@@ -1040,6 +1041,7 @@ class ExecutionMixin(GraphMixinBase):
                             except (Exception, PanicException) as e:
                                 node_result.success = False
                                 node_result.error = f"Gate formula evaluation failed: {e}"
+                                self.flow_logger.error(node_result.error, node_id=node.node_id)
                                 self.latest_run_info.nodes_completed -= 1
                                 # The node itself ran fine; no stale class may describe this failure.
                                 node._last_exception_class = None
@@ -1053,11 +1055,11 @@ class ExecutionMixin(GraphMixinBase):
                                 side = "then branch" if gate_has_else_output(node) and closed else "downstream"
                                 if closed:
                                     self.flow_logger.get_node_logger(node.node_id).info(
-                                        f"Gate {node.node_id} closed by its formula; {side} will be skipped"
+                                        f"Gate closed by its formula: the {side} is skipped"
                                     )
                                 else:
                                     self.flow_logger.get_node_logger(node.node_id).info(
-                                        f"Gate {node.node_id} open; its else branch will be skipped"
+                                        "Gate open: its else branch is skipped"
                                     )
                     else:
                         statuses[node.node_id] = NodeRunStatus.FAILED
@@ -1115,8 +1117,9 @@ class ExecutionMixin(GraphMixinBase):
         previous = self._any_input_liveness.get(node.node_id)
         if previous is not None and previous != surviving:
             self.flow_logger.info(
-                f"Node {node.node_id}: surviving inputs changed since last run "
-                f"({sorted(map(str, previous))} -> {sorted(map(str, surviving))}); invalidating cached result"
+                "Its stored result is dropped: the inputs that reach it changed since the last run "
+                f"({sorted(map(str, previous))} -> {sorted(map(str, surviving))})",
+                node_id=node.node_id,
             )
             node.invalidate_cache()
         elif previous is None and node._skipped_input_ids_this_run:
@@ -1477,13 +1480,14 @@ class ExecutionMixin(GraphMixinBase):
                 ]
                 if gated_outputs:
                     self.flow_logger.warning(
-                        f"Node {n.node_id}: committing source progress while output node(s) "
-                        f"{gated_outputs} were deliberately skipped by a gate"
+                        f"Committing source progress while output node(s) {gated_outputs} "
+                        "were deliberately skipped by a gate",
+                        node_id=n.node_id,
                     )
             try:
                 callback(success)
             except Exception as e:
-                self.flow_logger.error(f"Post-execution callback failed for node {n.node_id}: {e}")
+                self.flow_logger.error(f"Its step after the run failed: {e}", node_id=n.node_id)
             n._on_flow_complete = None
 
     def _record_deliberate_skips(self, deliberate_skip_ids: set[str | int], count_toward_total: bool = True) -> None:
@@ -1529,9 +1533,7 @@ class ExecutionMixin(GraphMixinBase):
             node.node_stats.has_completed_last_run = False
             node._execution_state.has_run_with_current_setup = False
             node._execution_state.has_completed_last_run = False
-            self.flow_logger.get_node_logger(node.node_id).info(
-                f"Node {node.node_id} deliberately skipped (gated off); marked as skipped, not failed"
-            )
+            self.flow_logger.info("Skipped: a gate before it sends no data its way", node_id=node.node_id)
 
     def _refresh_catalog_reader_freshness(self, nodes: list[FlowNode] | None = None) -> None:
         """Invalidate catalog_reader nodes (of ``nodes``, default all) whose Delta sources changed since their last run.
@@ -1581,13 +1583,13 @@ class ExecutionMixin(GraphMixinBase):
                     )
             except Exception:
                 self.flow_logger.warning(
-                    f"Node {node.node_id}: could not probe source freshness; re-running to be safe"
+                    "Could not check whether its source changed, so it runs again to be safe", node_id=node.node_id
                 )
                 fingerprint, force = None, True
             recorded = node._execution_state.source_version_info
             if force or (recorded is not None and fingerprint != recorded):
                 node.invalidate_cache()
-                self.flow_logger.info(f"Node {node.node_id}: source changed; invalidating cached result")
+                self.flow_logger.info("Its source changed, so its stored result is dropped", node_id=node.node_id)
             node._execution_state.source_version_info = fingerprint
 
     def _cdc_fingerprint_state(self, node: FlowNode) -> int | str | None:
@@ -1651,10 +1653,10 @@ class ExecutionMixin(GraphMixinBase):
             try:
                 node.remove_cache()
             except Exception:
-                self.flow_logger.warning(f"Node {node.node_id}: could not purge the stale worker cache entry")
+                self.flow_logger.warning("Could not remove its outdated stored result", node_id=node.node_id)
             node.invalidate_cache()
             node.reset()
-            self.flow_logger.info(f"Node {node.node_id}: source files changed; invalidating cached result")
+            self.flow_logger.info("Its source files changed, so its stored result is dropped", node_id=node.node_id)
 
     def run_graph(
         self,
@@ -1724,17 +1726,19 @@ class ExecutionMixin(GraphMixinBase):
             raise Exception("Flow is already running")
         ambient = ambient_kernel_hold.set(kernel_hold)
         released = False
+        started = perf_counter()
         exchange_run = self.exchange_run = ExchangeRun(
             self.flow_id, self.hub_run_id or uuid.uuid4().hex, hub_store=self.hub_exchange_store
         )
         try:
             with use_context(current_context(self)):
-                self.flow_logger.info("Starting to run flowfile flow...")
+                selected = None if node_ids is None else set(node_ids)
+                run_nodes = self.nodes if selected is None else [n for n in self.nodes if n.node_id in selected]
+                of_all = "" if selected is None else f"{len(run_nodes):,} of "
+                self.flow_logger.info(f"{RUN_MESSAGES['run_started']}: {of_all}{count(len(self.nodes), 'node')}")
 
                 publish("flow_run_started", graph=self)
 
-                selected = None if node_ids is None else set(node_ids)
-                run_nodes = self.nodes if selected is None else [n for n in self.nodes if n.node_id in selected]
                 self._refresh_catalog_reader_freshness(run_nodes)
                 self._refresh_read_source_freshness(run_nodes)
 
@@ -1795,22 +1799,24 @@ class ExecutionMixin(GraphMixinBase):
                         self._run_post_execution_callbacks(
                             failed_node_ids, plan_skip_ids, deliberate_skip_ids, selected
                         )
-                    self.flow_logger.info("Flow completed!")
 
                 if before_end is not None:
                     before_end()
                 self.latest_run_info.end_time = datetime.datetime.now()
                 self.end_datetime = datetime.datetime.now()
                 self._end_remote_run(exchange_run)
+                # Before the release: a log stream ends once the run is no longer claimed.
+                self._log_run_end(len(run_nodes), perf_counter() - started)
                 self.release_run()
                 released = True
-                if self.flow_settings.is_canceled:
-                    self.flow_logger.info("Flow canceled")
                 run_info = self.get_run_info()
                 publish("flow_run_finished", graph=self, run_info=run_info)
                 return run_info
         except BaseException as e:
             # A pyo3 panic is BaseException-only; `except Exception` would miss it.
+            if not released:
+                self.flow_logger.error(f"Something went wrong outside the nodes: {type(e).__name__}: {e}")
+                self.flow_logger.error(f"{RUN_MESSAGES['run_failed']} after {format_elapsed(perf_counter() - started)}")
             publish("flow_run_crashed", graph=self, error=e)
             raise
         finally:
@@ -2104,11 +2110,33 @@ class ExecutionMixin(GraphMixinBase):
         run_info.is_running = is_running
         run_info.execution_mode = self.flow_settings.execution_mode
         if not is_running and run_info.success is None:
-            results = run_info.node_step_result
-            stopped = run_info.cancelled or any(nr.cancelled for nr in results)
-            run_info.success = not stopped and all(nr.success for nr in results)
-            run_info.cancelled = stopped and not any(nr.success is False for nr in results)
+            run_info.success, run_info.cancelled = self._run_outcome(run_info)
         return run_info
+
+    @staticmethod
+    def _run_outcome(run_info: RunInformation) -> tuple[bool, bool]:
+        """Whether a run that ended succeeded, and whether a cancel stopped it, as ``get_run_info`` reports them."""
+        results = run_info.node_step_result
+        stopped = run_info.cancelled or any(nr.cancelled for nr in results)
+        success = not stopped and all(nr.success for nr in results)
+        return success, stopped and not any(nr.success is False for nr in results)
+
+    def _log_run_end(self, number_of_nodes: int, seconds: float) -> None:
+        """Log how the run ended: its outcome, how long it took and what became of its nodes."""
+        results = self.latest_run_info.node_step_result
+        success, cancelled = self._run_outcome(self.latest_run_info)
+        # A node whose earlier result still holds succeeded without running.
+        succeeded = sum(bool(nr.success) and not nr.skipped for nr in results)
+        failed = sum(nr.success is False for nr in results)
+        skipped = sum(nr.skipped for nr in results)
+        stopped = sum(nr.cancelled for nr in results)
+        not_run = number_of_nodes - succeeded - failed - skipped - stopped
+        parts = [count(succeeded, "node") + " succeeded"]
+        others = ((failed, "failed"), (stopped, "stopped"), (skipped, "skipped"), (not_run, "not run"))
+        parts += [f"{number:,} {what}" for number, what in others if number]
+        event = "run_finished" if success else "run_cancelled" if cancelled else "run_failed"
+        log = self.flow_logger.error if event == "run_failed" else self.flow_logger.info
+        log(f"{RUN_MESSAGES[event]} {'in' if success else 'after'} {format_elapsed(seconds)}: {', '.join(parts)}")
 
     def cancel(self):
         """Cancels an ongoing graph execution."""

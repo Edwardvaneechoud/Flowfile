@@ -1,30 +1,28 @@
 # Quickstart
 
-Install Flowfile, build a real pipeline on the canvas, and see the same pipeline as Python code — in about ten minutes. The example cleans a sales dataset: remove duplicate rows, keep bulk orders, and summarize income per city. Everything on this page is backed by files in the repository and validated by the test suite, so what you see is what will run.
+Install Flowfile and build one pipeline, on the canvas and in Python. It cleans a sales dataset: remove duplicate rows, keep the bulk orders, and total the income per city. This takes about ten minutes.
 
 ## Install
-
-The fast path — the Python package brings the visual editor, the Python API, and all services:
 
 ```bash
 pip install flowfile
 flowfile run ui
 ```
 
-Your browser opens the Flowfile designer. If it doesn't, go to [http://127.0.0.1:63578/ui#/main/designer](http://127.0.0.1:63578/ui#/main/designer) manually. Every other way in — desktop app, Docker, browser-only, from source — is on the [Installation](installation.md) page.
+Your browser opens the Flowfile designer. If it doesn't, go to [http://127.0.0.1:63578/ui#/main/designer](http://127.0.0.1:63578/ui#/main/designer) manually. The desktop app, Docker, the browser version and building from source are on [Installation](installation.md).
 
 ## Choose your path
 
-Both tracks build the same pipeline — pick the one that matches how you work, or do both:
+Both build the same pipeline.
 
 <div class="ff-paths">
 <a class="ff-path ff-path-teal" href="#your-first-flow-visually">
 <strong>Build it visually</strong>
-Drag nodes onto the canvas, preview the data at every step, publish the result to the catalog. No code.
+Drag nodes onto the canvas, preview each step, and save the result to the catalog. No code.
 </a>
 <a class="ff-path ff-path-purple" href="#the-same-pipeline-in-python">
 <strong>Write it in Python</strong>
-A Polars-style API that builds the identical flow — and opens it on the canvas whenever you want.
+Build the same flow with a Polars-style API, and open it on the canvas.
 </a>
 </div>
 
@@ -32,27 +30,27 @@ A Polars-style API that builds the identical flow — and opens it on the canvas
 
 ## Your first flow, visually
 
-You'll build this pipeline: **read → drop duplicates → filter → group by**.
+The pipeline: **read → drop duplicates → filter → group by**.
 
 ![The finished sales pipeline on the canvas, with the Group by node selected and its five-row result in the data preview](assets/images/quickstart/sales_pipeline_overview.png)
 
-!!! tip "Skip the typing"
-    The finished flow ships with Flowfile: **Help & more → Templates → "Sales pipeline: clean, filter, aggregate"**. The sample data is provisioned automatically. You can also [download the flow](assets/flows/sales_pipeline.yaml) as a `.yaml` file. The steps below build the same thing by hand.
+!!! tip "Start from the finished flow"
+    It ships with Flowfile: **Help & more → Templates → "Sales pipeline: clean, filter, aggregate"**. You can also [download it](assets/flows/sales_pipeline.yaml) as a `.yaml` file. The steps below build it by hand.
 
 ### 1. Create a flow
 
 1. Run `flowfile run ui` and click **New flow** (later, the **+** after the flow tabs).
 2. Save it under a name (for example `sales_analysis`).
-3. Open **Flow settings** (the sliders icon, top right) and set the execution options for step-by-step previews (see the note below).
+3. Open **Flow settings** (the sliders icon in the toolbar) and set the options below.
 
 !!! tip "See your data at every step"
-    To get a data preview under every node as you build this demo, match these flow settings:
+    These flow settings give a data preview for every node:
 
     - **Execution Mode:** Development
     - **Execution location:** Auto (default worker)
     - **Show details during execution:** on
 
-    ![Flow Settings for step-by-step previews: Execution Mode Development, Execution location Auto (default worker), Show details during execution ticked, Parallel workers 4](assets/images/quickstart/flow_settings.png){ width="480px" }
+    ![Flow Settings for step-by-step previews: Description, Execution Mode Development, Execution location Auto (default worker), Show details during execution ticked, Parallel workers 4](assets/images/quickstart/flow_settings.png){ width="480px" }
 
 <details markdown="1">
 <summary>See it: the empty flow</summary>
@@ -63,7 +61,7 @@ You'll build this pipeline: **read → drop duplicates → filter → group by**
 
 ### 2. Read the data
 
-The walkthrough uses a committed sample: [`supermarket_sales.csv`](https://raw.githubusercontent.com/edwardvaneechoud/Flowfile/main/data/templates/supermarket_sales.csv) — 1,030 sales rows with `city`, `quantity`, and `gross_income` columns (and 30 deliberately duplicated rows to clean up). Any CSV or Excel file of your own works too.
+This uses a sample file, [`supermarket_sales.csv`](https://raw.githubusercontent.com/edwardvaneechoud/Flowfile/main/data/templates/supermarket_sales.csv). It has 1,030 rows of sales, of which 30 are duplicates.
 
 1. Drag **Read data** from the Input section onto the canvas.
 2. Click the node, then **Browse** to your file.
@@ -98,7 +96,7 @@ The walkthrough uses a committed sample: [`supermarket_sales.csv`](https://raw.g
     [quantity] > 7
     ```
 
-3. Run — 314 rows remain. The `[column]` syntax is Flowfile's [formula language](users/formulas/index.md), which follows spreadsheet-formula conventions.
+3. Run — 314 rows remain. `[column]` is how a [formula](users/formulas/index.md) refers to a column.
 
 <details markdown="1">
 <summary>See it: after the filter</summary>
@@ -122,30 +120,26 @@ The walkthrough uses a committed sample: [`supermarket_sales.csv`](https://raw.g
 
 </details>
 
-Save the flow (File → Save) — flows are plain `.yaml` files you can version, share, and run headlessly with `flowfile run flow <path>`.
+Save the flow with the **Save** button. A flow is a `.yaml` file, which you can also run without the app: `flowfile run flow <path>`.
 
-### 6. Put the result to work
-
-Instead of exporting a file, publish the result into Flowfile's catalog and analyze it there:
+### 6. Save the result to the catalog
 
 1. Drag **Write to Catalog** from the Output section, connect it to **Group by**, pick the default namespace, and name the table (for example `sales_by_city`). Run once.
 2. Open the **Catalog** tab: your table is there as a Delta table with schema, preview, and history.
 3. Query it in the [SQL editor](users/visual-editor/catalog/sql-editor.md), or open it in a [visualization](users/visual-editor/catalog/visualizations.md) and chart income per city.
-4. When the numbers should stay fresh, [schedule the flow](users/visual-editor/catalog/schedules.md).
+4. To keep the table current, [schedule the flow](users/visual-editor/catalog/schedules.md).
 
-That loop — build, publish, analyze, schedule — is the core of working in Flowfile. A `Write data` node exports to Excel/CSV/Parquet instead whenever a file is what you need.
+To get an Excel, CSV or Parquet file instead, use a **Write data** node.
 
 ---
 
 ## The same pipeline in Python
 
-The `flowfile` package exposes a Polars-style API that builds the identical flow:
-
 ```python
 --8<-- "docs/examples/sales_pipeline.py:example"
 ```
 
-`result.collect()` returns the same five-city table as step 5. Nothing executes until `.collect()` — every method call just adds a node to a flow graph, which means you can also look at it on the canvas:
+`result.collect()` returns the same five cities as step 5. Until then nothing runs: each call adds a node to a graph, which you can open on the canvas:
 
 ```python
 ff.open_graph_in_editor(result.flow_graph)
@@ -158,7 +152,7 @@ ff.open_graph_in_editor(result.flow_graph)
 
 </details>
 
-This snippet is included from a repository file that runs in CI on every change — it cannot drift from the real API. To go deeper — expressions, joins, databases, cloud storage — continue with the [Python API quickstart](users/python-api/quickstart.md).
+Continue with the [Python API quickstart](users/python-api/quickstart.md) for expressions, joins, databases and cloud storage.
 
 ---
 
@@ -167,14 +161,14 @@ This snippet is included from a repository file that runs in CI on every change 
 <details markdown="1">
 <summary><strong>Port 63578 is already in use</strong></summary>
 
-The web UI is fixed to port 63578 — it cannot be moved to another port. Free it instead:
+Use another port with `flowfile run ui --port 8080`, or find what is using this one:
 
 ```bash
 lsof -i :63578          # macOS/Linux
 netstat -ano | findstr :63578   # Windows
 ```
 
-Stop the process holding it (often a previous Flowfile session), then run `flowfile run ui` again.
+It is often an earlier Flowfile session.
 
 </details>
 
@@ -194,12 +188,10 @@ For anything else: [GitHub Discussions](https://github.com/edwardvaneechoud/Flow
 
 ## Where next
 
-Pick the route written for your situation:
-
-- [Coming from Excel](users/coming-from-excel.md) — VLOOKUP, pivot tables, and IF-formulas translated to flows.
-- [Build flows visually](users/build-flows-visually.md) — from first flow to a reusable toolkit.
-- [Analyze your data](users/analyze-your-data.md) — from question to a chart that refreshes itself.
-- [Your data lives elsewhere](users/data-elsewhere.md) — warehouse, S3, Kafka, APIs.
-- [Write Python](users/write-python.md) — the Polars-style API, connectors, and CI.
-- [Extend the palette](users/visual-editor/node-designer.md) — need an operation Flowfile doesn't have? Build your own node in the Node Designer, no code file required.
-- [Run Flowfile for a team](users/deploy-for-a-team.md) — the operator's route.
+- [Coming from Excel](users/coming-from-excel.md) — VLOOKUP, pivot tables and IF formulas as nodes.
+- [Build flows visually](users/build-flows-visually.md) — the canvas, formulas, delivering results and scheduling.
+- [Analyze your data](users/analyze-your-data.md) — tables, SQL, charts and refreshes.
+- [Work with external data](users/data-elsewhere.md) — databases, S3, Kafka and APIs.
+- [Write Python](users/write-python.md) — the API, connections and running in CI.
+- [Node Designer](users/visual-editor/node-designer.md) — build a node that Flowfile does not have.
+- [Run Flowfile for a team](users/deploy-for-a-team.md) — install, secure, back up and upgrade a server.

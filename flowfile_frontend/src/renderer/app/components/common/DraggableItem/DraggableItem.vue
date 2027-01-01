@@ -220,6 +220,15 @@ const props = defineProps({
     type: Number,
     default: null,
   },
+  // Room kept free for another docked panel (see PanelConfig.insets).
+  insetLeft: {
+    type: Number,
+    default: 0,
+  },
+  insetBottom: {
+    type: Number,
+    default: 0,
+  },
   allowMinimizing: {
     type: Boolean,
     default: true,
@@ -276,6 +285,7 @@ const panelCfg = computed<PanelConfig>(() => ({
     defaultSize: props.initialHeight ?? null,
     defaultOffset: props.initialTop ?? (props.initialPosition === "free" ? 100 : 0),
   },
+  insets: { left: props.insetLeft, bottom: props.insetBottom },
 }));
 
 // Registration needs no DOM; doing it in setup means the first render already

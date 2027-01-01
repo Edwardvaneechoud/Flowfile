@@ -153,7 +153,8 @@ def _refused(query: dict, within: float = 3.0) -> bool:
     """Whether the sign-in's listener stops accepting connections within ``within`` seconds.
 
     A connect that times out counts as refused: Windows retries a SYN to a closed loopback port for ~2 s instead
-    of refusing it, while an open listener completes the handshake from its backlog at once.
+    of refusing it, while an open listener completes the handshake from its backlog at once. A connection cut off
+    while the listener closes says nothing yet, so it is tried again.
     """
     deadline = time.monotonic() + within
     while time.monotonic() < deadline:
@@ -161,7 +162,7 @@ def _refused(query: dict, within: float = 3.0) -> bool:
             httpx.get(query["redirect_uri"] + "/favicon.ico", timeout=1)
         except (httpx.ConnectError, httpx.ConnectTimeout):
             return True
-        except httpx.ReadTimeout:
+        except (httpx.ReadTimeout, httpx.ReadError, httpx.RemoteProtocolError):
             pass
         time.sleep(0.05)
     return False

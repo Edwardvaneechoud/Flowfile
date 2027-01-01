@@ -196,18 +196,17 @@ def train_model_task(
 
     flowfile_logger = get_worker_logger(flowfile_flow_id, flowfile_node_id)
     flowfile_logger.info(
-        f"Starting train_model_task: model_type={model_type}, target={target_column}, "
-        f"features={feature_columns}, staging_path={staging_path}"
+        f"Training a {model_type} model to predict '{target_column}' from {', '.join(feature_columns)}"
     )
     try:
         lf = read_plan(polars_serializable_object)
         report = fit_to_path(lf, staging_path, model_type, target_column, feature_columns, params)
-        flowfile_logger.info(f"train_model_task wrote {report['size_bytes']} bytes (sha256={report['sha256'][:12]}...)")
+        flowfile_logger.info(f"Trained the model ({report['size_bytes']:,} bytes)")
         queue.put(report)
         with progress.get_lock():
             progress.value = 100
     except BaseException as e:
-        flowfile_logger.error(f"Error during train_model_task: {str(e)}")
+        flowfile_logger.error(f"Error during model training: {str(e)}")
         record_task_failure(error_message, progress, e, limit=1024)
         if not isinstance(e, Exception):
             raise
@@ -232,7 +231,7 @@ def apply_model_task(
     from shared.ml.trainers import get_trainer, load_model
 
     flowfile_logger = get_worker_logger(flowfile_flow_id, flowfile_node_id)
-    flowfile_logger.info(f"Starting apply_model_task, output_column={output_column}")
+    flowfile_logger.info(f"Scoring the rows into '{output_column}'")
     try:
         model = load_model(model_path)
         trainer = get_trainer(model["model_type"])
@@ -240,9 +239,9 @@ def apply_model_task(
         scored_lf = trainer.apply(lf, model, output_column)
         scored_df = scored_lf.collect()
         scored_df.write_ipc(file_path)
-        flowfile_logger.info(f"apply_model_task scored {scored_df.height} rows")
+        flowfile_logger.info(f"Scored {scored_df.height:,} rows")
     except BaseException as e:
-        flowfile_logger.error(f"Error during apply_model_task: {str(e)}")
+        flowfile_logger.error(f"Error during model scoring: {str(e)}")
         record_task_failure(error_message, progress, e, limit=1024)
         if not isinstance(e, Exception):
             raise
@@ -271,7 +270,7 @@ def fuzzy_join_task(
 
     flowfile_logger = get_worker_logger(flowfile_flow_id, flowfile_node_id)
     try:
-        flowfile_logger.info("Starting fuzzy join operation")
+        flowfile_logger.info("Matching the rows of both inputs")
         # fuzzy_match_dfs skips naming the score columns when a side is empty
         set_name_in_fuzzy_mappings(fuzzy_maps)
         left_df = read_plan(left_serializable_object)
@@ -279,7 +278,6 @@ def fuzzy_join_task(
         fuzzy_match_result = fuzzy_match_dfs(
             left_df=left_df, right_df=right_df, fuzzy_maps=fuzzy_maps, logger=flowfile_logger
         )
-        flowfile_logger.info("Fuzzy join operation completed successfully")
         fuzzy_match_result.write_ipc(file_path)
         with progress.get_lock():
             progress.value = 100
@@ -291,7 +289,7 @@ def fuzzy_join_task(
         return
     lf = pl.scan_ipc(file_path)
     number_of_records = lf.select(pl.len()).collect()[0, 0]
-    flowfile_logger.info(f"Number of records after fuzzy match: {number_of_records}")
+    flowfile_logger.info(f"Matched {number_of_records:,} rows")
     # Put raw bytes in queue - encoding happens at the transport boundary
     queue.put(lf.serialize())
 
@@ -313,7 +311,6 @@ def process_and_cache(
         df = lf.collect()
         with environment_failures():
             df.write_ipc(file_path)
-        flowfile_logger.info("Process operation completed successfully")
         return df.height
     except BaseException as e:
         flowfile_logger.error(f"Error during process and cache operation: {str(e)}")
@@ -334,13 +331,12 @@ def store_sample(
     flowfile_node_id: int | str,
 ):
     flowfile_logger = get_worker_logger(flowfile_flow_id, flowfile_node_id)
-    flowfile_logger.info("Starting store sample operation")
+    flowfile_logger.info(f"Computing the first {sample_size} rows")
     try:
         lf = _load_plan(polars_serializable_object)
         df = lf.limit(sample_size).collect()
         with environment_failures():
             df.write_ipc(file_path)
-        flowfile_logger.info("Store sample operation completed successfully")
         with progress.get_lock():
             progress.value = 100
     except BaseException as e:
@@ -361,13 +357,13 @@ def store(
     flowfile_node_id: int | str,
 ):
     flowfile_logger = get_worker_logger(flowfile_flow_id, flowfile_node_id)
-    flowfile_logger.info("Starting store operation")
+    flowfile_logger.info("Computing every row and storing the result")
     polars_serializable_object_io = io.BytesIO(polars_serializable_object)
     n_records = process_and_cache(polars_serializable_object_io, progress, error_message, file_path, flowfile_logger)
     if n_records is None:
         # An internal error already set progress=-1; the file may be missing.
         return
-    flowfile_logger.info(f"Number of records processed: {n_records}")
+    flowfile_logger.info(f"Stored {n_records:,} rows")
     lf = pl.scan_ipc(file_path)
     # Ride-along row count on element 1; element 0 stays byte-identical to the plan bytes.
     queue.put((lf.serialize(), n_records))
@@ -393,9 +389,12 @@ def submit_result(
     not the file's, because an unregistered extension dtype reads back from IPC as its storage type.
     """
     flowfile_logger = get_worker_logger(flowfile_flow_id, flowfile_node_id)
-    held = "materialised" if materialise else "deferred"
-    reads = "" if materialise or preview_rows is None else f", collecting its first {preview_rows} rows"
-    flowfile_logger.info(f"Starting submit ({held}{reads})")
+    if materialise:
+        flowfile_logger.info("Computing every row and storing the result")
+    elif preview_rows is not None:
+        flowfile_logger.info(f"Computing the first {preview_rows} rows; the rest is computed when a step needs it")
+    else:
+        flowfile_logger.info("Checking the plan; its rows are computed when a step needs them")
     try:
         lf = _load_plan(polars_serializable_object)
         schema = lf.collect_schema()
@@ -449,7 +448,7 @@ def export_result(
     from shared.compute_protocol import file_uri_path
 
     flowfile_logger = get_worker_logger(flowfile_flow_id, flowfile_node_id)
-    flowfile_logger.info("Starting export to parquet")
+    flowfile_logger.info("Exporting the result as parquet")
     try:
         lf = _load_plan(polars_serializable_object)
         credential_kwargs = credential_body_kwargs(credential)
@@ -487,7 +486,7 @@ def split_result(
     queued dict carries the plan's ``pl.Schema`` (see ``submit_result``) and each split's row count.
     """
     flowfile_logger = get_worker_logger(flowfile_flow_id, flowfile_node_id)
-    flowfile_logger.info(f"Starting random split into {len(paths)} parts")
+    flowfile_logger.info(f"Splitting the rows at random into {len(paths)} parts")
     try:
         lf = _load_plan(polars_serializable_object)
         schema = lf.collect_schema()
@@ -563,7 +562,7 @@ def polars_code(
     from shared.polars_code_parser import polars_code_parser, refuse_in_process_on_server
 
     flowfile_logger = get_worker_logger(flowfile_flow_id, flowfile_node_id)
-    flowfile_logger.info(f"Starting Polars code over {len(inputs)} inputs")
+    flowfile_logger.info(f"Running the Polars code on {len(inputs)} input(s)")
     try:
         refuse_in_process_on_server()
         frames = [_load_plan(plan) for plan in inputs]
@@ -602,7 +601,7 @@ def sql_query(
     from shared.sql_validation import execute_over_tables, validate_sql_query
 
     flowfile_logger = get_worker_logger(flowfile_flow_id, flowfile_node_id)
-    flowfile_logger.info(f"Starting SQL query over {len(inputs)} inputs")
+    flowfile_logger.info(f"Running the SQL query on {len(inputs)} input(s)")
     try:
         validate_sql_query(sql_code)
         tables = {f"input_{i + 1}": _load_plan(plan) for i, plan in enumerate(inputs)}
@@ -628,10 +627,10 @@ def calculate_schema_logic(
     schema_stats = [
         dict(column_name=k, pl_datatype=dtype_text(v), col_index=i) for i, (k, v) in enumerate(schema.items())
     ]
-    flowfile_logger.info("Starting to calculate the number of records")
+    flowfile_logger.debug("Counting the rows")
     n_records = df.select(pl.len()).collect()[0, 0]
     if n_records < 10_000:
-        flowfile_logger.info("Collecting the whole dataset")
+        flowfile_logger.debug("Collecting the whole dataset")
         df = df.collect().lazy()
     if optimize_memory and n_records > 1_000_000:
         df = df.head(1_000_000)
@@ -678,13 +677,11 @@ def calculate_schema(
 ):
     polars_serializable_object_io = io.BytesIO(polars_serializable_object)
     flowfile_logger = get_worker_logger(flowfile_flow_id, flowfile_node_id)
-    flowfile_logger.info("Starting schema calculation")
+    flowfile_logger.info("Computing the column statistics")
     try:
         lf = _load_plan(polars_serializable_object_io)
         schema_stats = calculate_schema_logic(lf, flowfile_logger=flowfile_logger)
-        flowfile_logger.info("schema_stats", schema_stats)
         queue.put(schema_stats)
-        flowfile_logger.info("Schema calculation completed successfully")
         with progress.get_lock():
             progress.value = 100
     except BaseException as e:
@@ -704,7 +701,7 @@ def calculate_number_of_records(
     **kwargs,
 ):
     flowfile_logger = get_worker_logger(flowfile_flow_id, -1)
-    flowfile_logger.info("Starting number of records calculation")
+    flowfile_logger.debug("Counting the rows")
     polars_serializable_object_io = io.BytesIO(polars_serializable_object)
     try:
         lf = _load_plan(polars_serializable_object_io)
@@ -733,7 +730,7 @@ def execute_write_method(
     compression: str = None,
     flowfile_logger: Logger = None,
 ):
-    flowfile_logger.info("executing write method")
+    flowfile_logger.debug("Executing the write method")
     if data_type == "csv":
         logger.info("Writing as csv file")
         if write_mode == "append":
@@ -769,12 +766,11 @@ def write_to_database(
     from flowfile_worker.external_sources.sql_source.main import write_df_to_database
 
     flowfile_logger = get_worker_logger(flowfile_flow_id, flowfile_node_id)
-    flowfile_logger.info(f"Starting write operation to: {database_write_settings.table_name}")
     df = geometry_as_text(read_plan(polars_serializable_object)).collect()
-    flowfile_logger.info(f"Starting to write {len(df)} records")
+    flowfile_logger.info(f"Writing {len(df):,} rows to table {database_write_settings.table_name}")
     try:
         write_df_to_database(df, database_write_settings)
-        flowfile_logger.info("Write operation completed successfully")
+        flowfile_logger.info(f"Wrote {len(df):,} rows")
         with progress.get_lock():
             progress.value = 100
     except BaseException as e:
@@ -812,14 +808,14 @@ def write_to_cloud_storage(
     from flowfile_worker.external_sources.s3_source.main import write_df_to_cloud
 
     flowfile_logger = get_worker_logger(flowfile_flow_id, flowfile_node_id)
-    flowfile_logger.info(f"Starting write operation to: {cloud_write_settings.write_settings.resource_path}")
     df = read_plan(polars_serializable_object)
     if cloud_write_settings.write_settings.file_format == "csv":
         df = geometry_as_text(df)
-    flowfile_logger.info(f"Starting to sync the data to cloud, execution plan: \n" f"{df.explain(format='plain')}")
+    path = cloud_write_settings.write_settings.resource_path
+    flowfile_logger.info(f"Plan of the write to {path}:\n{df.explain(format='plain')}")
     try:
         write_df_to_cloud(df, cloud_write_settings, flowfile_logger)
-        flowfile_logger.info("Write operation completed successfully")
+        flowfile_logger.info(f"Wrote {path}")
         with progress.get_lock():
             progress.value = 100
     except BaseException as e:
@@ -879,20 +875,18 @@ def write_output(
     flowfile_node_id: int | str = -1,
 ):
     flowfile_logger = get_worker_logger(flowfile_flow_id, flowfile_node_id)
-    flowfile_logger.info(f"Starting write operation to: {path}")
     try:
         df = read_plan(polars_serializable_object)
         if data_type in ("csv", "excel"):
             df = geometry_as_text(df)
-        if isinstance(df, pl.LazyFrame):
-            flowfile_logger.info(f'Execution plan explanation:\n{df.explain(format="plain")}')
-        flowfile_logger.info("Successfully deserialized dataframe")
+        plan = f' with this plan:\n{df.explain(format="plain")}' if isinstance(df, pl.LazyFrame) else ""
+        flowfile_logger.info(f"Writing to {path}{plan}")
         if data_type == "excel":
             from shared.excel_writer import write_excel_output
 
             frame = df.collect() if isinstance(df, pl.LazyFrame) else df
             write_excel_output(frame, path=path, sheet_name=sheet_name, write_mode=write_mode)
-            flowfile_logger.info(f"Number of records written: {frame.height}")
+            flowfile_logger.info(f"Wrote {frame.height:,} rows")
             with progress.get_lock():
                 progress.value = 100
             return
@@ -903,7 +897,7 @@ def write_output(
         if os.path.exists(path) and write_mode == "create":
             raise Exception("File already exists")
         if has_sink_method and write_method != "append":
-            flowfile_logger.info(f"Using sink method: {sink_method_str}")
+            flowfile_logger.debug(f"Using sink method: {sink_method_str}")
             write_method = getattr(df, "sink_" + data_type)
         elif not has_sink_method:
             if isinstance(df, pl.LazyFrame):
@@ -927,7 +921,7 @@ def write_output(
             number_of_records_written = (
                 df.select(pl.len()).collect()[0, 0] if isinstance(df, pl.LazyFrame) else df.height
             )
-            flowfile_logger.info(f"Number of records written: {number_of_records_written}")
+            flowfile_logger.info(f"Wrote {number_of_records_written:,} rows")
         else:
             raise Exception("Write method not found")
         with progress.get_lock():
@@ -955,7 +949,7 @@ def write_parquet(
     a Polars-version-independent parquet file at *output_path*.
     """
     flowfile_logger = get_worker_logger(flowfile_flow_id, flowfile_node_id)
-    flowfile_logger.info(f"Starting write_parquet operation to: {output_path}")
+    flowfile_logger.info(f"Writing parquet to {output_path}")
     try:
         lf = read_plan(polars_serializable_object)
         df = lf.collect()
@@ -964,11 +958,11 @@ def write_parquet(
         # fsync so another process reads the whole file; "rb+" since Windows can't fsync a read-only fd.
         with open(output_path, "rb+") as f:
             os.fsync(f.fileno())
-        flowfile_logger.info(f"write_parquet completed: {len(df)} records written to {output_path}")
+        flowfile_logger.info(f"Wrote {len(df):,} rows")
         with progress.get_lock():
             progress.value = 100
     except BaseException as e:
-        flowfile_logger.error(f"Error during write_parquet operation: {str(e)}")
+        flowfile_logger.error(f"Error during the parquet write: {str(e)}")
         record_task_failure(error_message, progress, e, limit=1024)
         if not isinstance(e, Exception):
             raise
@@ -1009,7 +1003,7 @@ def write_delta(
 
         output_path = _delta_target(output_path, table_name, storage_payload)
         catalog_table = f" (catalog table {table_id})" if table_id is not None else ""
-        flowfile_logger.info(f"Starting write_delta operation to: {output_path}{catalog_table}")
+        flowfile_logger.info(f"Writing the Delta table at {output_path}{catalog_table}")
         storage_options = _resolve_storage_options(storage_payload)
         lf = read_plan(polars_serializable_object)
         _log_plan(flowfile_logger, lf, "collecting every row to write the Delta table")
@@ -1025,7 +1019,7 @@ def write_delta(
 
         if not wrote:
             queue.put(models.DeltaSkipReport(skipped=True).model_dump(exclude_unset=True))
-            flowfile_logger.info(f"write_delta skipped (no-op) for {output_path}")
+            flowfile_logger.info("Nothing to write: the table is left as it was")
             with progress.get_lock():
                 progress.value = 100
             return
@@ -1052,11 +1046,11 @@ def write_delta(
                 size_bytes=size_bytes,
             ).model_dump(by_alias=True)
         )
-        flowfile_logger.info(f"write_delta completed: {df.height} records written to {output_path}")
+        flowfile_logger.info(f"Wrote {df.height:,} rows")
         with progress.get_lock():
             progress.value = 100
     except BaseException as e:
-        flowfile_logger.error(f"Error during write_delta operation: {str(e)}")
+        flowfile_logger.error(f"Error during the Delta write: {str(e)}")
         record_task_failure(error_message, progress, e, limit=1024)
         if not isinstance(e, Exception):
             raise
@@ -1100,7 +1094,7 @@ def merge_delta(
 
         output_path = _delta_target(output_path, table_name, storage_payload)
         catalog_table = f" (catalog table {table_id})" if table_id is not None else ""
-        flowfile_logger.info(f"Starting merge_delta ({merge_mode}) to: {output_path}{catalog_table}")
+        flowfile_logger.info(f"Merging into the Delta table at {output_path}{catalog_table} ({merge_mode})")
         storage_options = _resolve_storage_options(storage_payload)
         lf = read_plan(polars_serializable_object)
         _log_plan(flowfile_logger, lf, "collecting every row to write the Delta table")
@@ -1117,7 +1111,7 @@ def merge_delta(
 
         if not wrote:
             queue.put(models.DeltaSkipReport(skipped=True).model_dump(exclude_unset=True))
-            flowfile_logger.info(f"merge_delta skipped (no-op) for {output_path}")
+            flowfile_logger.info("Nothing to merge: the table is left as it was")
             with progress.get_lock():
                 progress.value = 100
             return
@@ -1137,11 +1131,11 @@ def merge_delta(
                 size_bytes=size_bytes,
             ).model_dump(by_alias=True)
         )
-        flowfile_logger.info(f"merge_delta ({merge_mode}) completed: {row_count} rows in {output_path}")
+        flowfile_logger.info(f"Applied {df.height:,} input rows ({merge_mode}); the table now holds {row_count:,}")
         with progress.get_lock():
             progress.value = 100
     except BaseException as e:
-        flowfile_logger.error(f"Error during merge_delta operation: {str(e)}")
+        flowfile_logger.error(f"Error during the Delta merge: {str(e)}")
         record_task_failure(error_message, progress, e, limit=1024)
         if not isinstance(e, Exception):
             raise
@@ -1189,7 +1183,7 @@ def scd2_delta(
 
         output_path = _delta_target(output_path, table_name, storage_payload)
         catalog_table = f" (catalog table {table_id})" if table_id is not None else ""
-        flowfile_logger.info(f"Starting scd2_delta to: {output_path}{catalog_table}")
+        flowfile_logger.info(f"Writing the history (SCD2) table at {output_path}{catalog_table}")
         storage_options = _resolve_storage_options(storage_payload)
         lf = read_plan(polars_serializable_object)
         _log_plan(flowfile_logger, lf, "collecting every row to write the Delta table")
@@ -1213,7 +1207,7 @@ def scd2_delta(
         if result.skipped:
             # The version rides along even on a skip: core reads the unchanged table back at it.
             queue.put(models.DeltaSkipReport(skipped=True, version=result.version).model_dump(exclude_unset=True))
-            flowfile_logger.info(f"scd2_delta skipped (nothing changed) for {output_path}")
+            flowfile_logger.info("Nothing changed: the table is left as it was")
             with progress.get_lock():
                 progress.value = 100
             return
@@ -1242,13 +1236,13 @@ def scd2_delta(
             ).model_dump(by_alias=True)
         )
         flowfile_logger.info(
-            f"scd2_delta completed: +{result.rows_inserted} inserted, {result.rows_closed} closed "
-            f"({result.rows_current} current of {result.rows_total} total rows) in {output_path}"
+            f"Inserted {result.rows_inserted:,} rows and closed {result.rows_closed:,}; "
+            f"{result.rows_current:,} of {result.rows_total:,} rows are current"
         )
         with progress.get_lock():
             progress.value = 100
     except BaseException as e:
-        flowfile_logger.error(f"Error during scd2_delta operation: {str(e)}")
+        flowfile_logger.error(f"Error during the SCD2 write: {str(e)}")
         record_task_failure(error_message, progress, e, limit=1024)
         if not isinstance(e, Exception):
             raise
@@ -1693,7 +1687,7 @@ def generic_task(
     **kwargs,
 ):
     flowfile_logger = get_worker_logger(flowfile_flow_id, flowfile_node_id)
-    flowfile_logger.info("Starting generic task")
+    flowfile_logger.debug("Starting the task")
     number_of_records: int | None = None
     if "logger" in inspect.signature(func).parameters:
         # Opt-in: lets a reader report what it did into the flow log the user sees.
@@ -1702,7 +1696,7 @@ def generic_task(
         result = func(*args, **kwargs)
         if result is None:
             # Function already wrote to file_path (e.g. Kafka spill_path)
-            flowfile_logger.info("Function returned None — file already written")
+            flowfile_logger.debug("The function wrote its file itself")
         elif isinstance(result, pl.LazyFrame):
             df = result.collect()
             df.write_ipc(file_path)
@@ -1712,7 +1706,6 @@ def generic_task(
             number_of_records = result.height
         else:
             raise Exception("Returned object is not a DataFrame, LazyFrame, or None")
-        flowfile_logger.info("Task completed successfully")
     except BaseException as e:
         flowfile_logger.error(f"Error during task execution: {str(e)}")
         record_task_failure(error_message, progress, e, limit=1024)
@@ -1724,7 +1717,7 @@ def generic_task(
     if number_of_records is None:
         # func wrote the file itself (no in-memory frame); count it from disk.
         number_of_records = lf.select(pl.len()).collect()[0, 0]
-    flowfile_logger.info(f"Number of records processed: {number_of_records}")
+    flowfile_logger.info(f"Read {number_of_records:,} rows")
     # Ride-along row count on element 1; element 0 stays byte-identical to the plan bytes.
     queue.put((lf.serialize(), number_of_records))
     with progress.get_lock():

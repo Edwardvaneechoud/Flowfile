@@ -73,7 +73,7 @@ describe("NODE_DOC_PAGES", () => {
   it("points every entry at a real reference page with a slug anchor", () => {
     for (const [item, target] of entries) {
       expect(target, `${item} -> ${target}`).toMatch(
-        /^(input|transform|combine|aggregate|ml|output)\.html#[a-z0-9]+(-[a-z0-9]+)*$/,
+        /^(input|transform|combine|aggregate|spatial|ml|output)\.html#[a-z0-9]+(-[a-z0-9]+)*$/,
       );
     }
   });
@@ -83,11 +83,11 @@ describe("NODE_DOC_PAGES", () => {
     expect(new Set(targets).size).toBe(targets.length);
   });
 
-  // 51 node templates ship in flowfile_core/configs/node_store/nodes.py; two are not in
+  // 57 node templates ship in flowfile_core/configs/node_store/nodes.py; two are not in
   // the palette and have no docs section - external_source (prod_ready: false) and
   // polars_lazy_frame (dict-only). Every other node type is documented.
   it("covers every palette node type", () => {
-    expect(entries).toHaveLength(49);
+    expect(entries).toHaveLength(59);
   });
 });
 

@@ -59,6 +59,9 @@ class LocalProvider(LiteLLMProvider):
         super().__init__(model, **kwargs)
         self.may_start = may_start
 
+    def _stream_tells_usage(self) -> bool:
+        return True
+
     async def _ensure_ready(self) -> None:
         """Boot the local server (if needed) and point this provider at it.
 

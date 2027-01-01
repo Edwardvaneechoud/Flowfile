@@ -40,6 +40,7 @@ from flowfile_core.ai import call as ai_call
 from flowfile_core.ai import record, semantic_draft
 from flowfile_core.ai.context.catalog import Offered, _offered, candidate_tables
 from flowfile_core.ai.json_payload import parse_json_payload
+from flowfile_core.ai.memory import Memory
 from flowfile_core.ai.providers.base import Message
 from flowfile_core.ai.providers.local import is_on_device
 from flowfile_core.assistant import ask
@@ -191,13 +192,13 @@ async def pick(
     user_id: int,
     usage: dict[str, int],
     calls: list[str],
-    turns: Sequence[ask.Turn] = (),
+    turns: Memory | None = None,
 ) -> Picked:
     """The model's pick of the menu's tables for ``question``, through :func:`call.ask_json` with its one repair round;
     nothing picked when the answer taken still does not pass. ``turns``, the chat's turns that may go
     (:func:`ask.turns_to_send`), go before the question as ``## The chat so far``. Each call is named ``find`` in
     ``calls`` and counted in ``usage``."""
-    parts = (menu_text(offered), ask.chat_so_far(turns), f"## Question\n{question}")
+    parts = (menu_text(offered), ask.chat_so_far(turns) if turns else "", f"## Question\n{question}")
     messages = [
         Message(role="system", content=system_prompt()),
         Message(role="user", content="\n".join(part for part in parts if part)),

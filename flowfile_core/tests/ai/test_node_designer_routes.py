@@ -725,3 +725,25 @@ def test_a_kernel_node_without_packages_is_told_it_needs_a_kernel(client, model)
     data = client.post(URL, json=_body()).json()
 
     assert data["proposal"]["warnings"] == ["This node runs in a kernel. Testing and running it needs a kernel."]
+
+
+def test_the_last_tests_error_reaches_the_model_whole_only_where_values_may_go(client, model) -> None:
+    error = "x" * 5000 + f"\nTypeError: cannot mask {SAMPLE_CELL}"
+    provider = model(*[{"kind": "answer", "message": "ok"}] * 3)
+
+    client.post(URL, json=_body(prompt="the test fails, fix it", test_error=error, send_values=True))
+    client.post(URL, json=_body(prompt="the test fails, fix it", test_error=error))
+    client.post(URL, json=_body(prompt="the test fails, fix it"))
+
+    shown, hidden, none = (str(messages[-1].content) for messages in provider.calls)
+    assert f"## The last test failed\n" in shown and f"TypeError: cannot mask {SAMPLE_CELL}" in shown
+    assert "x" * 4000 not in shown
+    assert "The run failed with TypeError" in hidden and SAMPLE_CELL not in hidden
+    assert "## The last test failed" not in none
+    # what to do with the error goes under the error, so only on a turn that carries one
+    told = node_designer_routes.LAST_TEST_FAILED
+    assert shown.index("cannot mask") < shown.index(told) < shown.index("## Request") and told in hidden
+    assert "find the line of `process`" not in none and "only when the error comes from them" not in none
+    for messages in provider.calls:
+        assert "find the line of `process`" not in str(messages[0].content)
+    assert "find the line of `process`" in told and "only when the error comes from them and not from `process`" in told

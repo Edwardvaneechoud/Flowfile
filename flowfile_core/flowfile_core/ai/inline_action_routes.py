@@ -238,6 +238,7 @@ async def inline_action(
         local=local,
         send_values=values,
         kept_columns=kept,
+        whole_lists=body.action == "regenerate_code",
     )
 
     node_label = getattr(node, "name", None) or node_type or f"node-{body.node_id}"

@@ -20,6 +20,7 @@ import AiAvatar from "./AiAvatar.vue";
 import AiThinkingDots from "./AiThinkingDots.vue";
 import type { GraphDiffPayload } from "./aiDiffTypes";
 import { agentWords } from "./agentWords";
+import type { ChangeOutcome } from "./changeOutcome";
 import { isAgentEventHidden } from "./argSummary";
 import { answerStep } from "./answerStep";
 import { runProgress, workingLine } from "./agentProgress";
@@ -68,11 +69,17 @@ const RUN_ENDS: ReadonlySet<string> = new Set(["complete", "awaiting_user_input"
 // What the chat keeps of the run's ending, whether or not its events are here.
 const keptEnd = computed(() => props.ending ?? props.kept ?? null);
 const withdrawn = computed(() => props.withdrawn || keptEnd.value?.agentWithdrawn === true);
+// The store's line between two runs; it opens a card that already shows where the run begins.
+const isBoundary = ({ kind, payload }: AgentEvent): boolean =>
+  kind === "info" && payload?.message === "── new agent run ──";
 // `started` only opens the card; the path it names shows in the working line below. A run taken
 // back says so in its own line instead of its ending.
 const shownEvents = computed(() =>
   props.events.filter(
-    (event) => event.kind !== "started" && !(withdrawn.value && RUN_ENDS.has(event.kind)),
+    (event, index) =>
+      event.kind !== "started" &&
+      !(index === 0 && isBoundary(event)) &&
+      !(withdrawn.value && RUN_ENDS.has(event.kind)),
   ),
 );
 const progress = computed(() => runProgress(props.events));
@@ -148,14 +155,36 @@ const entries = computed(() => {
 });
 
 // What became of the run's change: the mark the chat keeps with its ending, else an accept this session.
-const changeOf = (diffId: string | null): "accepted" | "rejected" | null => {
+const changeOf = (diffId: string | null): "accepted" | "rejected" | "undone" | null => {
   if (!diffId) return null;
+  if (diffStore.undoneDiffIds?.includes(diffId)) return "undone";
   const kept = keptEnd.value;
   if (kept?.agentDiffId === diffId && kept.agentChange) return kept.agentChange;
   return diffStore.acceptedDiffIds.includes(diffId) ? "accepted" : null;
 };
 const accepted = (diffId: string | null) =>
   changeOf(diffId) === "accepted" ? ("accepted" as const) : null;
+// The run's own change: decided, taken back, replaced, lost, or null while it waits for review.
+const runDiffId = computed<string | null>(() => {
+  const id = completed.value ? completed.value.diff_id : keptEnd.value?.agentDiffId;
+  return typeof id === "string" ? id : null;
+});
+const outcome = computed<ChangeOutcome | null>(() => {
+  const diffId = runDiffId.value;
+  if (diffId === null) return null;
+  const change = changeOf(diffId);
+  if (change) return change;
+  if (diffStore.replacedDiffIds?.includes(diffId)) return "replaced";
+  const waiting = diffStore.waitingDiffs;
+  return waiting && !waiting.some((diff) => diff.diff_id === diffId) ? "gone" : null;
+});
+// With its events gone a run shows no ending, so what differs from Accepted says so in a line.
+const keptOutcomeLine = computed<string>(() => {
+  if (props.events.length > 0 || withdrawn.value) return "";
+  if (outcome.value === "undone") return "The change was undone.";
+  return outcome.value === "replaced" ? "Replaced by a newer change" : "";
+});
+
 // Where the answer to a question about the data shows: before the change is in the flow, and when
 // the step it ends on cannot be told (a run kept from before its change was marked).
 const ANSWER_PENDING = "Accept the change to see the answer.";
@@ -244,8 +273,10 @@ const answer = computed<{ line: string } | { step: number } | null>(() => {
     : (kept?.agentDiffId ?? null);
   const staged = end ? typeof end.op_count === "number" && end.op_count > 0 : diffId !== null;
   if (!staged || diffId === null) return null;
-  if (diffStore.currentDiff?.diff_id === diffId) return { line: ANSWER_PENDING };
+  const isWaiting = diffStore.waitingDiffs?.some((waiting) => waiting.diff_id === diffId);
+  if (isWaiting) return { line: ANSWER_PENDING };
   const change = changeOf(diffId);
+  if (outcome.value === "replaced" || change === "undone") return null;
   if (change === "rejected" || (!end && change === null)) return null;
   const diff = end?.diff_payload as Partial<GraphDiffPayload> | null | undefined;
   const keptStep = kept?.agentDiffId === diffId ? kept.agentAnswerStep : undefined;
@@ -338,6 +369,7 @@ const startedAtTooltip = computed<string>(() => {
         :key="item.key"
         :event="item.event"
         :words-shown="item.repeated"
+        :outcome="outcome"
       />
       <template v-if="entries.log.length" #meta>
         <AiAgentEvent
@@ -353,6 +385,9 @@ const startedAtTooltip = computed<string>(() => {
       </div>
       <p v-else-if="shownFallback" class="ai-agent-run__fallback" data-testid="agent-run-fallback">
         {{ shownFallback }}
+      </p>
+      <p v-if="keptOutcomeLine" class="ai-agent-run__hint" data-testid="agent-run-outcome">
+        {{ keptOutcomeLine }}
       </p>
       <p v-if="withdrawn" class="ai-agent-run__hint" data-testid="agent-run-withdrawn">
         {{ WITHDRAWN }}
@@ -403,7 +438,7 @@ const startedAtTooltip = computed<string>(() => {
 
 <style scoped>
 /* Refined card matching the assistant message bubble: white surface,
-   1px border, soft elevation, 10px radius. The previous purple left
+   1px border, soft elevation, 10px radius. The previous coloured left
    stripe competed with the inner-event accents, so we drop it. */
 .ai-agent-run {
   padding: 10px 14px;

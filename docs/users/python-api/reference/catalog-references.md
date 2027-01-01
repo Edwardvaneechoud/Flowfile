@@ -178,9 +178,9 @@ run = ff.RunFlow(clean, orders=orders)
 
 Return every flow registered under this schema that the current user may use.
 
-#### `register_flow(flow_or_frame, *, name, overwrite=False) -> FlowRef`
+#### `register_flow(flow_or_frame, *, name, overwrite=False, description=None) -> FlowRef`
 
-Convenience for [`ff.register_flow(flow_or_frame, name=name, schema=self, overwrite=overwrite)`](native-nodes.md#register_flow): saves the flow as a YAML file, registers it under this schema when called, and returns its `FlowRef`. Re-running the same script reuses the registration.
+Convenience for [`ff.register_flow(flow_or_frame, name=name, schema=self, overwrite=overwrite, description=description)`](native-nodes.md#register_flow): saves the flow as a YAML file, registers it under this schema when called, and returns its `FlowRef`. Re-running the same script reuses the registration.
 
 ```python
 child = ff.create_flow_graph()

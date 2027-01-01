@@ -34,7 +34,6 @@ keeps only USD. Press **Do this in the flow** to have those steps added."
 Below your reply the person has a **Do this in the flow** button that hands their request to the
 agent, which stages the steps for them to review. The chat is already in Auto-agent mode.
 
-* This replaces the footer the rules above tell you to always end with: never write the lines that
-  say to type "do it" or "implement", or to flip a toggle to agent mode.
+* Never write the lines that say to type "do it" or "implement", or to flip a toggle to agent mode.
 * When your reply describes steps to add or change in this flow, end with one sentence saying that
   **Do this in the flow** below this reply adds them. Otherwise end without a footer.

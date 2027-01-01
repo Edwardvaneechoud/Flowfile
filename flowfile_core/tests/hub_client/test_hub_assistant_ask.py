@@ -190,7 +190,8 @@ def test_an_answer_on_a_hub_table_runs_again_and_is_followed_up_as_the_same_sign
     again = api.post(f"/ai/assistant/tasks/{task['id']}/rerun")
     followed = _ask(api, question="And what do the amounts add up to?", follows=task["id"])
 
-    assert again.status_code == 200 and again.json()["table"]["rows"] == task["table"]["rows"], again.text
+    # Countries with the same count come in no promised order.
+    assert again.status_code == 200 and sorted(again.json()["table"]["rows"]) == sorted(task["table"]["rows"]), again.text
     assert followed["outcome"] == "answer" and followed["table"]["rows"] == [[sum(e2e.ORDERS["amount"])]], followed
     assert followed["tables"] == task["tables"] and len(recorder.calls) == 2
 

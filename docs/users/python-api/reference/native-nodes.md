@@ -174,6 +174,16 @@ A `Parameter` passed as an argument to an expression method, such as `clip(p)`, 
 !!! note "Pass a frame after a merge"
     Joining frames from two graphs, or a native node over them, merges them into a new graph object. An older `FlowGraph` handle no longer holds the nodes. Pass a frame to the parameter helpers, or re-read `frame.flow_graph`.
 
+## Flow description
+
+```python
+ff.set_flow_description(flow: FlowGraph | FlowFrame, text: str) -> None
+```
+
+Sets the flow's [description](../../visual-editor/building-flows.md#describe-a-flow): Markdown of at most 10,000 characters, whose first paragraph is the summary that catalog lists and the AI use. `""` clears it. Read it back from `frame.flow_graph.flow_settings.description`, which is `None` when it was never set.
+
+The call only changes the graph; saving or registering the flow stores the text. Joining frames from two graphs keeps the first description that is not empty.
+
 ## Catalog navigation
 
 Registered flows are reached through the same catalog handles as tables. Each call looks the name up immediately and raises when it is missing:
@@ -221,12 +231,15 @@ ff.register_flow(
     name: str,
     schema: SchemaReference | None = None,
     overwrite: bool = False,
+    description: str | None = None,
 ) -> FlowRef
 ```
 
 Saves the flow as a YAML file and registers it in the catalog **when it is called**, then returns a [`FlowRef`](#flowref-and-flow_ref). `schema` defaults to the `General > Python Editor` schema. The graph is laid out first so it opens cleanly on the canvas; the file lands in the Python-editor flows folder (`~/.flowfile/flows/python_editor_flows/` by default), and the graph's `flow_settings.path` points at it afterwards.
 
 Re-running a script is idempotent: an existing registration with the same name in the same schema whose file is in that folder is rewritten in place and keeps its id and uuid. A same-name registration whose file is elsewhere (a flow saved from the designer) raises `NativeNodeError`; `overwrite=True` writes over that file instead.
+
+`description` sets the flow's description first, as [`set_flow_description`](#flow-description) does. With `None` the flow keeps its own, or, when it never had one, the text the catalog already holds.
 
 ## `FlowRef` and `flow_ref`
 
@@ -593,6 +606,7 @@ big_orders = orders.polars_code(high_value)
 - A sync holds more: every source except literal data (`from_dict`, `from_raw_data`, `FlowInput`), every custom node, `fuzzy_join`, `random_split`, `pivot`, a first-row `dynamic_rename`, `data_cleansing(remove_null_columns=True)` and SQL that calls a file-reading table function. A held node takes the columns of the canvas node its cell rendered while its settings are unchanged and the canvas knows them, else the columns it declares, a local file's header or a catalog table's registered columns, else none; it never runs and opens no connection.
 - No placed source starts a background schema read, and a source or writer first passes the canvas's path and connection checks (cloud paths; cloud, database and Kafka connections); a refusal raises `NativeNodeError`.
 - Calls that write at build time or run a flow raise `NativeNodeError`: `register_flow`, `RunFlow(<graph>, name=...)`, `custom_nodes.install`, the connection helpers, `open_graph_in_editor` and `run_graph` on the session graph. Placing a custom node class that is neither installed nor already registered in this process raises too, since it would add a node type for the whole process. Getting a kernel manager raises as well, so nothing in a cell reaches Docker.
+- `set_flow_description` raises too, since a sync does not push the description to the canvas.
 - `add_flow_parameter` on the session graph updates an existing parameter instead of failing.
 - `FlowInput` and `to_flow_output` on the session graph accept a port name already in use, so a cell that places the canvas's own subflow ports can run again. Push runs the cells on a fresh graph, where a duplicate name still raises.
 - A lowercase name a cell binds to a frame or node it created becomes that node's `node_reference` (the rule above; reserved names such as `ff`, `pl` and `main` are skipped).

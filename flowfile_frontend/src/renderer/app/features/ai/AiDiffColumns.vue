@@ -1,5 +1,6 @@
 <script setup lang="ts">
-// What one staged step does to its columns: the difference first, the whole list on request.
+// What one staged step does to its columns: the difference first, the whole list on request; nothing
+// when its columns were not predicted.
 import { computed, ref } from "vue";
 
 import type { StagedSchemaColumn } from "./aiDiffTypes";
@@ -29,10 +30,8 @@ const typeOf = (dataType: string | null): string => describeDataType(dataType) |
 </script>
 
 <template>
-  <div class="ai-diff-columns" data-testid="ai-diff-columns">
-    <p v-if="columns.length === 0" class="ai-diff-columns__unknown">No predicted output</p>
-
-    <template v-else-if="change && changed">
+  <div v-if="columns.length > 0" class="ai-diff-columns" data-testid="ai-diff-columns">
+    <template v-if="change && changed">
       <div v-if="change.added.length > 0" class="ai-diff-columns__group">
         <span class="ai-diff-columns__label">Adds</span>
         <div
@@ -89,17 +88,15 @@ const typeOf = (dataType: string | null): string => describeDataType(dataType) |
       <p v-if="!showAll" class="ai-diff-columns__note">{{ namesPreview(columns) }}</p>
     </template>
 
-    <template v-if="columns.length > 0">
-      <button type="button" class="ai-diff-columns__toggle" @click="showAll = !showAll">
-        {{ showAll ? "Hide columns" : "Show all columns" }}
-      </button>
-      <div v-if="showAll" class="ai-diff-columns__all" data-testid="ai-diff-all-columns">
-        <div v-for="col in columns" :key="col.name" class="ai-diff-columns__row">
-          <span class="ai-diff-columns__name">{{ col.name }}</span>
-          <span class="ai-diff-columns__type">{{ typeOf(col.data_type) }}</span>
-        </div>
+    <button type="button" class="ai-diff-columns__toggle" @click="showAll = !showAll">
+      {{ showAll ? "Hide columns" : "Show all columns" }}
+    </button>
+    <div v-if="showAll" class="ai-diff-columns__all" data-testid="ai-diff-all-columns">
+      <div v-for="col in columns" :key="col.name" class="ai-diff-columns__row">
+        <span class="ai-diff-columns__name">{{ col.name }}</span>
+        <span class="ai-diff-columns__type">{{ typeOf(col.data_type) }}</span>
       </div>
-    </template>
+    </div>
   </div>
 </template>
 
@@ -151,18 +148,12 @@ const typeOf = (dataType: string | null): string => describeDataType(dataType) |
 }
 
 .ai-diff-columns__line,
-.ai-diff-columns__note,
-.ai-diff-columns__unknown {
+.ai-diff-columns__note {
   margin: 0;
   color: var(--color-text-secondary, #4a5560);
 }
 
 .ai-diff-columns__note {
-  color: var(--color-text-muted, #6a737d);
-}
-
-.ai-diff-columns__unknown {
-  font-style: italic;
   color: var(--color-text-muted, #6a737d);
 }
 

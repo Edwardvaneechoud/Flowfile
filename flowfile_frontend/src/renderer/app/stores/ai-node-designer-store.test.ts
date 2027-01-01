@@ -16,7 +16,7 @@ const mocks = vi.hoisted(() => ({
     messages: { id: number; role: string; content: string; [key: string]: unknown }[];
     chatCleared: number;
     appendMessages: (...turns: Record<string, unknown>[]) => unknown[];
-    nodeTurns: (limit: number) => { role: string; content: string }[];
+    nodeTurns: () => { role: string; content: string }[];
   },
   tables: null as unknown as { value: unknown[] },
   openNewNode: vi.fn(),
@@ -55,10 +55,9 @@ function fakeChat() {
       for (const turn of turns) chat.messages.push({ ...turn, id: ++id } as never);
       return chat.messages.slice(-turns.length);
     },
-    nodeTurns: (limit: number) =>
+    nodeTurns: () =>
       chat.messages
         .filter((m) => !m.pending && m.content.trim() && m.wireContent !== "")
-        .slice(-limit)
         .map((m) => ({ role: m.role, content: m.content })),
   });
   return chat;
@@ -605,6 +604,54 @@ describe("test settings", () => {
     expect(designer.previewValues.options).toEqual({ column: "code", name_column: "name" });
     expect(await ai.undo()).toBe(true);
     expect(designer.previewValues.options).toEqual({ column: "code" });
+  });
+});
+
+describe("the last Run test's error", () => {
+  const ran = (over: object) => ({
+    success: false,
+    outputs: [],
+    logs: [],
+    error: "column 'iban' not found",
+    error_kind: "runtime",
+    traceback: "Traceback\n  line 9",
+    duration_ms: 1,
+    executed_in: "worker",
+    ...over,
+  });
+  const run = (result: object | null, error: string | null = null) => {
+    const designer = useNodeDesignerStore();
+    designer.dryRun.running = true;
+    designer.dryRun.result = result as never;
+    designer.dryRun.error = error;
+    designer.dryRun.running = false;
+  };
+
+  it("goes with a turn until the test passes or the draft changes", async () => {
+    seed();
+    mocks.nodeDesignTurn.mockImplementation(async (body) => reply(body, {}));
+    const ai = useAiNodeDesignerStore();
+    await ai.send("mask the iban");
+    expect(lastBody()).not.toHaveProperty("test_error");
+
+    run(ran({}));
+    await ai.send("the test fails, fix it");
+    expect(lastBody().test_error).toBe("column 'iban' not found\nTraceback\n  line 9");
+
+    run(ran({ error: "x".repeat(5000) }));
+    await ai.send("fix it");
+    expect(lastBody().test_error).toHaveLength(4000);
+
+    run(ran({ success: true, error: null, traceback: null }));
+    await ai.send("and now?");
+    expect(lastBody()).not.toHaveProperty("test_error");
+
+    run(null, "Dry run failed");
+    await ai.send("fix it");
+    expect(lastBody().test_error).toBe("Dry run failed");
+    useNodeDesignerStore().designerState.node_name = "Another name";
+    await ai.send("fix it");
+    expect(lastBody()).not.toHaveProperty("test_error");
   });
 });
 

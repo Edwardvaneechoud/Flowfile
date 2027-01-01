@@ -46,7 +46,11 @@ In the node, the credential references a stored secret by name ([Secrets](../vis
 - `page` — page-number paging (`page_param`, `start_page`, `page_size`).
 - `cursor` — cursor / next-token paging (`cursor_param`, `cursor_response_path`, `initial_cursor`, `cursor_request_location`).
 
-Safety caps `max_pages` (default 1000), `max_records`, and `page_delay_seconds` bound the paging loop.
+![The Pagination section with Type set to Cursor (next-page token): Token location is Response body, Token path is cursor, Send as is Query parameter and Parameter name is cursor. The line below reads: sent as cursor=‹token› in the URL.](../../assets/images/guides/nodes/rest-api-pagination.png){ width="594" }
+
+`max_pages` (default 1000), `max_records` and `page_delay_seconds` limit the paging. In the node they are under **Advanced**.
+
+![The Advanced section unfolded: Max pages 1000, Max records unlimited, Wait between pages 0, Timeout 30 seconds, Max retries 3, and an empty Initial token.](../../assets/images/guides/nodes/rest-api-advanced.png){ width="594" }
 
 #### Cursor paging
 
@@ -87,6 +91,12 @@ In the node: set **Method** to `POST`, set the **Type** under **Pagination** to 
 Cursor paging needs a cursor path; a run without one stops before the first request. In the node, **Test request** shows the response as a tree: click a value to use it as the next-page token, or pick one of the paths listed under the field (that list includes the last record's id, for keyset APIs).
 
 ![After a test request: the response tree with the list feed, 25 records, marked as used as rows, the value cursor below it, Record path set to feed, and under Pagination the line "Next-page token found at cursor" with the button Read all pages.](../../assets/images/guides/nodes/rest-api-records.png){ width="594" }
+
+### Columns
+
+Nested objects are flattened into dotted column names. The **Columns** list groups them by the parts of their names: `post.author.handle` and `post.author.did` sit under `post`, then `author`. **Unfold all** and **Fold all** change the list only, never the output.
+
+![The Columns list of 537 columns with the group post unfolded to uri, cid and the group author, which is unfolded to did, handle, displayName and avatar; folded groups such as associated show their number of columns.](../../assets/images/guides/nodes/rest-api-columns.png){ width="594" }
 
 ### Debugging a request
 

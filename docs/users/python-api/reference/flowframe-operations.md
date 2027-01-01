@@ -123,6 +123,31 @@ df = df.unique(subset=["product_id"])
 
 The result is a new table with the columns `ancestor`, `descendant`, `level`, `quantity` and `is_leaf`, plus `parent`, `quantity_per` and `path` for `"paths"`; the input's other columns are not carried through. `top_level_only=True` explodes only the items that never appear as a child, `include_self=True` adds a level-0 row from each exploded item to itself (only the top-level ones with `top_level_only=True`), and `max_depth` stops after that many levels. A cycle or a null quantity raises a `ComputeError` when the result is collected, not when the method is called.
 
+## Spatial
+
+These methods are the Python form of the [Spatial nodes](../../visual-editor/nodes/spatial.md), which describe geometry columns, coordinate systems and units. They need the `geo` extra: `pip install "flowfile[geo]"`.
+
+| Method | Result |
+|---|---|
+| `geo_create_points(x, y)` | Adds a point column. `x` is the longitude and `y` the latitude; `crs` is their coordinate system, `"EPSG:4326"` by default. |
+| `geo_buffer(geometry, distance)` | Adds a polygon around each shape. A negative `distance` shrinks a polygon. With `unit="crs"`, `calculation_crs` names another coordinate system to measure in. |
+| `geo_spatial_info(geometry, measures)` | Adds a `<geometry>_<measure>` column per measure: `"area"`, `"length"`, `"centroid"`, `"bounding_box"` or `"point_count"`. The area is in `unit` squared. |
+| `geo_distance(from_geometry, to_geometry)` | Adds the distance between two geometry columns. |
+| `geo_spatial_match(universe, target_geometry, universe_geometry)` | Returns two frames: the matching pairs, and the rows without a match. `relation` is `"intersects"` (the default), `"contains"`, `"within"` or `"touches"`. |
+| `geo_find_nearest(universe, target_geometry, universe_geometry)` | Returns two frames: the closest `universe` rows per row, with a `distance` and a `nearest_rank` column, and the rows without a match. `number_of_matches` and `max_distance` limit the matches. |
+| `geo_generalize(geometry, distance)` | Adds a line or polygon with fewer points, at most `distance` from the points that are left out. A polygon, part or hole up to about twice that across disappears unless `keep_small_parts=True`. |
+| `geo_spatial_process(first_geometry, second_geometry, action)` | Adds a multipolygon made of the polygons in two columns. `action` is `"combine"`, `"intersection"`, `"inverse_intersection"`, `"first_minus_second"` or `"second_minus_first"`. |
+| `geo_build_shapes(point, shape)` | Returns one row per combination of values in `group_by`, with those columns and one shape made of the points. `shape` is `"convex_hull"`, `"polygon"` or `"line"`; the last two need `order_by`. |
+| `geo_make_grid(geometry, cell_size)` | Returns one row per square cell, with its name and shape, over all shapes together. `per_shape=True` gives every row a grid of its own and keeps its columns, and `clip=True` then cuts the cells along the edge of a polygon. |
+
+`geo_buffer()`, `geo_spatial_info()`, `geo_distance()`, `geo_find_nearest()`, `geo_generalize()` and `geo_make_grid()` take a `unit`: `"meters"` (the default, except for `geo_make_grid()`, where it is `"kilometers"`), `"kilometers"`, `"miles"` or `"feet"`, measured over the ground, or `"crs"` for the units of the coordinate system. In `geo_find_nearest()` it applies to `max_distance` as well. See [Units](../../visual-editor/nodes/spatial.md#units).
+
+```python
+--8<-- "docs/examples/spatial_nodes.py:example"
+```
+
+The methods that take two geometry columns need both in the same coordinate system. A `universe` column whose name the frame also has gets the suffix `_right`. `geo_find_nearest()` compares every row with every `universe` row, so it is slow on two large frames.
+
 ## SQL queries
 
 `frame.sql(query)` and `ff.sql(query, ...)` place a [SQL Query node](../../visual-editor/nodes/transform.md#sql-query) and return its output frame. The query uses the Polars SQL dialect and must be a single `SELECT` or `WITH` statement.

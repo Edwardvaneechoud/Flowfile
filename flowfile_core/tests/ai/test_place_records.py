@@ -112,7 +112,7 @@ def test_an_agent_run_writes_one_record_with_its_usage_and_change_and_accepting_
     kept = record.read(_USER.id, complete["record_id"])
     assert (kept["kind"], kept["status"], kept["outcome"]) == ("agent", "done", "proposed")
     assert kept["diff_id"] == complete["diff_id"]
-    assert kept["usage"] == {"calls": 2, "prompt_tokens": 20, "completion_tokens": 10, "total_tokens": 30}
+    assert kept["usage"] == {"calls": 2, "prompt_tokens": 20, "completion_tokens": 10, "total_tokens": 30, "cached_tokens": 0}
     assert kept["request"]["prompt"] == "keep EU" and kept["provider"] == "scripted"
 
     accepted = client.post(f"/ai/diff/{complete['diff_id']}/accept", json={"flow_id": _FLOW_ID})

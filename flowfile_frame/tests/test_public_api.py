@@ -17,6 +17,7 @@ NATIVE_NODE_API = [
     "Parameter",
     "add_flow_parameter",
     "set_flow_parameter",
+    "set_flow_description",
     "GateOperator",
     "ParamType",
     "NodeType",

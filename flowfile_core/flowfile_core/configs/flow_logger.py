@@ -5,6 +5,7 @@ import queue
 import threading
 from pathlib import Path
 
+from flowfile_core.configs.flow_log_format import FlowLogFormatter, node_marker
 from shared.storage_config import storage
 
 _process_safe_queue = queue.Queue(-1)
@@ -23,17 +24,21 @@ class NodeLogger:
     def logger(self) -> logging.Logger:
         return self.flow_logger_parent.logger
 
+    def for_node(self, node_id: str | int) -> "NodeLogger":
+        """The logger of another node of the same flow."""
+        return self.flow_logger_parent.get_node_logger(node_id)
+
     def info(self, msg: str):
-        self.logger.info(f"Node ID: {self.node_id} - {msg}")
+        self.flow_logger_parent.info(msg, node_id=self.node_id)
 
     def error(self, msg: str):
-        self.logger.error(f"Node ID: {self.node_id} - {msg}")
+        self.flow_logger_parent.error(msg, node_id=self.node_id)
 
     def warning(self, msg: str):
-        self.logger.warning(f"Node ID: {self.node_id} - {msg}")
+        self.flow_logger_parent.warning(msg, node_id=self.node_id)
 
     def debug(self, msg: str):
-        self.logger.debug(f"Node ID: {self.node_id} - {msg}")
+        self.flow_logger_parent.debug(msg, node_id=self.node_id)
 
 
 class FlowLogger:
@@ -192,9 +197,9 @@ class FlowLogger:
         log_dir = Path(self.log_file_path).parent
         log_dir.mkdir(exist_ok=True, parents=True)
 
-        file_handler = logging.FileHandler(self.log_file_path)
-        formatter = logging.Formatter("%(asctime)s - %(levelname)s - %(message)s")
-        file_handler.setFormatter(formatter)
+        # A platform's own encoding (cp1252 on Windows) would drop every record holding a character it lacks.
+        file_handler = logging.FileHandler(self.log_file_path, encoding="utf-8", errors="backslashreplace")
+        file_handler.setFormatter(FlowLogFormatter())
         self._logger.addHandler(file_handler)
 
     def clear_log_file(self):
@@ -256,33 +261,23 @@ class FlowLogger:
         """Get a logger for a specific node in this flow"""
         return NodeLogger(node_id, flow_id=self.flow_id, flow_logger_parent=self)
 
-    def info(self, msg: str, extra: dict = None, node_id: str | int = -1):
+    def _log(self, level: int, msg: str, extra: dict | None, node_id: str | int) -> None:
         self.refresh_logger_if_needed()
         if node_id != -1:
-            msg = f"Node ID: {node_id} - {msg}"
-        extra = self.handle_extra_log_info(self.flow_id, extra)
-        self.logger.info(msg, extra=extra)
+            msg = node_marker(node_id) + msg
+        self.logger.log(level, msg, extra=self.handle_extra_log_info(self.flow_id, extra))
+
+    def info(self, msg: str, extra: dict = None, node_id: str | int = -1):
+        self._log(logging.INFO, msg, extra, node_id)
 
     def error(self, msg: str, extra: dict = None, node_id: str | int = -1):
-        self.refresh_logger_if_needed()
-        if node_id != -1:
-            msg = f"Node ID: {node_id} - {msg}"
-        extra = self.handle_extra_log_info(self.flow_id, extra)
-        self.logger.error(msg, extra=extra)
+        self._log(logging.ERROR, msg, extra, node_id)
 
     def warning(self, msg: str, extra: dict = None, node_id: str | int = -1):
-        self.refresh_logger_if_needed()
-        if node_id != -1:
-            msg = f"Node ID: {node_id} - {msg}"
-        extra = self.handle_extra_log_info(self.flow_id, extra)
-        self.logger.warning(msg, extra=extra)
+        self._log(logging.WARNING, msg, extra, node_id)
 
     def debug(self, msg: str, extra: dict = None, node_id: str | int = -1):
-        self.refresh_logger_if_needed()
-        if node_id != -1:
-            msg = f"Node ID: {node_id} - {msg}"
-        extra = self.handle_extra_log_info(self.flow_id, extra)
-        self.logger.debug(msg, extra=extra)
+        self._log(logging.DEBUG, msg, extra, node_id)
 
     def get_log_filepath(self):
         """Get the path to the log file for this flow"""
@@ -380,7 +375,7 @@ def read_log_from_line(log_file_path: Path, start_line: int = 0):
     """Read log file content starting from a specific line"""
     lines = []
     try:
-        with open(log_file_path) as file:
+        with open(log_file_path, encoding="utf-8", errors="replace") as file:
             if start_line > 0:
                 for _ in range(start_line):
                     next(file, None)

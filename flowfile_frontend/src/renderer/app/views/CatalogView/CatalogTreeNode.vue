@@ -220,7 +220,16 @@
           "
         >
           <i class="fa-solid fa-diagram-project flow-icon"></i>
-          <span class="flow-name">{{ flow.name }}</span>
+          <span class="flow-label">
+            <span class="flow-name">{{ flow.name }}</span>
+            <span
+              v-if="flow.summary && searching && flowMatches(flow, rawQuery)"
+              class="flow-summary"
+              :title="flow.summary"
+              data-testid="tree-flow-summary"
+              >{{ flow.summary }}</span
+            >
+          </span>
           <span
             v-if="isHubRow(flow) && flow.latest_version != null"
             class="flow-version"
@@ -444,6 +453,7 @@ import { RUN_OUTCOME_BADGE, runOutcome } from "./runStatus";
 import { isEmptySchema, isSeededSchema } from "./catalogStorageEdit";
 import { useCatalogStore } from "../../stores/catalog-store";
 import {
+  flowMatches,
   namespaceNameMatches,
   normalizeQuery,
   nsKey,
@@ -885,13 +895,29 @@ const totalFlows = computed(() => {
   flex-shrink: 0;
 }
 
-.flow-name {
-  font-size: var(--font-size-sm);
-  color: var(--color-text-primary);
+.flow-label {
+  display: flex;
   flex: 1;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.flow-name,
+.flow-summary {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.flow-name {
+  font-size: var(--font-size-sm);
+  color: var(--color-text-primary);
+}
+
+.flow-summary {
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--color-text-muted);
 }
 
 .flow-version {

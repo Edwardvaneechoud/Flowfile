@@ -14,7 +14,7 @@ When no table on the list can answer the question, reply:
 
 - `## Tables`: one entry per table: its full name, its description when it has one, and its columns with their types. You see names and types only, never rows.
 - `## Question`: the person's question.
-- `## The chat so far` (when present, just before `## Question`): the last turns of the chat the question was asked in, oldest first, one line each. A reply may be left out.
+- `## The chat so far` (when present, just before `## Question`): the chat the question was asked in, oldest first, one line each. Older messages may be left out or cut short, and a reply may be left out.
 
 ## How to choose
 

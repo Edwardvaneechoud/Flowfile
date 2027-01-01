@@ -319,6 +319,7 @@ NON_GRAPH_ROUTES = {
     "/editor/create_flow/",
     "/editor/close_flow/",
     "/editor/rename_flow/",
+    "/editor/flow_description/",
     "/editor/code_to_polars/exported",
     "/editor/code_to_flowframe/exported",
     "/editor/code_to_project/save",
@@ -881,7 +882,7 @@ class TestDirtyState:
         history = api.history()
 
         settings = api.flow_settings()
-        settings["description"] = "changed description"
+        settings["auto_save"] = not settings["auto_save"]
         settings.pop("has_unsaved_changes", None)
         settings.pop("display_name", None)
         assert client.post("/flow_settings", json=settings).status_code == 200

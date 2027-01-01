@@ -75,6 +75,19 @@
           TYPE_LABELS[cell.cellType]
         }}</span>
         <button
+          v-if="aiOffered"
+          type="button"
+          class="nb-act nb-act--ai"
+          :class="{ 'is-on': pres.aiOpen }"
+          :aria-pressed="pres.aiOpen"
+          title="Write, change or explain with AI"
+          aria-label="Write, change or explain with AI"
+          data-testid="nb-cell-ai"
+          @click="toggleAi"
+        >
+          <span class="material-icons" aria-hidden="true">auto_awesome</span>
+        </button>
+        <button
           class="nb-act"
           :disabled="index === 0 || structuralDisabled"
           title="Move up"
@@ -168,12 +181,22 @@
         Code hidden · {{ codeLineCount }} {{ codeLineCount === 1 ? "line" : "lines" }}
       </button>
 
+      <CellAiBar
+        v-if="aiOffered"
+        class="nb-cell-ai"
+        :owner-id="ownerId"
+        :cell="cell"
+        :code-help="codeHelp!"
+        @use="(code: string) => emit('update:code', code)"
+      />
+
       <div class="nb-cell-status">
         <CellStatusBadge
           :runtime="runtime"
           :has-output="cell.cellType === 'python' && !!cell.output"
           :sync-state="syncState"
         />
+        <CellAiFix v-if="aiOffered" :owner-id="ownerId" :cell="cell" />
       </div>
 
       <!-- Output -->
@@ -200,12 +223,16 @@ import { registerCellView, unregisterCellView } from "./editorViews";
 import { setSyncErrorMark, syncErrorLineField, type SyncErrorMark } from "./syncErrorLine";
 import { cellPresentation, toggleCodeCollapsed, toggleOutputCollapsed } from "./cellPresentation";
 import CellActionMenu from "./CellActionMenu.vue";
+import CellAiBar from "./CellAiBar.vue";
+import CellAiFix from "./CellAiFix.vue";
 import CellStatusBadge from "./CellStatusBadge.vue";
 import type { CellRuntime, SyncState } from "./notebookRuntimeState";
 import CellOutput from "../nodes/node-types/elements/pythonScript/CellOutput.vue";
 import { buildNotebookEditorExtensions } from "../nodes/node-types/elements/pythonScript/notebookEditor";
 import { formatExecutionTime } from "../nodes/node-types/elements/pythonScript/notebookDisplay";
 import type { CellType, NotebookCellModel } from "./types";
+import type { CodeHelpContext } from "../../features/ai/code/codeHelp";
+import { useCellAi } from "./useCellAi";
 import { openTileLink } from "../../views/DashboardsView/tileLinks";
 
 const props = defineProps<{
@@ -239,6 +266,8 @@ const props = defineProps<{
   syncError?: SyncErrorMark | null;
   /** A running cell can be interrupted (a flow tab's kernel session). */
   stoppable?: boolean;
+  /** What the AI is told about this cell and the ones around it; without it the cell offers no AI. */
+  codeHelp?: () => CodeHelpContext | Promise<CodeHelpContext>;
 }>();
 
 const emit = defineEmits<{
@@ -264,6 +293,12 @@ const allowedTypes = computed<CellType[]>(() => props.allowedTypes ?? ["python",
 // Keyed by the live prop: Vue reuses cell instances across owners when two notebooks share ids.
 const pres = computed(() => cellPresentation(props.ownerId, props.cell.id));
 const codeLineCount = computed(() => props.cell.code.split("\n").length);
+
+const { aiOffered, toggleAi } = useCellAi(() => ({
+  ownerId: props.ownerId,
+  cellId: props.cell.id,
+  offered: !!props.codeHelp && props.cell.cellType === "python",
+}));
 
 // A link in the rendered markdown opens outside the app, never in it.
 function onRenderedClick(event: MouseEvent) {
@@ -508,6 +543,17 @@ onBeforeUnmount(() => {
   background: var(--color-background-tertiary);
   color: var(--color-text-primary);
 }
+.nb-act .material-icons {
+  font-size: 14px;
+}
+.nb-act--ai {
+  color: var(--color-ai-text);
+}
+.nb-act--ai:hover:not(:disabled),
+.nb-act--ai.is-on {
+  background: var(--color-ai-subtle-hover);
+  color: var(--color-ai-text);
+}
 .nb-act:disabled {
   opacity: 0.35;
   cursor: not-allowed;
@@ -633,8 +679,14 @@ onBeforeUnmount(() => {
   color: var(--color-text-muted);
 }
 
+.nb-cell-ai {
+  margin-top: var(--spacing-2);
+}
+
 .nb-cell-status {
   display: flex;
+  align-items: center;
+  gap: var(--spacing-2);
   padding-top: var(--spacing-1-5);
 }
 .nb-cell-status:empty {

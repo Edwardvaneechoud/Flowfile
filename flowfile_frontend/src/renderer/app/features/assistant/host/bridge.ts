@@ -104,6 +104,14 @@ const isRunState = (value: unknown): boolean => {
   );
 };
 
+const isHistoryStep = (value: unknown): boolean =>
+  value === null ||
+  (hasExactly(value, ["flowId", "action", "description", "seq"]) &&
+    isFlowId(value.flowId) &&
+    (value.action === "undo" || value.action === "redo") &&
+    isNullableString(value.description) &&
+    isCount(value.seq));
+
 const listOf =
   (item: (value: unknown) => boolean) =>
   (value: unknown): boolean =>
@@ -122,6 +130,7 @@ const CONTEXT_FIELDS: { [K in keyof AssistantContext]: (value: unknown) => boole
   flowRunning: (value) => typeof value === "boolean",
   lastRun: isRunState,
   closedFlows: isCount,
+  historyStep: isHistoryStep,
   nodeDraft: isNodeDraftContext,
 };
 

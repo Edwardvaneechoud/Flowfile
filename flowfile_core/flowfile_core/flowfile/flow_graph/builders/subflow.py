@@ -118,8 +118,8 @@ class SubflowBuildersMixin(GraphMixinBase):
             result = node.remap_dynamic_inputs(mapping)
             if result["dropped"]:
                 self.flow_logger.warning(
-                    f"run_flow node {settings.node_id}: dropped connection(s) on {', '.join(result['dropped'])} "
-                    "after the subflow interface changed"
+                    f"Dropped connection(s) on {', '.join(result['dropped'])} after the subflow interface changed",
+                    node_id=settings.node_id,
                 )
         return self
 

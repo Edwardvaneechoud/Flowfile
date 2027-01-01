@@ -190,6 +190,8 @@
       </p>
     </template>
 
+    <NamespaceFlowsSection :namespace="namespace" @view-flow="emit('view-flow', $event)" />
+
     <CatalogSemanticSection
       v-if="showsSemantic"
       :catalog="namespace"
@@ -213,6 +215,7 @@ import { useCatalogStore } from "../../stores/catalog-store";
 import { useResourceSharing } from "../../composables/useResourceSharing";
 import SharedBadge from "../../components/sharing/SharedBadge.vue";
 import EditCatalogStorageModal from "./EditCatalogStorageModal.vue";
+import NamespaceFlowsSection from "./NamespaceFlowsSection.vue";
 import CatalogSemanticSection from "./semantic/CatalogSemanticSection.vue";
 import { HUB_MANAGED_NOTE, isHubRow, unavailableReason } from "./hubRows";
 import ExternalCatalogModal from "./ExternalCatalogModal.vue";
@@ -238,6 +241,7 @@ const props = defineProps<{ namespace: NamespaceTree }>();
 const emit = defineEmits<{
   (e: "close"): void;
   (e: "open-semantic-model", schemaId: number): void;
+  (e: "view-flow", flowId: number): void;
 }>();
 
 const catalogStore = useCatalogStore();

@@ -82,6 +82,24 @@
           </button>
         </div>
 
+        <!-- Table or map, for a result with a geometry column -->
+        <div v-if="canShowMap" class="output-selector" data-testid="preview-view-selector">
+          <span class="output-selector__label">View:</span>
+          <button
+            v-for="view in PREVIEW_VIEWS"
+            :key="view.id"
+            class="output-selector__button"
+            :class="{ active: activeView === view.id }"
+            :data-testid="`preview-view-${view.id}`"
+            @click="viewMode = view.id"
+          >
+            <span class="material-icons output-selector__icon" aria-hidden="true">{{
+              view.icon
+            }}</span>
+            <span class="output-selector__name">{{ view.label }}</span>
+          </button>
+        </div>
+
         <div v-if="hiddenColumnCount > 0" class="dp-column-limit-warning" role="status">
           <span class="material-icons dp-column-limit-warning__icon">warning_amber</span>
           <span>
@@ -94,7 +112,7 @@
 
         <!-- AG Grid -->
         <ag-grid-vue
-          v-show="!failureFills"
+          v-show="!failureFills && activeView === 'table'"
           ref="gridComponentRef"
           :default-col-def="defaultColDef"
           :column-defs="columnDefs"
@@ -111,6 +129,14 @@
           @column-resized="closeStatsPanel"
           @column-moved="closeStatsPanel"
           @selection-changed="selectedCount = gridApi?.getSelectedNodes().length ?? 0"
+        />
+
+        <PreviewMap
+          v-if="activeView === 'map' && currentNodeId != null"
+          :flow-id="props.flowId || nodeStore.flow_id"
+          :node-id="currentNodeId"
+          :output-handle="selectedOutputHandle"
+          :refresh-key="mapRefreshKey"
         />
 
         <div v-if="showFetchButton" class="dp-empty dp-empty--row" data-testid="fetch-data-section">
@@ -131,7 +157,7 @@
             {{ nodeStore.isRunning || isFetching ? "Fetching…" : "Fetch data" }}
           </el-button>
         </div>
-        <div v-if="dataAvailable" class="dp-status-bar">
+        <div v-if="dataAvailable && activeView === 'table'" class="dp-status-bar">
           <span class="dp-status-text">
             <span v-if="staleNote" class="dp-stale" :title="staleNote.title">
               <span class="material-icons" aria-hidden="true">{{ staleNote.icon }}</span>
@@ -217,6 +243,7 @@ import { useFlowExecution } from "./composables/useFlowExecution";
 import ColumnStatsHeader from "./dataPreview/ColumnStatsHeader.vue";
 import GeometryCellRenderer from "./dataPreview/GeometryCellRenderer.vue";
 import ColumnStatsPanel from "./dataPreview/ColumnStatsPanel.vue";
+import PreviewMap from "./dataPreview/PreviewMap.vue";
 import { formatCount, totalRowCount } from "./dataPreview/columnQuality";
 import { MAX_PREVIEW_COLUMNS, limitPreviewColumns } from "./dataPreview/columnLimit";
 import { classifyStatsError, statsCacheKey, type StatsVerdict } from "./dataPreview/statsRequest";
@@ -260,6 +287,18 @@ const showFetchButton = ref(false);
 const isFetching = ref(false);
 const currentNodeId = ref<number | null>(null);
 const selectedOutputHandle = ref<string>(DEFAULT_OUTPUT_HANDLE);
+
+const PREVIEW_VIEWS = [
+  { id: "table", label: "Table", icon: "table_rows" },
+  { id: "map", label: "Map", icon: "map" },
+] as const;
+// The view the person picked; it is kept across nodes and falls back to the table where there is no geometry.
+const viewMode = ref<"table" | "map">("table");
+const mapRefreshKey = ref(0);
+const canShowMap = computed(
+  () => dataAvailable.value && (dataPreview.value?.table_schema ?? []).some(isGeometryColumn),
+);
+const activeView = computed(() => (canShowMap.value ? viewMode.value : "table"));
 
 // Available output handles for the currently previewed node: the host's `outputs` when it has no
 // canvas (the Data window), else the VueFlow node's data.outputs (useDragAndDrop's buildOutputHandles).
@@ -669,6 +708,7 @@ async function downloadData(nodeId: number) {
       dataAvailable.value = false;
     } else {
       rowData.value = limited.rows;
+      mapRefreshKey.value += 1;
       dataLength.value = resp.number_of_records;
       columnLength.value = resp.number_of_columns;
       showTable.value = true;
@@ -1193,5 +1233,9 @@ onUnmounted(() => {
 
 .output-selector__name {
   font-weight: 500;
+}
+
+.output-selector__icon {
+  font-size: 14px;
 }
 </style>

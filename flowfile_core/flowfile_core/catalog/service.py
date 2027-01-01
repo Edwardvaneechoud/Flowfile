@@ -100,6 +100,7 @@ from flowfile_core.database.models import (
 )
 
 # Sub-services call these as _service_module.trigger_*, so tests that patch this module reach them.
+from flowfile_core.flowfile import flow_description
 from flowfile_core.flowfile.flow_data_engine.subprocess_operations.subprocess_operations import (  # noqa: F401
     trigger_catalog_materialize,
     trigger_resolve_virtual_table,
@@ -156,6 +157,7 @@ from flowfile_core.schemas.catalog_schema import (
     VisualizationUpdate,
     VizSourceDescriptor,
 )
+from flowfile_core.schemas.flow_description import clean_flow_description
 from flowfile_core.schemas.sharing_schema import AccessInfo
 from shared.storage_config import registered_flow_path, storage
 
@@ -729,9 +731,34 @@ class CatalogService:
         description: str | None = None,
         flow_uuid: str | None = None,
     ) -> FlowRegistrationOut:
-        """Register a new flow in the catalog, under ``flow_uuid`` when the caller supplies one."""
+        """Register a new flow in the catalog, under ``flow_uuid`` when the caller supplies one.
+
+        A ``description`` is written into a flow file that has none, when the caller may change that file.
+        """
         self._require_namespace_writable(namespace_id)
-        return self._flows.register_flow(name, flow_path, owner_id, namespace_id, description, flow_uuid=flow_uuid)
+        return self._flows.register_flow(
+            name,
+            flow_path,
+            owner_id,
+            namespace_id,
+            description,
+            flow_uuid=flow_uuid,
+            may_write_file=self._may_write_flow_file(flow_path),
+            editor=self.access.user if self.access is not None else None,
+        )
+
+    def _may_write_flow_file(self, flow_path: str) -> bool:
+        """Whether the caller may change the flow file, by the rule a save goes by: its first registration is theirs to
+        manage. So nobody edits another person's file, or stops them editing it, by registering it a second time."""
+        if not self._restricted:
+            return True
+        from flowfile_core.flowfile.catalog_helpers import require_flow_save_permitted
+
+        try:
+            require_flow_save_permitted(flow_path, None, self.access.user)
+        except NotAuthorizedError:
+            return False
+        return True
 
     def update_flow(
         self,
@@ -743,6 +770,9 @@ class CatalogService:
     ) -> FlowRegistrationOut:
         """Update a flow registration.
 
+        A ``description`` goes into the flow's file too, and into the flow where it is open
+        (``FlowRegistrationService.update_flow``); one that is too long is a ``ValueError`` before anything changes.
+
         A new ``namespace_id`` must be a schema that exists (404 for none, 422 for a catalog); the flow's own
         ``namespace_id`` sent again, as a rename may send it, is no move and is not checked, so a flow left on a
         catalog by an older release can still be renamed. A move onto the name of a registration whose file is gone
@@ -750,6 +780,11 @@ class CatalogService:
         ``FlowExistsError``.
         """
         self._require_manage("flow", registration_id)
+        may_write_file = False
+        if description is not None:
+            description = clean_flow_description(description)
+            described = self.repo.get_flow(registration_id)
+            may_write_file = described is not None and self._may_write_flow_file(described.flow_path)
         if namespace_id is not None:
             self._require_namespace_writable(namespace_id)
             current = self.repo.get_flow(registration_id)
@@ -760,7 +795,15 @@ class CatalogService:
                 if target.parent_id is None:
                     raise ValueError(FLOW_NEEDS_A_SCHEMA.format(catalog=target.name))
         self._reclaim_ghost_name(registration_id, name, namespace_id)
-        return self._flows.update_flow(registration_id, requesting_user_id, name, description, namespace_id)
+        return self._flows.update_flow(
+            registration_id,
+            requesting_user_id,
+            name,
+            description,
+            namespace_id,
+            may_write_file=may_write_file,
+            editor=self.access.user if self.access is not None else None,
+        )
 
     def _reclaim_ghost_name(self, registration_id: int, name: str | None, namespace_id: int | None) -> None:
         """Delete the registration that holds the name a flow is moved under in another schema, when its file is gone.
@@ -977,6 +1020,7 @@ class CatalogService:
         flow_path = registered_flow_path(flow_path)
         reg = FlowRegistration(
             name=name or Path(flow_path).stem,
+            description=flow_description.file_description(flow_path) or None,
             flow_path=flow_path,
             namespace_id=target_ns.id,
             owner_id=user_id,

@@ -724,7 +724,10 @@ def _handle_virtual_table_write(
         except Exception:
             import traceback
 
-            graph.flow_logger.warning(f"Auto-registration for virtual catalog write failed:\n{traceback.format_exc()}")
+            graph.flow_logger.warning(
+                f"The flow could not be registered in the catalog:\n{traceback.format_exc()}",
+                node_id=node_catalog_writer.node_id,
+            )
             reg_id = None
     if not reg_id:
         raise ValueError(
@@ -747,10 +750,10 @@ def _handle_virtual_table_write(
             changed_execution_mode = True
             incoming_node = graph.get_node(node_catalog_writer.node_id).node_inputs.main_inputs[0]
             df = incoming_node.get_resulting_data()
-        graph.flow_logger.info("creating a lazy virtual table")
+        graph.flow_logger.info("Creating a virtual table that reads its sources lazily", node_id=writer_node.node_id)
         source_table_versions = _collect_source_table_versions(graph, writer_node)
     else:
-        graph.flow_logger.info("creating a virtual table from workflow")
+        graph.flow_logger.info("Creating a virtual table that runs this flow", node_id=writer_node.node_id)
 
     schema_json = json.dumps([{"name": c.column_name, "dtype": c.data_type} for c in df.schema])
 

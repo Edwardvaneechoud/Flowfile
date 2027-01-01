@@ -206,6 +206,21 @@ EMITTED_OUTSIDE_THE_CORPUS: dict[tuple[str, str], str] = {
     ("datetime", "date"): f"{_CG}.expression_helpers:_temporal_literal",
     ("datetime", "datetime"): f"{_CG}.expression_helpers:_temporal_literal",
     ("FlowFrame", "drop"): f"{_BASE}._handle_select",
+    **{
+        ("FlowFrame", name): f"{_CG}.spatial_handlers:SpatialFlowFrameHandlersMixin._handle_{name}"
+        for name in (
+            "geo_create_points",
+            "geo_buffer",
+            "geo_spatial_info",
+            "geo_distance",
+            "geo_spatial_match",
+            "geo_find_nearest",
+            "geo_generalize",
+            "geo_spatial_process",
+            "geo_build_shapes",
+            "geo_make_grid",
+        )
+    },
     ("FlowFrame", "rename"): f"{_CG}.join_handlers:JoinHandlersMixin._apply_pre_join_transformations",
     ("FlowFrame", "head"): f"{_FF}._handle_sample",
     ("FlowFrame", "write_excel"): f"{_BASE}._handle_output_excel",

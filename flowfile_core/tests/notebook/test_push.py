@@ -95,6 +95,29 @@ def test_push_one_filter_edit_is_one_update_and_one_undo_step(runner, orders_flo
     assert code_fingerprint(graph) == fingerprint
 
 
+def test_the_notebook_leaves_the_flow_description_alone(runner_kind, request, orders_flow, client_as):
+    """No cell shows it, no push changes it, and an undo of a push keeps text applied before that push."""
+    request.getfixturevalue("runner" if runner_kind == "interpreting" else "exec_runner")
+    client, graph = client_as(OWNER_ID), orders_flow
+    before = render(graph)
+    text = 'Orders "over" ten.\n\n- C:\\data ${region}'
+    applied = client.post("/editor/flow_description/", json={"flow_id": graph.flow_id, "description": text})
+    assert applied.status_code == 200, applied.text
+    after = render(graph)
+    assert (after.cells, after.code_fingerprint) == (before.cells, before.code_fingerprint)
+    assert client.post("/notebook/plan", json=_body(graph)).json()["operations"] == []
+
+    filt = _node_of_type(graph, "filter")
+    body = _body(graph, _raise_threshold, changed=[_cell_of(graph, filt.node_id)])
+    response = client.post("/editor/notebook/push/", json=body)
+    assert response.status_code == 200, response.text
+    assert "20" in filt.setting_input.filter_input.advanced_filter
+    assert graph.flow_settings.description == text
+    assert client.post("/editor/undo/", params={"flow_id": graph.flow_id}).status_code == 200
+    assert code_fingerprint(graph) == before.code_fingerprint
+    assert graph.flow_settings.description == text
+
+
 def test_push_with_nothing_changed_applies_nothing(runner, orders_flow, client_as):
     client = client_as(OWNER_ID)
     undo_before = client.get("/editor/history_status/", params={"flow_id": orders_flow.flow_id}).json()["undo_count"]

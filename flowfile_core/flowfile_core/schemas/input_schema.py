@@ -2304,6 +2304,140 @@ class NodeExplodeHierarchy(NodeSingleInput):
         return f"{h.parent_column} -> {h.child_column} ({h.output_detail}{qty})"
 
 
+class NodeGeoCreatePoints(NodeSingleInput):
+    """Settings for a node that makes a point geometry from an x and a y column."""
+
+    geo_create_points_input: transform_schema.GeoCreatePointsInput
+
+    def get_default_description(self) -> str:
+        """Describes the two coordinate columns and the column they become."""
+        c = self.geo_create_points_input
+        return f"{c.x_column}, {c.y_column} -> {c.output_column_name}"
+
+
+def _in_unit(unit: transform_schema.SpatialUnit) -> str:
+    """The words a spatial node's description puts after a size: `` kilometres``, or nothing for ``crs``."""
+    word = transform_schema.SPATIAL_UNIT_WORDS.get(unit)
+    return f" {word}" if word else ""
+
+
+class NodeGeoBuffer(NodeSingleInput):
+    """Settings for a node that draws a polygon around every geometry at a distance."""
+
+    geo_buffer_input: transform_schema.GeoBufferInput
+
+    def get_default_description(self) -> str:
+        """Describes the distance and its unit, the geometry column and the coordinate system it is measured in."""
+        b = self.geo_buffer_input
+        measured = f" in {b.calculation_crs}" if b.calculation_crs else ""
+        return f"{b.distance:g}{_in_unit(b.unit)} around {b.geometry_column}{measured}"
+
+
+class NodeGeoSpatialInfo(NodeSingleInput):
+    """Settings for a node that measures a geometry column: area, length, centroid, bounding box, point count."""
+
+    geo_spatial_info_input: transform_schema.GeoSpatialInfoInput
+
+    def get_default_description(self) -> str:
+        """Describes the geometry column, what is measured on it and the unit of an area or a length."""
+        s = self.geo_spatial_info_input
+        squared = {frozenset({"area"}): " square", frozenset({"area", "length"}): " (square)"}
+        measured = frozenset({"area", "length"} & set(s.measures))
+        word = _in_unit(s.unit) if measured else ""
+        in_unit = word and f" in{squared.get(measured, '')}{word}"
+        return f"{', '.join(s.measures)} of {s.geometry_column}{in_unit}"
+
+
+class NodeGeoDistance(NodeSingleInput):
+    """Settings for a node that measures the distance between two geometry columns."""
+
+    geo_distance_input: transform_schema.GeoDistanceInput
+
+    def get_default_description(self) -> str:
+        """Describes the two geometry columns and the unit."""
+        d = self.geo_distance_input
+        word = _in_unit(d.unit)
+        return f"{d.from_column} to {d.to_column}{word and f' in{word}'}"
+
+
+class NodeGeoSpatialMatch(NodeMultiInput):
+    """Settings for a node that matches two inputs on how their geometries relate."""
+
+    geo_spatial_match_input: transform_schema.GeoSpatialMatchInput
+
+    def get_default_description(self) -> str:
+        """Describes the relation between the two geometry columns."""
+        m = self.geo_spatial_match_input
+        return f"{m.target_column} {m.relation} {m.universe_column}"
+
+
+class NodeGeoFindNearest(NodeMultiInput):
+    """Settings for a node that finds the nearest rows of a second input for every row of the first."""
+
+    geo_find_nearest_input: transform_schema.GeoFindNearestInput
+
+    def get_default_description(self) -> str:
+        """Describes how many neighbours are kept and within what distance."""
+        f = self.geo_find_nearest_input
+        reach = f" within {f.max_distance:g}{_in_unit(f.unit)}" if f.max_distance is not None else ""
+        return f"Nearest {f.number_of_matches} of {f.universe_column} to {f.target_column}{reach}"
+
+
+class NodeGeoGeneralize(NodeSingleInput):
+    """Settings for a node that draws lines and polygons with fewer points."""
+
+    geo_generalize_input: transform_schema.GeoGeneralizeInput
+
+    def get_default_description(self) -> str:
+        """Describes the geometry column and how far its outline may move."""
+        g = self.geo_generalize_input
+        return f"{g.geometry_column} to within {g.distance:g}{_in_unit(g.unit)}"
+
+
+class NodeGeoSpatialProcess(NodeSingleInput):
+    """Settings for a node that makes one shape out of the polygons in two columns."""
+
+    geo_spatial_process_input: transform_schema.GeoSpatialProcessInput
+
+    def get_default_description(self) -> str:
+        """Describes what is made of which two columns."""
+        p = self.geo_spatial_process_input
+        first, second = p.first_column, p.second_column
+        return {
+            "combine": f"{first} and {second} combined",
+            "intersection": f"Overlap of {first} and {second}",
+            "inverse_intersection": f"{first} and {second} without their overlap",
+            "first_minus_second": f"{first} without {second}",
+            "second_minus_first": f"{second} without {first}",
+        }[p.action]
+
+
+class NodeGeoBuildShapes(NodeSingleInput):
+    """Settings for a node that makes a polygon or a line out of the points of several rows."""
+
+    geo_build_shapes_input: transform_schema.GeoBuildShapesInput
+
+    def get_default_description(self) -> str:
+        """Describes the shape, the points, their order and the groups."""
+        b = self.geo_build_shapes_input
+        words = {"convex_hull": "Convex hull", "polygon": "Polygon", "line": "Line"}
+        order = f" in order of {b.order_column}" if b.order_column and b.shape != "convex_hull" else ""
+        groups = f" per {', '.join(b.group_columns)}" if b.group_columns else ""
+        return f"{words[b.shape]} of {b.point_column}{order}{groups}"
+
+
+class NodeGeoMakeGrid(NodeSingleInput):
+    """Settings for a node that lays a grid of square cells over shapes."""
+
+    geo_make_grid_input: transform_schema.GeoMakeGridInput
+
+    def get_default_description(self) -> str:
+        """Describes the size of a cell and what the grid covers."""
+        g = self.geo_make_grid_input
+        covers = f"each {g.geometry_column}" if g.per_shape else f"all of {g.geometry_column}"
+        return f"{g.cell_size:g}{_in_unit(g.unit)} grid over {covers}{', clipped' if g.clip else ''}"
+
+
 class NodeUnique(NodeSingleInput):
     """Settings for a node that returns the unique rows from the data."""
 

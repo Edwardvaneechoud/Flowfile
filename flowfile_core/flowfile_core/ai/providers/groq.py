@@ -27,6 +27,7 @@ class GroqProvider(LiteLLMProvider):
         # the tools array has exactly one entry per round.
         "agent_staged": "qwen/qwen3-coder-30b-a3b-instruct",
         "docgen": "qwen/qwen3-coder-30b-a3b-instruct",
+        "flow_description": "qwen/qwen3-coder-30b-a3b-instruct",
         "settings_autocomplete": "qwen/qwen3-coder-30b-a3b-instruct",
         "lineage": "qwen/qwen3-coder-30b-a3b-instruct",
         "intent_classifier": "qwen/qwen3-coder-30b-a3b-instruct",

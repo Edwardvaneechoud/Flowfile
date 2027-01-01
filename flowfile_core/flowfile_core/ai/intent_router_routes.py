@@ -18,7 +18,8 @@ the data answer just given or only makes sense with the conversation just before
 it. Both hold in every mode. The model is
 told whether a flow is open and how many tables are in context and, when the
 request says (``steps_addable``), whether steps can be added to that flow there,
-nothing else.
+nothing else; these facts go in the app's note just before the message, and the instructions are those that can apply
+there (``intent_router.system_prompt``).
 With ``page`` (the page's route name and up to eight references, a kind and an
 id each) it is also told the page and how many things of each kind are in view,
 never a name or an id; on the Designer's page, ``selected_nodes`` (a count) says how
@@ -26,7 +27,16 @@ many nodes are selected. ``profile`` is true only with ``"ask"``, when the messa
 asks what a table or file in view holds as a whole. ``catalog`` (a question about
 which data there is), ``dashboard`` (a request for a dashboard, or whether or how
 one can be made) and ``node`` (a request, read very sure, for a custom node to be
-built) come only with ``"chat"``. The router waits longer
+built) come only with ``"chat"``. ``kind`` is ``"undo"`` (verdict ``"chat"``) when the
+message asks, sure enough, to take back the open flow's last change as a whole: the
+browser then offers its own Undo and calls no model. ``kind`` is ``"run"`` (verdict
+``"chat"``) when the message orders, sure enough, the open flow to be run now, and
+``"mode"`` when it only orders how the flow runs from now on; ``execution_mode``
+(``"Development"`` or ``"Performance"``) is the mode either names, null for a run that
+names none. The browser then asks the person whether it may run the flow, or sets the
+mode, and calls no model; core starts no run here. Without an open flow, on another
+page than the Designer or read unsure each of the three is ``"chat"``, and a run or a
+mode is never read from the on-device model, which is not given their rule. The router waits longer
 until a provider has answered once in this process (``intent_router.time_limit``).
 
 Provider resolution is :func:`flowfile_core.ai.call.resolve`, so BYOK
@@ -39,7 +49,9 @@ filtering and future model tuning treat the two as independent.
 
 Each request writes one AI record (``ai/record.py``, kind ``intent``) once
 the answer has gone, as the cron route does, and answers its id as
-``record_id``. Unless ``send_values`` and the server allow data values
+``record_id``. It keeps the message as the model was given it: one too long for
+the on-device model's window goes without its middle and says so in its own text
+(``memory.without_middle``). Unless ``send_values`` and the server allow data values
 (``data_rule.may_send_values``), only the person's own earlier turns go,
 with the app's own fixed lines for a card (``data_rule.APP_LINES``, which carry
 no value; ``data_rule.turns_that_may_go``, the rule the assistant's ask applies
@@ -64,35 +76,41 @@ mode for post-launch tuning.
 
 from __future__ import annotations
 
+import asyncio
 import logging
-from typing import Literal
+from dataclasses import replace
+from typing import Annotated
 
 from fastapi import APIRouter, BackgroundTasks, Depends
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, BeforeValidator, Field
 from sqlalchemy.orm import Session
 
 from flowfile_core.ai import audit, record
 from flowfile_core.ai.call import resolve
 from flowfile_core.ai.context.page import PageContext
-from flowfile_core.ai.data_rule import APP_LINES, may_send_values, turns_that_may_go
+from flowfile_core.ai.data_rule import holds_values, kept_in_open_flows, may_send_values, turns_that_may_go
 from flowfile_core.ai.intent_router import (
-    DEFAULT_HISTORY_TURNS,
     SURFACE,
+    ExecutionMode,
     IntentClassification,
     RouteVerdict,
     classify_intent,
     is_catalog_question,
     is_dashboard_question,
     is_data_question,
+    is_mode_request,
     is_node_request,
+    is_run_request,
+    is_undo_request,
     message_preview,
     now_ms,
     page_line,
     time_limit,
     verdict_for,
 )
+from flowfile_core.ai.memory import ChatTurn, Turn, newest_turns
 from flowfile_core.ai.place_record import write_after
-from flowfile_core.ai.providers import Message
+from flowfile_core.ai.providers.local import is_on_device
 from flowfile_core.auth.jwt import get_current_active_user
 from flowfile_core.database.connection import get_db
 
@@ -113,7 +131,7 @@ _AUDIT_TOOL_NAME = "internal.intent_classification"
 _AUDIT_SESSION_PREFIX = "intent_router"
 
 
-class ChatHistoryEntry(BaseModel):
+class ChatHistoryEntry(ChatTurn):
     """One prior turn the classifier sees as conversation context.
 
     System messages are intentionally excluded — the classifier injects its
@@ -121,7 +139,6 @@ class ChatHistoryEntry(BaseModel):
     compete with it.
     """
 
-    role: Literal["user", "assistant"]
     content: str = Field(min_length=1)
 
 
@@ -132,7 +149,7 @@ class RouteRequest(BaseModel):
     message: str = Field(min_length=1, max_length=10_000)
     provider: str | None = Field(default=None, min_length=1)  # None → first configured, else on-device
     model: str | None = None
-    history: list[ChatHistoryEntry] | None = None
+    history: Annotated[list[ChatHistoryEntry], BeforeValidator(newest_turns)] | None = None
     send_values: bool | None = None
     has_flow: bool | None = None  # None: not said, as before
     sources_in_context: int = Field(default=0, ge=0)
@@ -166,6 +183,11 @@ class RouteResponse(BaseModel):
     ``node`` is true when the model read, very sure, a request for a custom node to be built; the browser then
     asks whether to build it in the Node Designer in place of a written reply. Only with ``verdict="chat"``;
     ``follow`` beside it says the message is a bare yes to that question, not a request of its own.
+    ``kind="undo"`` asks to take back the open flow's last change: the browser shows its own Undo. Only with
+    ``verdict="chat"`` and an open flow; a message read so where it does not apply is answered as ``chat``.
+    ``kind="run"`` orders the open flow to be run now, and ``kind="mode"`` only how it runs from now on, by the same
+    conditions; ``execution_mode`` is the mode either names, ``None`` with any other kind and for a run that names
+    none. The browser asks the person before it runs the flow; this route starts no run and changes no setting.
     """
 
     verdict: RouteVerdict
@@ -180,6 +202,20 @@ class RouteResponse(BaseModel):
     catalog: bool = False
     dashboard: bool = False
     node: bool = False
+    execution_mode: ExecutionMode | None = None
+
+
+def _acts_on_flow(
+    classification: IntentClassification, has_flow: bool | None, page_name: str | None, runs: bool
+) -> bool:
+    """Whether a message read as ``undo``, ``run`` or ``mode`` is one the browser can carry out: read sure enough,
+    with a flow open, on the Designer's page or with no page said; a run or a mode only where ``runs``, which is
+    false for the on-device model, whose instructions hold neither kind."""
+    asked = is_undo_request(classification, has_flow=has_flow) or (
+        runs
+        and (is_run_request(classification, has_flow=has_flow) or is_mode_request(classification, has_flow=has_flow))
+    )
+    return asked and page_name in (None, "designer")
 
 
 def _emit_audit(
@@ -243,20 +279,21 @@ async def route_message(
 
     provider = resolve(db, current_user.id, provider=body.provider, model=body.model, surface=SURFACE)
 
-    # an earlier reply can quote the values its chat was given; the app's own lines cannot
+    # an earlier reply can quote the values its chat was given, or name a kept column; the app's own lines cannot
     values = may_send_values(body.send_values, provider)
     turns = turns_that_may_go(body.history or [], values)
-    history_messages: list[Message] | None = None
-    if turns:
-        history_messages = [Message(role=h.role, content=h.content) for h in turns]
+    if any(turn.role == "assistant" for turn in turns):
+        turns = turns_that_may_go(turns, values, await asyncio.to_thread(kept_in_open_flows, current_user.id))
 
     page = body.page or PageContext()
     page_kinds = [kind for kind, _id in dict.fromkeys((ref.kind, ref.id) for ref in page.refs)]
     started_at = now_ms()
     usage = record.Usage()
+    history: list[Turn] = []
+    message_sent: list[str] = []
     classification = await classify_intent(
         body.message,
-        history=history_messages,
+        history=turns or None,
         provider=provider,
         user_id=current_user.id,
         usage=usage,
@@ -268,8 +305,15 @@ async def route_message(
         page_kinds=page_kinds,
         selected_nodes=body.selected_nodes,
         steps_addable=body.steps_addable,
+        chat_before=bool(body.history),
         timeout=time_limit(provider),
+        sent=history,
+        message_sent=message_sent,
     )
+    if classification.kind in ("undo", "run", "mode") and not _acts_on_flow(
+        classification, body.has_flow, page.name, runs=not is_on_device(provider)
+    ):
+        classification = replace(classification, kind="chat", execution_mode=None)
     latency_ms = max(0, now_ms() - started_at)
     verdict = verdict_for(classification, has_flow=body.has_flow)
     node = is_node_request(classification)
@@ -288,14 +332,14 @@ async def route_message(
         provider_name=body.provider or provider.name,
         model_name=getattr(provider, "model", None) or body.model,
     )
-    history = turns[-DEFAULT_HISTORY_TURNS:] if usage["calls"] else []
+    history = history if usage["calls"] else []
     replies = sum(1 for turn in history if turn.role == "assistant")
-    valued = any(turn.role == "assistant" and turn.content not in APP_LINES for turn in history)
+    valued = any(holds_values(turn) for turn in history)
     record_id = write_after(
         background,
         owner_id=current_user.id,
         kind="intent",
-        request={"message": body.message},
+        request={"message": message_sent[0] if usage["calls"] and message_sent else body.message},
         provider=provider,
         sent=record.Sent(
             level="values" if valued else "nothing", calls=["intent"] * usage["calls"], turns=len(history)
@@ -311,6 +355,7 @@ async def route_message(
             "catalog": catalog,
             "dashboard": dashboard,
             "node": node,
+            "execution_mode": classification.execution_mode,
             "has_flow": body.has_flow,
             "sources_in_context": body.sources_in_context,
             "steps_addable": body.steps_addable,
@@ -333,6 +378,7 @@ async def route_message(
         catalog=catalog,
         dashboard=dashboard,
         node=node,
+        execution_mode=classification.execution_mode,
     )
 
 

@@ -159,7 +159,7 @@ test.describe("Dock pop-outs", () => {
     // A designer run shows up in the window (core rewrites the log per run), not in the dock, and
     // the window settles on the finished run: its last line, with core's stream closed after it.
     await runFlow(page, request, token, flowId);
-    await expect(windowLogs(popup).locator(".line").last()).toContainText("Flow completed!", {
+    await expect(windowLogs(popup).locator(".line").last()).toContainText("Run finished", {
       timeout: 20_000,
     });
     await expect(popup.locator("[data-testid='logs-window'] .log-status")).toContainText(
@@ -173,7 +173,7 @@ test.describe("Dock pop-outs", () => {
     await popup.close();
     await expect(dockTab(page, "Logs")).toHaveCount(1);
     await expect(dockLog(page)).toBeVisible();
-    await expect(page.locator(`${DOCK} .log-lines`)).toContainText("Flow completed!");
+    await expect(page.locator(`${DOCK} .log-lines`)).toContainText("Run finished");
 
     // Hiding the log beside Results is remembered across runs; the Logs tab still has it.
     await page.getByTestId("dock-beside-logs").click();
@@ -183,7 +183,7 @@ test.describe("Dock pop-outs", () => {
     await expect(dockTab(page, "Results")).toHaveAttribute("aria-pressed", "true");
     await expect(dockLog(page)).toBeHidden();
     await dockTab(page, "Logs").click();
-    await expect(page.locator(`${DOCK} .log-lines`)).toContainText("Flow completed!");
+    await expect(page.locator(`${DOCK} .log-lines`)).toContainText("Run finished");
     await dockTab(page, "Results").click();
     await page.getByTestId("dock-beside-logs").click();
     await expect(dockLog(page)).toBeVisible();

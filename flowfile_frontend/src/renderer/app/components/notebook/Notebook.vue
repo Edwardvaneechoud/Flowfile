@@ -57,6 +57,7 @@
           :prior-cell-codes="cells.slice(0, index).map((c) => c.code)"
           :prior-cells="cells.slice(0, index).map((c) => ({ id: c.id, code: c.code }))"
           :lsp-context="lspContext"
+          :code-help="codeHelp ? () => codeHelp!(cell.id) : undefined"
           @update:code="(code) => updateCellCode(cell.id, code)"
           @run-cell="() => runCell(cell.id)"
           @run-cell-and-advance="() => runCellAndAdvance(cell.id)"
@@ -84,11 +85,11 @@
       </template>
     </div>
 
-    <button class="add-cell-button" :disabled="structuralDisabled" @click="addCell">
+    <button class="btn add-cell-button" :disabled="structuralDisabled" @click="addCell">
       <i class="fa-solid fa-plus"></i> Add Cell
     </button>
 
-    <div class="nb-sr-only" role="status" aria-live="polite">{{ announcement }}</div>
+    <div class="sr-only" role="status" aria-live="polite">{{ announcement }}</div>
   </div>
 </template>
 
@@ -102,6 +103,7 @@
 import { ref, computed, nextTick } from "vue";
 import { ElMessage } from "element-plus";
 import type { CellOutput, NotebookCell } from "../../types/node.types";
+import type { CodeHelpContext } from "../../features/ai/code/codeHelp";
 import NotebookCellComponent from "../nodes/node-types/elements/pythonScript/NotebookCell.vue";
 import type { UpstreamColumn } from "../nodes/node-types/elements/pythonScript/useUpstreamColumns";
 import {
@@ -144,11 +146,14 @@ interface Props {
   ownerId: string;
   inputNames?: string[];
   upstreamColumns?: UpstreamColumn[];
+  /** What the AI is told about a cell; without it the cells offer no AI. */
+  codeHelp?: (cellId: string) => CodeHelpContext | Promise<CodeHelpContext>;
 }
 
 const props = withDefaults(defineProps<Props>(), {
   inputNames: () => [],
   upstreamColumns: () => [],
+  codeHelp: undefined,
 });
 const emit = defineEmits<{
   (e: "update:cells", cells: NotebookCell[]): void;
@@ -448,18 +453,6 @@ const resetSession = async () => {
   z-index: 2;
 }
 
-.nb-sr-only {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  margin: -1px;
-  padding: 0;
-  border: 0;
-  overflow: hidden;
-  white-space: nowrap;
-  clip: rect(0 0 0 0);
-}
-
 /* Hover-to-insert gap: a hairline and "+" appear on hover. */
 .nb-insert-zone {
   position: relative;
@@ -506,28 +499,17 @@ const resetSession = async () => {
 
 .add-cell-button {
   display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 0.3rem;
-  width: 100%;
-  padding: 0.3rem;
-  border: 1px dashed var(--el-border-color);
-  border-radius: 0 0 3px 3px;
-  background: transparent;
-  cursor: pointer;
-  font-size: 0.75rem;
-  color: var(--el-text-color-secondary);
-  transition: all 0.15s;
+  gap: 6px;
+  height: 28px;
+  margin: 8px auto;
+  padding: 0 12px 0 10px;
+  border-color: var(--color-border-primary);
+  color: var(--color-text-secondary);
 }
 
 .add-cell-button:hover:not(:disabled) {
   border-color: var(--el-color-primary);
   color: var(--el-color-primary);
   background: var(--el-color-primary-light-9);
-}
-
-.add-cell-button:disabled {
-  opacity: 0.4;
-  cursor: not-allowed;
 }
 </style>

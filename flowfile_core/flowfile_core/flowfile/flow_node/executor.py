@@ -10,9 +10,11 @@ from __future__ import annotations
 import os
 from collections.abc import Collection
 from dataclasses import replace
+from time import perf_counter
 from typing import TYPE_CHECKING, Protocol
 
-from flowfile_core.configs import settings
+from flowfile_core.configs import logger, settings
+from flowfile_core.configs.flow_log_format import count, format_elapsed
 from flowfile_core.fileExplorer import workspace
 from flowfile_core.flowfile.execution.context import (
     DEFAULT_PREVIEW_ROWS,
@@ -355,6 +357,7 @@ class NodeExecutor:
         running: Collection[int | str] | None,
         preview: bool | None,
     ) -> None:
+        started = perf_counter()
         recomputes = _recompute_counts(self.node)
         if unreachable is not None:
             self._prepare_for_execution(state)
@@ -368,12 +371,14 @@ class NodeExecutor:
             self._handle_error(state, e, performance_mode, retry, node_logger, running, recomputes=recomputes)
             return
         if not decision.should_run:
+            node_logger.info("Up to date: its result from an earlier run is used")
             return
 
         context = current_context()
         hints = hints_for(self.node, context, performance_mode, running)
-        reason_str = decision.reason.name if decision.reason else "UNKNOWN"
-        node_logger.info(f"Starting to run {self.node.__name__} ({reason_str} -> {context.backend_id}, {hints})")
+        reason = f" ({decision.reason.value})" if decision.reason else ""
+        node_logger.info(f'Running {self.node.node_type} on backend "{context.backend_id}"{reason}')
+        logger.debug(f"Node {self.node.node_id} runs with {hints}")
 
         # A cache_results node keeps its example data even in Performance mode.
         effective_performance_mode = performance_mode and not self.node.node_settings.cache_results
@@ -398,8 +403,11 @@ class NodeExecutor:
                 self.node.read_example_data()
             if self.node.results.resulting_data is not None:
                 state.result_schema = self.node.results.resulting_data.schema
-            if self.node.results.errors is None and not self.node.node_stats.is_canceled:
+            finished = self.node.results.errors is None and not self.node.node_stats.is_canceled
+            if finished:
                 state.mark_successful()
+            elif self.node.results.errors is None:
+                node_logger.info("Cancelled")
             if pending_source_info is not None:
                 state.source_file_info = pending_source_info
             self._sync_state_to_legacy(state)
@@ -409,13 +417,22 @@ class NodeExecutor:
             if state.is_canceled or self.node._cancel_requested():
                 state.is_canceled = True
                 # Cancelled mid-run: record a clean cancellation, not a failure, and skip the retry path.
-                node_logger.info("Node execution cancelled")
+                node_logger.info("Cancelled")
                 state.reset_results_only()
                 self._sync_state_to_legacy(state)
                 return
             self._handle_error(
                 state, e, effective_performance_mode, retry, node_logger, running, preview, recomputes=recomputes
             )
+        else:
+            if finished:
+                self._log_finished(node_logger, perf_counter() - started)
+
+    def _log_finished(self, node_logger: NodeLogger, seconds: float) -> None:
+        """Log how long the node took, and its row count when that is known without computing it."""
+        result = self.node.results.resulting_data
+        rows = None if result is None else result.known_record_count()
+        node_logger.info(f"Finished in {format_elapsed(seconds)}" + ("" if rows is None else f", {count(rows, 'row')}"))
 
     def _raise_on_invalid_expression(self) -> None:
         """Fail a formula/advanced-filter node whose expression cannot run against its input.
@@ -646,7 +663,7 @@ class NodeExecutor:
                 performance_mode, node_logger, running, recomputes
             )
         elif retry and missing_file:
-            node_logger.warning("Input file missing, retrying upstream nodes...")
+            node_logger.warning("An input's stored result is missing: running the nodes before it again")
             for node_input in self.node.node_inputs.get_all_inputs():
                 self._rerun_input(node_input, performance_mode, node_logger, running)
             retries = True
@@ -662,7 +679,7 @@ class NodeExecutor:
             )
             return
 
-        node_logger.error(f"Error running node: {error}")
+        node_logger.error(f"Failed: {error}")
 
     def _recompute_missing_inputs(
         self,
@@ -679,7 +696,7 @@ class NodeExecutor:
         for node_input in self.node.node_inputs.get_all_inputs():
             with node_input._recompute_lock:
                 if node_input.result_is_missing():
-                    node_logger.warning(f"Input result missing, recomputing node {node_input.node_id}")
+                    node_logger.warning(f"The result of node {node_input.node_id} is gone: running that node again")
                     try:
                         self._rerun_input(node_input, performance_mode, node_logger, running)
                     finally:
@@ -705,6 +722,8 @@ class NodeExecutor:
         held = node_input.held_result(ref.backend_id) if ref is not None else None
         if settings.FLOWFILE_COMPUTE_PROTOCOL and held is not None and held.backend_id != context.backend_id:
             context = replace(context, backend_id=held.backend_id)
+        # A virtual table's producer logs on its reader's node, in another flow.
+        own = getattr(node_input.setting_input, "flow_id", None) == node_logger.flow_id
         # The run loop substitutes only into the node it is about to run.
         try:
             with use_context(context), node_parameters_resolved(node_input):
@@ -713,11 +732,11 @@ class NodeExecutor:
                     retry=True,
                     reset_cache=True,
                     recompute=True,
-                    node_logger=node_logger,
+                    node_logger=node_logger.for_node(node_input.node_id) if own else node_logger,
                     running=running,
                 )
         except (ValueError, ComputeError) as e:
-            node_logger.error(f"Could not retry upstream node {node_input.node_id}: {e}")
+            node_logger.error(f"Could not run node {node_input.node_id} again: {e}")
 
 
 def _recompute_counts(node: FlowNode) -> dict[int | str, int]:

@@ -6,7 +6,7 @@ This page covers the canvas mechanics: creating a flow, adding and connecting no
 
 ![Flowfile Interface Overview](../../assets/images/ui/full_ui.png){ width="800px" }
 
-- **Left sidebar** — the node palette, grouped into six categories ([full reference](nodes/index.md))
+- **Left sidebar** — the node palette, grouped into seven categories ([full reference](nodes/index.md))
 - **Center canvas** — the flow itself
 - **Right sidebar** — settings for the selected node
 - **Bottom panel** — data preview for the selected node
@@ -43,7 +43,7 @@ The bottom panel has three tabs:
 
 - **Results** — how long the flow ran and how it ended, then every node in run order with its time. A failed node opens in place: what went wrong in plain words, **Edit settings**, **View input**, **Fix with AI**, **View logs** and **Show error text**. Nodes that did not run because of it are counted below the list. Clicking a red node on the canvas keeps Results open on its failure while its settings open on the right.
 - **Data** — click a node to see its data. With the panel closed, double-click a node to open it. When the node failed, the reason shows there too.
-- **Logs** — the flow's log, live while the flow runs. **View logs** on a failed node jumps to its first error.
+- **Logs** — the flow's log, live while the flow runs: which node wrote each line, what it did, how long it took, and on the last line how the run ended. Pick one or more nodes under **All nodes** to see only their lines, or click the filter icon that appears when you point at a line; the pick stays on when you run again. The **errors** and **warnings** buttons keep only those, and the search box finds text in any line, a node's name, a level or a time such as `14:03`. A long plan is folded under its first line. **View logs** on a node in Results shows only that node's lines, at its first error if it failed; untick **Only lines from** to see the lines around them.
 
 On a wide panel, Results shows the log or a node's data beside it. Click a node, or **Preview data** on its row, to see its data there; the **Logs** and **Data** buttons in the panel's header switch between the two, and pressing the lit one closes that side.
 
@@ -53,14 +53,36 @@ The preview's status bar has **Copy** and **Download CSV**. Copy puts the select
 
 In **Development** mode every node's data is available for preview after a run. A new flow starts in **Performance** mode, the default; switch to **Development** while you build it. In **Performance** mode only the steps needed for outputs execute, and the query optimizer works across nodes.
 
+## Describe a flow
+
+A description says what a flow does and which questions it answers, for people and for the [assistant](../../ai/assistant.md#find-the-right-flow).
+
+1. Click the **About this flow** button (the info icon) at the left end of the toolbar. A panel opens beside the node palette. **Flow settings** has the same description at the top.
+2. Click **Write one**, or **Edit** when there already is one. **Draft with AI** writes a first version from the flow's steps for you to change.
+3. Click **Apply**, then save the flow. **Undo** takes back an applied change. Closing the flow with text you did not apply asks first.
+
+![The About this flow panel beside the node palette: a description with a summary and two notes, the Edit button beside its heading](../../assets/images/guides/building-flows/about-this-flow-panel.png)
+
+The text is Markdown, at most 10,000 characters. Its first paragraph is the **summary**: the [catalog's lists and filter](catalog/index.md#flow-descriptions) use it, and so does the assistant when it looks for a flow, up to 400 characters. A heading above that paragraph is skipped.
+
+```markdown
+Weekly revenue per region, from the raw orders. Shows which region sold most and how that changed since last week.
+
+- Leaves out cancelled orders.
+- Amounts are in euros.
+```
+
+The description is part of the flow's file, so a flow that is not in the catalog can have one too. For a flow in the catalog, saving also updates the description there.
+
 ## Flow settings
 
 The **Flow settings** button (the sliders icon) in the top toolbar opens the flow-level settings:
 
-![Flow Settings modal: Execution Mode, Execution location Auto (default worker), Show details during execution, Parallel workers, and the Display and Parameters sections](../../assets/images/guides/building-flows/flow-settings-modal.png){ width="480px" }
+![Flow Settings modal: Description, Execution Mode, Execution location Auto (default worker), Show details during execution, Parallel workers, and the Display and Parameters sections](../../assets/images/guides/building-flows/flow-settings-modal.png){ width="480px" }
 
 | Setting | Options |
 |---|---|
+| Description | What the flow does; see [Describe a flow](#describe-a-flow) |
 | Execution mode | **Development** (preview everything) / **Performance** (optimized, outputs only) |
 | Execution location | **Auto (default worker)**, or a worker added under **Settings → Compute → Backends**, with its last check beside its id |
 | Parallel workers | 1–32, default 4 |
@@ -128,6 +150,6 @@ Python Script nodes likewise publish named outputs with `flowfile_ctx.publish_ou
 
 ## From here
 
-- Open the finished sales pipeline: in-app via **Create → From template**, [as a download](../../assets/flows/sales_pipeline.yaml), or [live in the browser](../../assets/try-sales-pipeline.html).
+- Open the finished sales pipeline: in-app via **Help & more → Templates**, [as a download](../../assets/flows/sales_pipeline.yaml), or [live in the browser](../../assets/try-sales-pipeline.html).
 - [Worked examples](tutorials/index.md) — complete flows with data and expected results.
 - [Node reference](nodes/index.md) — every node, per category.

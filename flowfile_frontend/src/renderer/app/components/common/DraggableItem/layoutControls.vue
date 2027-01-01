@@ -4,7 +4,7 @@
     class="layout-widget-wrapper"
     :class="{ dragging: isDragging }"
     :style="{
-      left: position.x + 'px',
+      left: displayLeft + 'px',
       top: displayTop + 'px',
     }"
   >
@@ -53,7 +53,7 @@ import { ref, onMounted, onBeforeUnmount, computed, useTemplateRef } from "vue";
 import { useItemStore } from "./stateStore";
 
 import type { RenderRect } from "./layoutGeometry";
-const props = defineProps<{ dockRect: RenderRect | null }>();
+const props = defineProps<{ dockRect: RenderRect | null; sideRect?: RenderRect | null }>();
 
 const emit = defineEmits<{
   (e: "reset-layout-graph"): void;
@@ -118,9 +118,26 @@ const handleViewportResize = () => {
   savePosition();
 };
 
+// Beside an open left panel; the control's own position returns when the panel closes.
+const displayLeft = computed(() => {
+  const { x, y } = position.value;
+  const rect = props.sideRect;
+  if (
+    (isDragging.value && hasDragged.value) ||
+    !rect ||
+    x + 45 <= rect.left ||
+    x >= rect.left + rect.width ||
+    y + 45 <= rect.top
+  )
+    return x;
+  const beside = rect.left + rect.width + LAYOUT_CONTROLS_GAP;
+  return beside + 55 <= itemStore.containerBounds.width ? beside : x;
+});
+
 // Above an open dock; the control's own position returns when the dock closes.
 const displayTop = computed(() => {
-  const { x, y } = position.value;
+  const { y } = position.value;
+  const x = displayLeft.value;
   const rect = props.dockRect;
   if (
     (isDragging.value && hasDragged.value) ||
@@ -135,7 +152,7 @@ const displayTop = computed(() => {
 const panelStyle = computed(() => {
   const style: { [key: string]: string } = {};
   const bounds = getCanvasBounds();
-  const isRightHalf = position.value.x > bounds.width / 2;
+  const isRightHalf = displayLeft.value > bounds.width / 2;
   const isBottomHalf = displayTop.value > bounds.height / 2;
 
   if (isRightHalf) {
@@ -206,7 +223,7 @@ const handleMouseDown = (e: MouseEvent) => {
     y: e.clientY,
   };
   initialPosition.value = {
-    x: position.value.x,
+    x: displayLeft.value,
     y: displayTop.value,
   };
 
@@ -290,7 +307,9 @@ onBeforeUnmount(() => {
   /* See zIndex.ts: FLOATING_WIDGET (200) — above panels, below fullscreen. */
   z-index: 200;
   /* Glide out of the dock's way instead of jumping. */
-  transition: top 0.2s ease;
+  transition:
+    top 0.2s ease,
+    left 0.2s ease;
 }
 .layout-widget-wrapper.dragging {
   transition: none;
@@ -306,11 +325,7 @@ onBeforeUnmount(() => {
   height: 45px;
   border-radius: 50%;
   border: none;
-  background: linear-gradient(
-    135deg,
-    var(--color-gradient-purple-start) 0%,
-    var(--color-gradient-purple-end) 100%
-  );
+  background: var(--color-accent);
   box-shadow: var(--shadow-md);
   cursor: move;
   display: flex;
@@ -451,7 +466,7 @@ onBeforeUnmount(() => {
   background: linear-gradient(
     90deg,
     transparent,
-    var(--color-focus-ring-purple-light),
+    var(--color-focus-ring-accent),
     transparent
   );
   transition: left 0.5s;
@@ -469,21 +484,13 @@ onBeforeUnmount(() => {
 
 /* Accent button style for Reset Layout Graph */
 .control-btn.accent {
-  background: linear-gradient(
-    135deg,
-    var(--color-focus-ring-purple-light) 0%,
-    var(--color-focus-ring-purple-light) 100%
-  );
-  border-color: var(--color-gradient-purple-end);
+  background: var(--color-focus-ring-accent);
+  border-color: var(--color-accent);
 }
 
 .control-btn.accent:hover {
-  background: linear-gradient(
-    135deg,
-    var(--color-focus-ring-purple) 0%,
-    var(--color-focus-ring-purple) 100%
-  );
-  border-color: var(--color-gradient-purple-start);
+  background: var(--color-focus-ring-accent-strong);
+  border-color: var(--color-accent);
 }
 
 .control-btn .icon {

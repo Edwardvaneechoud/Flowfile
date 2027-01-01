@@ -8,6 +8,7 @@ the diff layer.
 
 from __future__ import annotations
 
+import functools
 import logging
 from typing import Any
 
@@ -16,12 +17,21 @@ from pydantic import BaseModel, ValidationError
 from flowfile_core.ai import data_rule, node_policy, safety
 from flowfile_core.ai.tools.classification import classify_node_type
 from flowfile_core.ai.tools.dry_run import DryRunCache, dry_run_code
-from flowfile_core.ai.tools.formula_check import formula_refusal, predicate_refusal
+from flowfile_core.ai.tools.formula_check import (
+    formula_refusal,
+    multi_field_refusal,
+    predicate_refusal,
+    rename_formula_refusal,
+)
 from flowfile_core.ai.tools.predictor import (
+    TYPES_NOT_CHECKED,
+    PredictionProblem,
+    ZeroRowBudget,
     _resolve_upstream_schemas,
     collect_column_refs,
-    predict_schema_via_mirror,
+    predict_schema_checked,
     schema_to_dict_list,
+    with_steps_below,
 )
 from flowfile_core.flowfile.flow_data_engine.polars_code_parser import polars_code_parser
 from flowfile_core.schemas import input_schema
@@ -39,6 +49,7 @@ from .._internal import (
     _resolve_insertion_position,
     _resolve_output_names,
 )
+from ..coercions import _coerce_catalog_write
 from ..manual_input import _normalize_manual_input_args
 from ..refusals import (
     COLUMNS_KNOWN_ONCE_RUN,
@@ -46,6 +57,7 @@ from ..refusals import (
     _detect_sink_upstreams,
     _format_settings_validation_refusal,
     _format_sink_upstream_refusal,
+    nothing_configured,
 )
 
 logger = logging.getLogger(__name__)
@@ -100,21 +112,37 @@ def _validate_formula_entries_or_reject(
     session_id: str,
     user_id: int,
     flow_id: int,
+    hidden_values: bool = False,
 ) -> ToolExecutionResult | None:
     """Refuse a node whose formula text cannot run: a Formula node, every failing entry named in one
-    message, an advanced filter, a gate on a formula.
+    message, an advanced filter, a gate on a formula, a Multi-field formula, a Dynamic rename in
+    formula mode. A Formula node or a Multi-field formula that holds no formula at all is refused
+    with what to fill in.
 
     Read without data (:mod:`flowfile_core.ai.tools.formula_check`): an unknown function, Polars
     code and an unclosed bracket are found whatever is known of the input; a missing column needs
     the input's names, and a type error its types, which a step staged in this session
     (``staged_ids``) only predicts. A gate's formula may read its control input, so only its syntax
-    is read. Returns ``None`` for any other node.
+    is read. Returns ``None`` for any other node. With ``hidden_values`` the formula holds values the model was
+    not shown, and the model is told only that it cannot run, since the error may quote them.
     """
     columns = upstream_schemas.get(main_input_id) if main_input_id is not None else None
     trust = "none" if not columns else "names" if main_input_id in (staged_ids or ()) else "full"
     detail: str | None = None
     if node_type == "formula":
-        detail = formula_refusal(getattr(settings, "entries", None) or [], columns, trust=trust)
+        entries = getattr(settings, "entries", None) or []
+        if not any((getattr(entry, "function", "") or "").strip() for entry in entries):
+            detail = (
+                "This Formula step has no formula. Give `functions` at least one entry with the new column's name "
+                "in `field.name` and its formula in `function`, for example "
+                '{"field": {"name": "total"}, "function": "[price] * [quantity]"}.'
+            )
+        else:
+            detail = formula_refusal(entries, columns, trust=trust)
+    elif node_type == "multi_field_formula":
+        detail = multi_field_refusal(getattr(settings, "multi_field_formula_input", None), columns, trust=trust)
+    elif node_type == "dynamic_rename":
+        detail = rename_formula_refusal(getattr(settings, "dynamic_rename_input", None))
     elif node_type == "filter":
         filter_input = getattr(settings, "filter_input", None)
         if getattr(filter_input, "mode", None) == "advanced":
@@ -133,6 +161,7 @@ def _validate_formula_entries_or_reject(
         flow_id=flow_id,
         refusal_reason="formula_validation",
         refusal_detail=detail,
+        refusal_detail_short=f"This step's formula cannot run; {_KIND_ONLY['unknown']}." if hidden_values else None,
     )
 
 
@@ -230,6 +259,108 @@ def _polars_code_column_warnings(
     return polars_code_parser.unknown_column_warnings(code, available)
 
 
+class StepProblem:
+    """What a failed prediction means for a step: refuse it, or stage it with a warning for the person
+    (``diff_warning``, a :class:`~flowfile_core.ai.diff.DiffWarning` as a dict) and one for the model."""
+
+    def __init__(self) -> None:
+        self.refusal_reason: Any = None
+        self.refusal_detail: str | None = None
+        self.diff_warning: dict[str, Any] | None = None
+        self.model_warning: str | None = None
+
+
+_FILE_NOT_THERE = ("no such file", "does not exist", "not found")
+_KIND_ONLY = {
+    "missing_column": "a column it reads is not in its input",
+    "type": "a column's type does not fit what the step does with it",
+    "code": "its code or formula cannot be read",
+    "unknown": "the error text is left out, since it may quote values that were not sent",
+}
+
+
+def _weigh_problem(
+    problem: PredictionProblem | None,
+    *,
+    node_type: str,
+    node_id: int,
+    input_ids: list[int],
+    upstream_schemas: dict[int, Any],
+    staged_ids: Any,
+    settings: BaseModel | None = None,
+    hidden_values: bool = False,
+    values_may_go: bool = True,
+) -> StepProblem:
+    """Decide what the error a step's prediction raised means (:func:`predict_schema_checked`).
+
+    A step is refused only for what is its own fault for certain, so the model repairs it as it repairs a refused
+    formula: SQL that does not parse or calls a function that does not exist, a column that none of its inputs
+    has, and, when every input is a step of the canvas whose column types are known, a type that does not fit (a
+    sum over text, a join on a number and a text). A type that does not fit the columns a step staged or changed in
+    this session only predicts is staged with ``will_fail`` on the card. Any other error is a ``note``, and nothing is
+    said when an input's columns are not known: the error may then be about the missing input, not the step.
+
+    Settings that still hold a ``${param}`` are not what runs, so an error in how they read is a ``note``, never a
+    refusal. With ``hidden_values`` the settings hold values the model was not shown (marks put back from the
+    canvas), and the error is named by its kind only, since its text may quote them. A source's error may quote a
+    cell of what it reads, so without ``values_may_go`` the model is told only that the file is not there or that
+    the text is left out, and the card gets the text.
+    """
+    out = StepProblem()
+    if problem is None:
+        return out
+    text = _KIND_ONLY[problem.kind] if hidden_values else problem.text
+    if problem.kind == "code" and settings is not None and "${" in settings.model_dump_json():
+        problem = PredictionProblem("unknown", problem.text)
+    if not input_ids:
+        # A source reads something outside the flow; a file that is not there has its own warning on the card.
+        no_file = node_type == "read" and any(mark in text.lower() for mark in _FILE_NOT_THERE)
+        shown = text if values_may_go else "the file is not there" if no_file else _KIND_ONLY["unknown"]
+        out.model_warning = f"This step's columns could not be read: {shown}"
+        if not no_file:
+            out.diff_warning = {
+                "kind": "note",
+                "node_id": node_id,
+                "message": f"This step's columns could not be read before it runs: {text}",
+            }
+        return out
+    if any(not upstream_schemas.get(uid) for uid in input_ids):
+        return out
+    predicted_only = any(uid in (staged_ids or ()) for uid in input_ids)
+    how_to_fix = " Change the step so that it runs over these columns, or add a step before it that makes them fit."
+    if problem.kind == "code":
+        out.refusal_reason = "sql_query_validation" if node_type == "sql_query" else "settings_validation"
+        out.refusal_detail = f"This step cannot run: {text}"
+    elif problem.kind == "missing_column":
+        out.refusal_reason = "unknown_columns"
+        out.refusal_detail = f"This step cannot run: {text}"
+    elif problem.kind == "type" and not predicted_only:
+        out.refusal_reason = "settings_validation"
+        out.refusal_detail = f"This step cannot run over its input's column types: {text}.{how_to_fix}"
+    elif problem.kind == "type":
+        out.diff_warning = {"kind": "will_fail", "node_id": node_id, "message": f"This step will fail: {text}"}
+        out.model_warning = (
+            f"This step will fail when it runs: {text}.{how_to_fix} You can change this staged step with "
+            "flowfile.graph.update_node_settings."
+        )
+    else:
+        out.diff_warning = {
+            "kind": "note",
+            "node_id": node_id,
+            "message": f"This step could not be checked before it runs: {text}",
+        }
+        out.model_warning = f"This step could not be checked: {text}"
+    return out
+
+
+def _diff_warnings(weighed: StepProblem, budget: ZeroRowBudget, node_id: int) -> list[dict[str, Any]]:
+    """What the card says of a staged step: its problem, and that its types were not checked when the worker gave the
+    check of them no answer."""
+    unanswered = {"kind": "note", "node_id": node_id, "message": TYPES_NOT_CHECKED}
+    said = [weighed.diff_warning] if weighed.diff_warning is not None else []
+    return said if budget.all_answered else [*said, unanswered]
+
+
 def _first_mark(value: Any, where: str = "settings") -> tuple[str, str] | None:
     """Where ``value`` first holds a mark of the data rule, and the text there; ``None`` when it holds none."""
     if data_rule.holds_mark(value):
@@ -259,6 +390,9 @@ def _handle_add_node(
     staged_offset_index: int = 0,
     extra_upstream_positions: dict[int, tuple[float, float]] | None = None,
     extra_upstream_schemas: dict[int, Any] | None = None,
+    send_values: bool = False,
+    staged_steps: dict[int, dict[str, Any]] | None = None,
+    run_budget: ZeroRowBudget | None = None,
 ) -> ToolExecutionResult:
     # Every audit row this function emits piggybacks on tool_args under
     # the namespaced ``__planner_meta__`` key. Rebind ``redacted_args``
@@ -268,6 +402,14 @@ def _handle_add_node(
     # AiAuditEvent ORM has no ``extra`` column.)
     if audit_meta is not None:
         redacted_args = {**redacted_args, "__planner_meta__": audit_meta}
+    reject = functools.partial(
+        _reject_and_audit,
+        tool_name=tool_name,
+        tool_args=redacted_args,
+        session_id=session_id,
+        user_id=user_id,
+        flow_id=flow.flow_id,
+    )
 
     # Auto-layout: when the caller didn't supply pos_x/pos_y (both
     # ``None``), derive them from the upstream's canvas position so
@@ -283,12 +425,15 @@ def _handle_add_node(
         insertion_context = insertion_context.model_copy(update={"pos_x": resolved_x, "pos_y": resolved_y})
 
     # Agent surfaces are not allowed to stage writer-shaped node types
-    # (output / database_writer / cloud_storage_writer / catalog_writer).
+    # (output / database_writer / cloud_storage_writer); a catalog_writer
+    # that makes a new table is staged for the person (node_policy).
     # The catalog filter in registry.build_tool_catalog already hides
     # them from the LLM-facing tool list, but the LLM can hallucinate a
     # call name (or a future regression could re-expose the tool);
     # refuse here so the safety property holds regardless of how the
     # call reached us.
+    if node_type == "catalog_writer":
+        tool_args = _coerce_catalog_write(tool_args)
     if node_type in node_policy.WRITER_TYPES:
         return _reject_and_audit(
             tool_name=tool_name,
@@ -299,11 +444,13 @@ def _handle_add_node(
             refusal_reason="writer_blocked",
             refusal_detail=(
                 f"node_type {node_type!r} is blocked for AI agent use. "
-                "Writer nodes (output / database_writer / cloud_storage_writer / "
-                "catalog_writer) cannot be staged by the agent — the user adds "
-                "these manually. Suggest the node to the user instead, or pick "
+                "Writer nodes (output / database_writer / cloud_storage_writer) "
+                "cannot be staged by the agent — the user adds "
+                "these manually. Only when the person asked for a catalog table, "
+                "catalog_writer can save a new one. Suggest the node to the user instead, or pick "
                 "a transformation node (filter, sort, group_by, formula, "
-                "polars_code, select, …) for the next step."
+                "polars_code, select, …) for the next step. When you tell the "
+                'person, call the file writer by its palette name, "Write data".'
             ),
         )
     if node_policy.refused(node_type, "add", tool_args):
@@ -315,6 +462,12 @@ def _handle_add_node(
             flow_id=flow.flow_id,
             refusal_reason="node_policy",
             refusal_detail=node_policy.refusal_detail(node_type, "add"),
+        )
+
+    if node_type == "user_defined":
+        return reject(
+            refusal_reason="settings_validation",
+            refusal_detail="user_defined is no step of its own: add an installed custom node by its own node_type.",
         )
 
     settings_cls = get_settings_class_for_node_type(node_type)
@@ -408,6 +561,22 @@ def _handle_add_node(
             refusal_detail=_format_settings_validation_refusal(exc=exc, settings_cls=settings_cls, node_type=node_type),
         )
 
+    unconfigured = nothing_configured(node_type, settings)
+    if unconfigured is not None:
+        return reject(refusal_reason="settings_validation", refusal_detail=unconfigured)
+
+    if isinstance(settings, input_schema.UserDefinedNode):
+        from flowfile_core.ai.tools import step_menu
+
+        wired = {*insertion_context.upstream_node_ids, insertion_context.right_input_node_id} - {None}
+        wrong = (
+            step_menu.kernel_refusal(node_type, settings.kernel_id)
+            or step_menu.inputs_refusal(node_type, len(wired))
+            or step_menu.form_refusal(node_type, settings.settings)
+        )
+        if wrong is not None:
+            return reject(refusal_reason="settings_validation", refusal_detail=wrong)
+
     # An add applied at once never lands on a live node, whatever shape its id arrived in.
     if mode == "apply" and flow.get_node(settings.node_id) is not None:
         return _reject_and_audit(
@@ -419,6 +588,14 @@ def _handle_add_node(
             refusal_reason="self_loop_prevented",
             refusal_detail=f"node_id {settings.node_id} is already on the canvas; leave node_id out of a new node.",
         )
+
+    if node_type == "catalog_writer":
+        from flowfile_core.ai.context import catalog_targets
+
+        try:
+            settings = catalog_targets.new_table(settings, user_id)
+        except catalog_targets.NotWritable as refusal:
+            return reject(refusal_reason="settings_validation", refusal_detail=refusal.for_model)
 
     # A reader added by its table's id alone gets the table's names; nothing is refused here.
     if node_type == "catalog_reader":
@@ -432,7 +609,7 @@ def _handle_add_node(
     upstream_check_ids = [uid for uid in (insertion_context.upstream_node_ids or []) if isinstance(uid, int)]
     if isinstance(insertion_context.right_input_node_id, int):
         upstream_check_ids.append(insertion_context.right_input_node_id)
-    sink_upstreams = _detect_sink_upstreams(flow, upstream_check_ids)
+    sink_upstreams = _detect_sink_upstreams(flow, upstream_check_ids, staged_steps)
     if sink_upstreams:
         return _reject_and_audit(
             tool_name=tool_name,
@@ -441,7 +618,7 @@ def _handle_add_node(
             user_id=user_id,
             flow_id=flow.flow_id,
             refusal_reason="upstream_is_sink",
-            refusal_detail=_format_sink_upstream_refusal(flow, sink_upstreams),
+            refusal_detail=_format_sink_upstream_refusal(flow, sink_upstreams, staged_steps),
         )
 
     # --- Refusal stage 1.6: join-shaped wire validation ---
@@ -576,6 +753,8 @@ def _handle_add_node(
     upstream_ids = list(insertion_context.upstream_node_ids)
     if insertion_context.right_input_node_id is not None and insertion_context.right_input_node_id not in upstream_ids:
         upstream_ids.append(insertion_context.right_input_node_id)
+    run_budget = run_budget or ZeroRowBudget()
+    extra_upstream_schemas = with_steps_below(flow, extra_upstream_schemas, upstream_ids, budget=run_budget.for_step())
     upstream_schemas, warnings = _resolve_upstream_schemas(flow, upstream_ids, staged_schemas=extra_upstream_schemas)
 
     formula_rejection = _validate_formula_entries_or_reject(
@@ -594,8 +773,9 @@ def _handle_add_node(
         return formula_rejection
 
     # --- Refusal stage 3: column refs ---
+    # With an input whose columns are not known, a name may be a column of that input.
     refs = collect_column_refs(node_type, settings)
-    if refs and upstream_schemas:
+    if refs and upstream_schemas and all(uid in upstream_schemas for uid in upstream_ids):
         available: list[str] = []
         seen: set[str] = set()
         for cols in upstream_schemas.values():
@@ -617,8 +797,9 @@ def _handle_add_node(
             )
 
     # --- Predict output schema ---
-    node_class = classify_node_type(node_type)
+    node_class = classify_node_type(node_type, settings)
     predicted: list[Any] | None = None
+    diff_warnings: list[dict[str, Any]] = []
     if node_class == "dynamic":
         if code is None:
             warnings.append(f"dynamic node {node_type} has no code-bearing field; output schema cannot be predicted")
@@ -645,13 +826,31 @@ def _handle_add_node(
                 logger.warning("dry-run failed for %s/%s: %s", node_type, settings.node_id, exc)
                 warnings.append(f"kernel dry-run failed: {exc}; output schema deferred")
     else:
-        predicted = predict_schema_via_mirror(
+        budget = run_budget.for_step()
+        predicted, problem = predict_schema_checked(
             node_type,
             settings,
             upstream_schemas,
             right_input_node_id=insertion_context.right_input_node_id,
             flow=flow,
+            check_types=True,
+            budget=budget,
         )
+        weighed = _weigh_problem(
+            problem,
+            node_type=node_type,
+            node_id=settings.node_id,
+            input_ids=upstream_ids,
+            upstream_schemas=upstream_schemas,
+            staged_ids=extra_upstream_schemas,
+            settings=settings,
+            values_may_go=problem is None or (send_values and not data_rule.flow_kept_columns(flow, user_id)),
+        )
+        if weighed.refusal_detail is not None:
+            return reject(refusal_reason=weighed.refusal_reason, refusal_detail=weighed.refusal_detail)
+        if weighed.model_warning is not None:
+            warnings.append(weighed.model_warning)
+        diff_warnings = _diff_warnings(weighed, budget, settings.node_id)
 
     # --- Apply or stage ---
     if mode == "stage":
@@ -661,6 +860,8 @@ def _handle_add_node(
             "insertion_context": insertion_context.model_dump(),
             "predicted_output_schema": schema_to_dict_list(predicted),
         }
+        if diff_warnings:
+            payload["diff_warnings"] = diff_warnings
         audit_row = _record_event(
             session_id=session_id,
             user_id=user_id,
@@ -714,12 +915,28 @@ def _handle_add_node(
     )
 
 
+def _place_step(flow, node_type: str, settings: BaseModel) -> None:
+    """Put a step with ``settings`` on ``flow``, new or in place of the one with its id. A custom node has no
+    ``add_<type>`` method of its own: it goes through the path the settings drawer and the flow loader use."""
+    if isinstance(settings, input_schema.UserDefinedNode):
+        from flowfile_core.configs.node_store import CUSTOM_NODE_STORE
+
+        if node_type not in CUSTOM_NODE_STORE:
+            raise ValueError(f"The custom node {node_type!r} is not installed.")
+        settings.is_user_defined = True
+        flow._place_user_defined_node(node_type, settings)
+        return
+    add_method = getattr(flow, f"add_{node_type}", None)
+    if add_method is None:
+        raise ValueError(f"flow has no add_{node_type} method")
+    add_method(settings)
+
+
 def _apply_add_node(flow, node_type: str, settings: BaseModel, ctx: InsertionContext) -> None:
-    """Real-graph mutation: dispatch ``add_<node_type>`` then wire connections."""
+    """Real-graph mutation: place the step (:func:`_place_step`) then wire connections."""
     from flowfile_core.flowfile.flow_graph import add_connection
 
-    add_method = getattr(flow, f"add_{node_type}")
-    add_method(settings)
+    _place_step(flow, node_type, settings)
 
     target_id = settings.node_id
     main_ids = [uid for uid in ctx.upstream_node_ids if uid != ctx.right_input_node_id]

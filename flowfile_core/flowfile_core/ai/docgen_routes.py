@@ -170,6 +170,7 @@ async def generate_documentation(
         local=local,
         send_values=values,
         kept_columns=kept,
+        whole_lists=True,
     )
 
     flow_name = _resolve_flow_name(flow, body.flow_id)
