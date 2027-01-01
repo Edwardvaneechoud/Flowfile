@@ -104,7 +104,11 @@ export function createNodeCategories(): NodeCategory[] {
         { type: 'geo_spatial_info', name: 'Spatial Info', icon: '', inputs: 1, outputs: 1, available: false, keywords: ['spatial', 'geo', 'area', 'length', 'centroid', 'bounding box'], docsAnchor: 'spatial-info' },
         { type: 'geo_distance', name: 'Distance', icon: '', inputs: 1, outputs: 1, available: false, keywords: ['spatial', 'geo', 'distance'], docsAnchor: 'distance' },
         { type: 'geo_spatial_match', name: 'Spatial Match', icon: '', inputs: 2, outputs: 2, available: false, keywords: ['spatial', 'geo', 'spatial join', 'point in polygon', 'intersects'], docsAnchor: 'spatial-match' },
-        { type: 'geo_find_nearest', name: 'Find Nearest', icon: '', inputs: 2, outputs: 1, available: false, keywords: ['spatial', 'geo', 'nearest', 'closest', 'distance'], docsAnchor: 'find-nearest' }
+        { type: 'geo_find_nearest', name: 'Find Nearest', icon: '', inputs: 2, outputs: 2, available: false, keywords: ['spatial', 'geo', 'nearest', 'closest', 'distance'], docsAnchor: 'find-nearest' },
+        { type: 'geo_generalize', name: 'Generalize', icon: '', inputs: 1, outputs: 1, available: false, keywords: ['spatial', 'geo', 'simplify', 'outline', 'fewer points'], docsAnchor: 'generalize' },
+        { type: 'geo_spatial_process', name: 'Spatial Process', icon: '', inputs: 1, outputs: 1, available: false, keywords: ['spatial', 'geo', 'combine', 'intersection', 'cut', 'overlap'], docsAnchor: 'spatial-process' },
+        { type: 'geo_build_shapes', name: 'Build Shapes', icon: '', inputs: 1, outputs: 1, available: false, keywords: ['spatial', 'geo', 'polygon', 'line', 'convex hull'], docsAnchor: 'build-shapes' },
+        { type: 'geo_make_grid', name: 'Make Grid', icon: '', inputs: 1, outputs: 1, available: false, keywords: ['spatial', 'geo', 'grid', 'cell', 'tile'], docsAnchor: 'make-grid' }
       ]
     },
     {

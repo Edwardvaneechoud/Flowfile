@@ -10,7 +10,14 @@ const state = vi.hoisted(() => ({
     requestReload: (() => undefined) as () => void,
     requestLayoutReset: (() => undefined) as () => void,
   },
-  editor: { isRunning: false, isDrawerOpen: false, openAiDrawer: (() => undefined) as () => void },
+  editor: {
+    isRunning: false,
+    isDrawerOpen: false,
+    openAiDrawer: (() => undefined) as () => void,
+    requestRun: (() => undefined) as (settled: RunSettled) => void,
+    runSettled: null as RunSettled | null,
+    noteExecutionMode: (() => undefined) as (flowId: number, mode: string) => void,
+  },
   node: {
     nodeId: -1,
     nodeDescriptions: {} as Record<number, Record<number, { description: string }>>,
@@ -22,7 +29,14 @@ const state = vi.hoisted(() => ({
       (flowId: number, nodeId: number, text: string) => Promise<{ success: boolean }>
     >(async () => ({ success: true })),
   },
-  results: { runResults: {} as Record<number, unknown> },
+  results: {
+    runResults: {} as Record<number, unknown>,
+    runPending: {} as Record<number, boolean>,
+  },
+  flowApi: {
+    getFlowSettings: vi.fn<(flowId: number) => Promise<Record<string, unknown> | null>>(),
+    updateFlowSettings: vi.fn<(settings: Record<string, unknown>) => Promise<null>>(),
+  },
   sync: {
     rekeyedTo: null as { from: number; to: number } | null,
     closeCount: 0,
@@ -70,6 +84,7 @@ vi.mock("../../../stores/flow-store", () => ({ useFlowStore: () => state.flow })
 vi.mock("../../../stores/editor-store", () => ({ useEditorStore: () => state.editor }));
 vi.mock("../../../stores/node-store", () => ({ useNodeStore: () => state.node }));
 vi.mock("../../../api/node.api", () => ({ NodeApi: state.api }));
+vi.mock("../../../api/flow.api", () => ({ FlowApi: state.flowApi }));
 vi.mock("../../../stores/results-store", () => ({ useResultsStore: () => state.results }));
 vi.mock("../../../stores/flow-sync-store", () => ({ useFlowSyncStore: () => state.sync }));
 vi.mock("../../../stores/semantic-model-store", () => ({
@@ -88,6 +103,7 @@ vi.mock("../../../views/CatalogView/semantic/semanticFormat", () => ({
 }));
 
 import { assistantHost, setAssistantHost, setAssistantRouter, type AssistantHost } from "./index";
+import type { RunSettled } from "../../../stores/editor-store";
 
 const node = (id: number, label: string, x = 0) =>
   reactive({
@@ -113,14 +129,21 @@ beforeEach(() => {
       requestReload: vi.fn(),
       requestLayoutReset: vi.fn(),
     }),
-    editor: reactive({ isRunning: false, isDrawerOpen: false, openAiDrawer: vi.fn() }),
+    editor: reactive({
+      isRunning: false,
+      isDrawerOpen: false,
+      openAiDrawer: vi.fn(),
+      requestRun: vi.fn(),
+      runSettled: null,
+      noteExecutionMode: vi.fn(),
+    }),
     node: reactive({
       nodeId: -1,
       nodeDescriptions: {},
       setNodeDescription: vi.fn(async () => undefined),
       cacheNodeDescriptionDict: vi.fn(),
     }),
-    results: reactive({ runResults: {} }),
+    results: reactive({ runResults: {}, runPending: {} }),
     sync: reactive({ rekeyedTo: null, closeCount: 0, closedFlowId: null }),
     semantic: reactive({ focusTableId: null, namespaceId: null, load: vi.fn() }),
     dashboard: { handQuestion: vi.fn() },
@@ -153,6 +176,8 @@ beforeEach(() => {
   state.openNewNode.mockReset();
   state.duplicateNode.mockReset();
   state.api.setNodeDescription.mockClear();
+  state.flowApi.getFlowSettings.mockReset();
+  state.flowApi.updateFlowSettings.mockReset().mockResolvedValue(null);
   setAssistantRouter({ push, currentRoute: ref(route) } as never);
   setActivePinia(createPinia());
   setAssistantHost(null);
@@ -267,6 +292,104 @@ describe("the local assistant host", () => {
     await expect(
       assistantHost().run({ type: "showAnswerStep", flowId: 2, nodeId: 4 }),
     ).rejects.toThrow("That flow is not open in the Designer.");
+  });
+
+  it("runs the Designer's flow through the toolbar's Run, and answers once core took the run", async () => {
+    state.editor.requestRun = vi.fn((settled) => {
+      state.editor.runSettled = null;
+      queueMicrotask(() => settled(true));
+    });
+    await assistantHost().run({ type: "runFlow", flowId: 1 });
+    expect(state.editor.requestRun).toHaveBeenCalledTimes(1);
+  });
+
+  it("starts no run of another flow or of one that runs, and says when a run did not start", async () => {
+    const host = assistantHost();
+    await expect(host.run({ type: "runFlow", flowId: 2 })).rejects.toThrow(
+      "That flow is not open in the Designer.",
+    );
+    state.editor.isRunning = true;
+    await expect(host.run({ type: "runFlow", flowId: 1 })).rejects.toThrow(
+      "The flow is running already.",
+    );
+    expect(state.editor.requestRun).not.toHaveBeenCalled();
+
+    // the toolbar took the request and says how its start ended
+    state.editor.isRunning = false;
+    const answers = (started: boolean | undefined) =>
+      vi.fn((settled: RunSettled) => {
+        state.editor.runSettled = null;
+        queueMicrotask(() => settled(started));
+      });
+    state.editor.requestRun = answers(false);
+    await expect(host.run({ type: "runFlow", flowId: 1 })).rejects.toThrow(
+      "The run did not start.",
+    );
+    state.editor.requestRun = answers(undefined);
+    await expect(host.run({ type: "runFlow", flowId: 1 })).rejects.toThrow(
+      "The flow is running already.",
+    );
+
+    // no toolbar on screen takes the request
+    state.editor.requestRun = vi.fn((settled) => (state.editor.runSettled = settled));
+    await expect(host.run({ type: "runFlow", flowId: 1 })).rejects.toThrow(
+      "The run did not start.",
+    );
+    expect(state.editor.runSettled).toBeNull();
+  });
+
+  it("waits for a slow start, whatever happens to the mark of a starting run", async () => {
+    vi.useFakeTimers();
+    try {
+      let settle: RunSettled = () => undefined;
+      state.editor.requestRun = vi.fn((settled) => (settle = settled));
+      state.results.runPending[1] = true;
+      const ended = vi.fn();
+      const run = assistantHost().run({ type: "runFlow", flowId: 1 }).then(ended);
+      delete state.results.runPending[1];
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(ended).not.toHaveBeenCalled();
+      settle(true);
+      await run;
+      expect(ended).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("saves another execution mode on the flow's own settings and tells the toolbar", async () => {
+    const host = assistantHost();
+    const settings = { flow_id: 1, name: "Sales", execution_mode: "Performance" };
+    state.flowApi.getFlowSettings.mockResolvedValue(settings);
+    await host.run({ type: "setExecutionMode", flowId: 1, mode: "Development" });
+    expect(state.flowApi.updateFlowSettings).toHaveBeenCalledWith({
+      ...settings,
+      execution_mode: "Development",
+    });
+    expect(state.editor.noteExecutionMode).toHaveBeenCalledWith(1, "Development");
+
+    // already in that mode: nothing is saved
+    await host.run({ type: "setExecutionMode", flowId: 1, mode: "Performance" });
+    expect(state.flowApi.updateFlowSettings).toHaveBeenCalledTimes(1);
+    expect(state.editor.noteExecutionMode).toHaveBeenCalledTimes(1);
+  });
+
+  it("changes no mode of another flow, of a running one, or when the settings cannot be read or saved", async () => {
+    const host = assistantHost();
+    const change = (flowId = 1) =>
+      host.run({ type: "setExecutionMode", flowId, mode: "Development" });
+    await expect(change(2)).rejects.toThrow("That flow is not open in the Designer.");
+    state.editor.isRunning = true;
+    await expect(change()).rejects.toThrow("The flow is running already.");
+    expect(state.flowApi.getFlowSettings).not.toHaveBeenCalled();
+
+    state.editor.isRunning = false;
+    state.flowApi.getFlowSettings.mockResolvedValue(null);
+    await expect(change()).rejects.toThrow("The execution mode could not be changed.");
+    state.flowApi.getFlowSettings.mockResolvedValue({ flow_id: 1, execution_mode: "Performance" });
+    state.flowApi.updateFlowSettings.mockRejectedValue(new Error("500"));
+    await expect(change()).rejects.toThrow("The execution mode could not be changed.");
+    expect(state.editor.noteExecutionMode).not.toHaveBeenCalled();
   });
 
   it("reloads or lays out the canvas only when it shows the flow", async () => {

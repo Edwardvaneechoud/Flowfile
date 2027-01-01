@@ -48,7 +48,7 @@
           id="geo-find-nearest-max-distance"
           label="Maximum distance"
           optional
-          hint="Metres on longitude/latitude, else the units of the coordinate system. Target rows with nothing in reach are left out."
+          hint="Target rows with nothing in reach go to the second output."
         >
           <el-input-number
             id="geo-find-nearest-max-distance"
@@ -59,15 +59,17 @@
             placeholder="No limit"
           />
         </geo-field>
+
+        <geo-unit-field
+          id="geo-find-nearest-unit"
+          v-model="settings.unit"
+          note="For the maximum distance and the distance column."
+        />
       </div>
 
       <div class="listbox-wrapper">
         <div class="listbox-subtitle">Output</div>
-        <geo-field
-          id="geo-find-nearest-distance-name"
-          label="Distance column"
-          hint="Metres on longitude/latitude, else the units of the coordinate system."
-        >
+        <geo-field id="geo-find-nearest-distance-name" label="Distance column">
           <el-input
             id="geo-find-nearest-distance-name"
             v-model="settings.distance_column_name"
@@ -82,6 +84,12 @@
             size="small"
           />
         </geo-field>
+      </div>
+
+      <div class="info-banner">
+        The first output holds the matches: the target's columns, then the universe's, with
+        <code>_right</code> added to a name the target already has, then the distance and the rank.
+        The second output holds the target rows without a match.
       </div>
 
       <div class="info-banner">
@@ -105,7 +113,9 @@ import type {
   NodeGeoFindNearest,
 } from "../../../../../types/node.types";
 import GeoField from "../geoShared/GeoField.vue";
+import GeoUnitField from "../geoShared/GeoUnitField.vue";
 import {
+  DEFAULT_UNIT,
   NO_GEOMETRY_HINT,
   createNodeBase,
   geometryOptions,
@@ -118,6 +128,7 @@ const createSettings = (): GeoFindNearestInput => ({
   universe_column: "",
   number_of_matches: 1,
   max_distance: null,
+  unit: DEFAULT_UNIT,
   distance_column_name: "distance",
   rank_column_name: "nearest_rank",
 });
@@ -184,5 +195,12 @@ defineExpose({ loadNodeData, pushNodeData, saveSettings });
   border-left: 3px solid var(--color-info, #1890ff);
   font-size: var(--font-size-sm);
   color: var(--color-text-primary);
+}
+
+code {
+  background: var(--color-background-secondary, #f5f5f5);
+  padding: 0 4px;
+  border-radius: 3px;
+  font-size: 0.9em;
 }
 </style>

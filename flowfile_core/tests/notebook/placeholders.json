@@ -24,6 +24,7 @@
   "multi_field_formula_replace_all_round_trip": [],
   "multiple_output_formats": [],
   "node_reference_in_join": [],
+  "nodes_that_make_shapes_flowframe_export_calls_the_native_methods": [],
   "parquet_read": [],
   "pivot_operation": [],
   "random_split_per_handle_downstream": [],

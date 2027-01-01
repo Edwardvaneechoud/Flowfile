@@ -30,6 +30,9 @@ The pages group them as the palette does: [Input Sources](input.md), [Transforma
 | Put rows with a longitude and latitude on the map | [Create points](spatial.md#create-points) |
 | Find which zone or region each location lies in | [Spatial match](spatial.md#spatial-match) |
 | Find the closest store, depot or branch | [Find nearest](spatial.md#find-nearest) |
+| Find the area two regions share, or cut one out of the other | [Spatial process](spatial.md#spatial-process) |
+| Draw a route or an outline through points | [Build shapes](spatial.md#build-shapes) |
+| Divide an area into equal squares | [Make grid](spatial.md#make-grid) |
 | Read every file in a folder | [List files](input.md#list-files) |
 | Look at the data before deciding what to do | [Explore data](output.md#explore-data) |
 | Save a result colleagues can query and chart | [Write to Catalog](output.md#catalog-writer) |
@@ -48,6 +51,7 @@ For anything else, [build your own node](../node-designer.md) or [install a comm
 | [API response](output.md#api-response) | Return this dataset as the body of an HTTP API endpoint | Output | |
 | [Apply Model](ml.md#apply-model) | Score data with a trained model | Machine Learning | |
 | [Buffer](spatial.md#buffer) | Draw an area around every shape at a set distance | Spatial | |
+| [Build shapes](spatial.md#build-shapes) | Turn the points of several rows into a polygon or a line per group | Spatial | |
 | [Count records](aggregate.md#count-records) | Calculate the total number of rows | Aggregations | ● |
 | [Create points](spatial.md#create-points) | Turn longitude and latitude columns into a point per row | Spatial | |
 | [Cross join](combine.md#cross-join) | Create all possible combinations between two datasets | Combine | ● |
@@ -64,12 +68,14 @@ For anything else, [build your own node](../node-designer.md) or [install a comm
 | [Formula](transform.md#formula) | Create or modify columns using custom expressions | Transformations | ● |
 | [Fuzzy match](combine.md#fuzzy-match) | Join datasets based on similar values instead of exact matches | Combine | |
 | [Gate](combine.md#gate) | Pass data through only when a condition holds; otherwise skip what follows | Combine | |
+| [Generalize](spatial.md#generalize) | Draw lines and polygons with fewer points | Spatial | |
 | [Google Analytics](input.md#google-analytics-reader) | Load reports from a Google Analytics 4 property | Input | |
 | [Graph solver](combine.md#graph-solver) | Group related records in graph-structured data | Combine | |
 | [Group by](aggregate.md#group-by) | Aggregate data by grouping and calculating statistics | Aggregations | ● |
 | [Join](combine.md#join) | Merge two datasets based on matching column values | Combine | ● |
 | [Kafka Source](input.md#kafka-source) | Read data from a Kafka or Redpanda topic | Input | |
 | [List files](input.md#list-files) | List a folder's contents as a table | Input | |
+| [Make grid](spatial.md#make-grid) | Lay a grid of square cells over shapes, one row per cell | Spatial | |
 | [Manual input](input.md#manual-input) | Create data directly | Input | ● |
 | [Multi-field formula](transform.md#multi-field-formula) | Apply one expression to many columns at once | Transformations | |
 | [Pivot data](aggregate.md#pivot-data) | Convert data from long format to wide format | Aggregations | ● |
@@ -87,6 +93,7 @@ For anything else, [build your own node](../node-designer.md) or [install a comm
 | [Sort data](transform.md#sort-data) | Order your data by one or more columns | Transformations | ● |
 | [Spatial info](spatial.md#spatial-info) | Measure a shape: area, length, centroid, bounding box, point count | Spatial | |
 | [Spatial match](spatial.md#spatial-match) | Match two datasets on how their shapes relate, such as points inside areas | Spatial | |
+| [Spatial process](spatial.md#spatial-process) | Combine, intersect or cut the polygons in two columns, row by row | Spatial | |
 | [SQL Query](transform.md#sql-query) | Write SQL queries against connected data sources | Transformations | |
 | [Take Sample](transform.md#take-sample) | Work with a subset of your data | Transformations | ● |
 | [Text to rows](transform.md#text-to-rows) | Split text into multiple rows based on a delimiter | Transformations | |

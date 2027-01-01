@@ -87,7 +87,7 @@ describe("NODE_DOC_PAGES", () => {
   // the palette and have no docs section - external_source (prod_ready: false) and
   // polars_lazy_frame (dict-only). Every other node type is documented.
   it("covers every palette node type", () => {
-    expect(entries).toHaveLength(55);
+    expect(entries).toHaveLength(59);
   });
 });
 

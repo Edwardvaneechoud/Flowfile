@@ -80,7 +80,16 @@ const retryStatus = (): void => {
 // Results' empty state and lost-status line ask through the editor store.
 watch(
   () => editorStore.runRequest,
-  () => runFlow(),
+  async () => {
+    const settled = editorStore.runSettled;
+    editorStore.runSettled = null;
+    let started: boolean | undefined = false;
+    try {
+      if (runButton.value) started = await runButton.value.runFlow();
+    } finally {
+      settled?.(started);
+    }
+  },
 );
 watch(
   () => editorStore.retryStatusRequest,

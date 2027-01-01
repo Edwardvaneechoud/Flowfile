@@ -147,7 +147,9 @@ white→transparent.)
 - **spatial (green):** geo_create_points=map pin+plus · geo_buffer=dot in a ring, dashed outer ring ·
   geo_spatial_info=polygon over a dimension line · geo_distance=two pins + dashed arc ·
   geo_spatial_match=polygon, dot inside, ghost dot outside ·
-  geo_find_nearest=ring linked to the closest dot, ghost dots further off
+  geo_find_nearest=ring linked to the closest dot, ghost dots further off ·
+  geo_generalize=ghost zigzag over a line with three dots · geo_spatial_process=two squares, overlap solid ·
+  geo_build_shapes=dots joined into a polygon · geo_make_grid=polygon cut into cells
 - **default (slate):** `user-defined-icon` = puzzle piece. The group-agnostic fallback for
   user-authored custom nodes, so it uses its own **slate** gradient (`#8B93A6`→`#586274`) —
   never one of the seven group hues, so it can't masquerade as a category. The persisted key

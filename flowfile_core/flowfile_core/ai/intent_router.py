@@ -192,9 +192,17 @@ def _may_name_path(message: str) -> bool:
     return _MAY_BE_PATH.search(message) is not None or names_a_file(message)
 
 
-_KIND_VALUES = ("build", "chat", "ambiguous", "data", "catalog", "dashboard", "node", "undo")
-ClassifiedKind = Literal["build", "chat", "ambiguous", "data", "catalog", "dashboard", "node", "undo"]
+_KIND_VALUES = ("build", "chat", "ambiguous", "data", "catalog", "dashboard", "node", "undo", "run", "mode")
+ClassifiedKind = Literal["build", "chat", "ambiguous", "data", "catalog", "dashboard", "node", "undo", "run", "mode"]
 RouteVerdict = Literal["chat", "agent", "ask"]
+ExecutionMode = Literal["Development", "Performance"]
+
+_MODE_WORDS: dict[str, ExecutionMode] = {
+    "development": "Development",
+    "debug": "Development",
+    "performance": "Performance",
+}
+"""What the model may write as ``mode``, and the flow setting each names."""
 
 
 @dataclass(slots=True, frozen=True)
@@ -215,6 +223,8 @@ class IntentClassification:
     whether to build a custom node, never for a request that says itself which node to build.
     ``profile`` is true only for a ``data`` message that asks what a table or file in view holds as a whole.
     ``undo`` asks to take back the last change of the open flow as a whole (:func:`is_undo_request`).
+    ``run`` orders the open flow to be run now (:func:`is_run_request`) and ``mode`` only how it runs from now on
+    (:func:`is_mode_request`); ``execution_mode`` is the mode either names, ``None`` for a run that names none.
     """
 
     kind: ClassifiedKind
@@ -222,6 +232,7 @@ class IntentClassification:
     reason: str
     follow: bool = False
     profile: bool = False
+    execution_mode: ExecutionMode | None = None
 
 
 _RULES = (
@@ -811,6 +822,36 @@ _RULES = (
     "user: \"undo the join I asked for this morning\"\n"
     "→ {\"kind\": \"build\", \"confidence\": 0.85, \"follow\": false, \"profile\": false,\n"
     "   \"reason\": \"names one step to take out, not the last change as a whole\"}\n\n"
+    "<<runs>>"
+    "RUN RULE. With a flow open, return 'run' when the person orders the open flow to be run now ('run the flow', "
+    "'run it now', 'start the flow', 'execute this flow', 'run it again', 'voer de flow uit'), in any language: the "
+    "app then asks the person whether it may run the flow, and no model changes the flow. Return 'mode' when the "
+    "person orders only how the flow runs from now on, and no run ('switch to development mode', 'turn debugging "
+    "off'). With both add \"mode\" to the reply: \"development\" for the mode that keeps the data of every step to "
+    "look at (development mode, debug mode, debugging on), \"performance\" for the mode that does not (performance "
+    "mode, debug mode off, non-debug), and null for a 'run' that names no mode. A message that names no mode is "
+    "never 'mode'. Both win over the BARE ORDER and FLOW CHANGE rules. It is 'build' when the message also orders a "
+    "step or a change ('add a filter and run it'), and a bare 'run it' or 'execute' right after a reply of the "
+    "assistant that suggests steps is the BARE CONFIRMATION of it, 'build'. It is 'chat' when it orders one step or "
+    "a part of the flow to be run, orders a run at set times ('run this every morning'), or asks how to run a flow "
+    "or how a run went. \"follow\" and \"profile\" are false with both.\n\n"
+    "Examples for this rule:\n\n"
+    "(context: a flow is open; tables in the chat's context: 0; steps can be added to the flow)\n"
+    "user: \"run the flow\"\n"
+    "→ {\"kind\": \"run\", \"confidence\": 0.95, \"follow\": false, \"profile\": false, \"mode\": null,\n"
+    "   \"reason\": \"orders the open flow to be run\"}\n\n"
+    "(context: a flow is open; tables in the chat's context: 0; steps can be added to the flow)\n"
+    "user: \"can you run it in debug mode so I can look at every step?\"\n"
+    "→ {\"kind\": \"run\", \"confidence\": 0.9, \"follow\": false, \"profile\": false, \"mode\": \"development\",\n"
+    "   \"reason\": \"orders a run that keeps the data of every step\"}\n\n"
+    "(context: a flow is open; tables in the chat's context: 0; steps can be added to the flow)\n"
+    "user: \"switch this flow to performance mode\"\n"
+    "→ {\"kind\": \"mode\", \"confidence\": 0.95, \"follow\": false, \"profile\": false, \"mode\": \"performance\",\n"
+    "   \"reason\": \"orders how the flow runs, and no run\"}\n\n"
+    "(context: a flow is open; tables in the chat's context: 0; steps can be added to the flow)\n"
+    "user: \"add a sort on order date and run it\"\n"
+    "→ {\"kind\": \"build\", \"confidence\": 0.9, \"follow\": false, \"profile\": false,\n"
+    "   \"reason\": \"orders a new step, so it is a change to the flow\"}\n\n"
     "<<no_flow>>"
     "UNDO. With no flow open a message is never 'undo'. A question how undo works is 'chat'.\n\n"
     "<<flow>>"
@@ -1040,11 +1081,23 @@ with the first message's and a provider reuses what it has read (:func:`system_p
 
 _REPLY_SHAPE = (
     "The full reply shape, with every kind, is: {\"kind\": \"build\" | \"chat\" | \"ambiguous\" | \"data\" "
+    "| \"catalog\" | \"dashboard\" | \"node\" | \"undo\" | \"run\" | \"mode\", \"confidence\": <float in [0, 1]>, "
+    "\"follow\": <true | false>, \"profile\": <true | false>, \"reason\": \"<one-sentence rationale, plain text, no "
+    "quoting issues>\"}\n"
+    "Only with \"run\" or \"mode\" the reply also has \"mode\": \"development\" | \"performance\" | null.\n"
+    "No prose outside the JSON."
+)
+"""The reply shape with every kind, where a run can be ordered (:func:`system_prompt`): the last thing the model
+reads, with or without a chat."""
+
+
+_REPLY_SHAPE_WITHOUT_RUNS = (
+    "The full reply shape, with every kind, is: {\"kind\": \"build\" | \"chat\" | \"ambiguous\" | \"data\" "
     "| \"catalog\" | \"dashboard\" | \"node\" | \"undo\", \"confidence\": <float in [0, 1]>, \"follow\": <true | "
     "false>, \"profile\": <true | false>, \"reason\": \"<one-sentence rationale, plain text, no quoting issues>\"}\n"
     "No prose outside the JSON."
 )
-"""The reply shape with every kind: the last thing the model reads, with or without a chat."""
+"""The reply shape where no run can be ordered: with no flow open, and for the on-device model."""
 
 
 STEPS_RULE: str = (
@@ -1102,11 +1155,18 @@ SELECTED_STEP_RULE: str = (
 """Sent with :data:`SELECTED_NODES_RULE` unless the browser says no flow is open."""
 
 
-_PARTS: list[str] = re.split(r"<<(\w+)>>", f"<<always>>{_RULES}{_AFTER_A_CHAT}<<always>>{_REPLY_SHAPE}")[1:]
+_PARTS: list[str] = re.split(
+    r"<<(\w+)>>",
+    f"<<always>>{_RULES}{_AFTER_A_CHAT}<<runs>>{_REPLY_SHAPE}<<no_runs>>{_REPLY_SHAPE_WITHOUT_RUNS}",
+)[1:]
 
 
 def system_prompt(
-    has_flow: bool | None = None, page_name: str | None = None, page_kinds: Sequence[str] = (), chat: bool = True
+    has_flow: bool | None = None,
+    page_name: str | None = None,
+    page_kinds: Sequence[str] = (),
+    chat: bool = True,
+    runs: bool = True,
 ) -> str:
     """The router's instructions, with only the rules and examples that can apply to the message.
 
@@ -1123,9 +1183,15 @@ def system_prompt(
     (:func:`_app_note`). So is a rule about one such fact, sent only while the note states that fact:
     :data:`FILE_PATH_RULE`, :data:`STEPS_RULE`, :data:`SELECTED_NODES_RULE` with :data:`SELECTED_STEP_RULE`, and
     what a cut chat means (:func:`_earlier_chat_line`).
+
+    ``runs`` says a run of the open flow can be ordered through this model, which the on-device model is not asked
+    (:func:`classify_intent`): the RUN RULE and the reply shape with its kinds go only with it and a flow open, so
+    without either the instructions hold no word of a run.
     """
     flow, no_flow = has_flow is not False, has_flow is not True
     holds = {
+        "runs": flow and runs,
+        "no_runs": not (flow and runs),
         "always": True,
         "flow": flow,
         "no_flow": no_flow,
@@ -1319,7 +1385,8 @@ def _read_payload(payload: dict[str, Any], has_flow: bool | None = None) -> Inte
 
     ``None`` makes the caller fall back to a chat verdict: the classifier should fail-quiet, not 5xx. The model's
     ``follow`` is kept with ``data``, with ``build`` only when ``has_flow`` says no flow is open, and with ``node``,
-    where it says the message is a bare yes to the app's question whether to build one.
+    where it says the message is a bare yes to the app's question whether to build one. Its ``mode`` is read only
+    with ``run`` and ``mode``, as one of :data:`_MODE_WORDS`; anything else there is no mode.
     """
     kind = _coerce_kind(payload.get("kind"))
     if kind is None:
@@ -1340,7 +1407,11 @@ def _read_payload(payload: dict[str, Any], has_flow: bool | None = None) -> Inte
     follows = kind in ("data", "node") or (kind == "build" and has_flow is False)
     follow = follows and payload.get("follow") is True
     profile = kind == "data" and payload.get("profile") is True
-    return IntentClassification(kind=kind, confidence=confidence, reason=reason, follow=follow, profile=profile)
+    mode_raw = payload.get("mode") if kind in ("run", "mode") else None
+    execution_mode = _MODE_WORDS.get(mode_raw.strip().lower()) if isinstance(mode_raw, str) else None
+    return IntentClassification(
+        kind=kind, confidence=confidence, reason=reason, follow=follow, profile=profile, execution_mode=execution_mode
+    )
 
 
 async def classify_intent(
@@ -1365,7 +1436,7 @@ async def classify_intent(
     message_sent: list[str] | None = None,
 ) -> IntentClassification:
     """Classify ``message`` as ``build`` / ``chat`` / ``ambiguous`` / ``data`` / ``catalog`` / ``dashboard`` /
-    ``node`` / ``undo``; a model call is counted in ``usage``.
+    ``node`` / ``undo`` / ``run`` / ``mode``; a model call is counted in ``usage``.
 
     ``has_flow``, ``sources_in_context`` and ``steps_addable`` go to the model as one context line, and ``page_name``
     with the kinds in view and the Designer's count of ``selected_nodes`` as the page line (:func:`page_line`);
@@ -1435,7 +1506,7 @@ async def classify_intent(
         lines.append(FILE_PATH_RULE)
     said = any(turn.role in ("user", "assistant") and (turn.content or "").strip() for turn in history)
     chat = said or chat_before
-    system = system_prompt(has_flow, page_name, page_kinds, chat)
+    system = system_prompt(has_flow, page_name, page_kinds, chat, runs=not is_on_device(provider))
     fixed = len(system) + sum(map(len, lines)) + EARLIER_CHAT_LINE_CHARS
     least_chat = OLD_REPLY_CHARS + LOCAL_TOKENS_PER_TURN if said else 0
     message = _message_that_fits(message, provider, fixed, least_chat, max_tokens)
@@ -1501,8 +1572,8 @@ def verdict_for(
     and runs the staged agent over its catalog tables); with ``may_ask=False``
     a no-flow build stays ``chat``.
     ``kind="data"`` at the same threshold is ``ask`` while ``may_ask``. Everything
-    else (``chat``, ``ambiguous``, ``catalog``, ``dashboard``, ``node``, ``undo``, or low confidence)
-    stays as chat — the safe default.
+    else (``chat``, ``ambiguous``, ``catalog``, ``dashboard``, ``node``, ``undo``, ``run``, ``mode``, or low
+    confidence) stays as chat — the safe default.
     """
     sure = classification.confidence >= PROMOTION_CONFIDENCE_THRESHOLD
     if classification.kind == "build" and sure:
@@ -1550,6 +1621,29 @@ def is_undo_request(classification: IntentClassification, *, has_flow: bool | No
     )
 
 
+def is_run_request(classification: IntentClassification, *, has_flow: bool | None) -> bool:
+    """Whether the model read the message as an order to run the open flow now, sure enough to act on: the browser
+    then asks the person whether it may run the flow and starts the run itself, and the verdict stays ``chat``. Never
+    without an open flow. The on-device model is never given the rule, so the route reads no run from it."""
+    return (
+        classification.kind == "run"
+        and has_flow is True
+        and classification.confidence >= PROMOTION_CONFIDENCE_THRESHOLD
+    )
+
+
+def is_mode_request(classification: IntentClassification, *, has_flow: bool | None) -> bool:
+    """Whether the model read the message as an order to change only how the open flow runs, sure enough to act on
+    and naming the mode: the browser then sets the flow's execution mode itself, and the verdict stays ``chat``.
+    Never without an open flow."""
+    return (
+        classification.kind == "mode"
+        and classification.execution_mode is not None
+        and has_flow is True
+        and classification.confidence >= PROMOTION_CONFIDENCE_THRESHOLD
+    )
+
+
 def message_preview(message: str, *, max_chars: int = 200) -> str:
     """Truncate ``message`` for audit-log storage.
 
@@ -1576,6 +1670,7 @@ def now_ms() -> int:
 __all__ = [
     "COLD_START_TIMEOUT_SECONDS",
     "ClassifiedKind",
+    "ExecutionMode",
     "HISTORY_CHARS",
     "HISTORY_TURN_CHARS",
     "LOCAL_HISTORY_CHARS",
@@ -1591,7 +1686,9 @@ __all__ = [
     "is_catalog_question",
     "is_dashboard_question",
     "is_data_question",
+    "is_mode_request",
     "is_node_request",
+    "is_run_request",
     "is_undo_request",
     "message_preview",
     "now_ms",

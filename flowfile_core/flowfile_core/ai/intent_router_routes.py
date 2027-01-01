@@ -29,8 +29,14 @@ which data there is), ``dashboard`` (a request for a dashboard, or whether or ho
 one can be made) and ``node`` (a request, read very sure, for a custom node to be
 built) come only with ``"chat"``. ``kind`` is ``"undo"`` (verdict ``"chat"``) when the
 message asks, sure enough, to take back the open flow's last change as a whole: the
-browser then offers its own Undo and calls no model. Without an open flow, on another
-page than the Designer or read unsure it is ``"chat"``. The router waits longer
+browser then offers its own Undo and calls no model. ``kind`` is ``"run"`` (verdict
+``"chat"``) when the message orders, sure enough, the open flow to be run now, and
+``"mode"`` when it only orders how the flow runs from now on; ``execution_mode``
+(``"Development"`` or ``"Performance"``) is the mode either names, null for a run that
+names none. The browser then asks the person whether it may run the flow, or sets the
+mode, and calls no model; core starts no run here. Without an open flow, on another
+page than the Designer or read unsure each of the three is ``"chat"``, and a run or a
+mode is never read from the on-device model, which is not given their rule. The router waits longer
 until a provider has answered once in this process (``intent_router.time_limit``).
 
 Provider resolution is :func:`flowfile_core.ai.call.resolve`, so BYOK
@@ -85,13 +91,16 @@ from flowfile_core.ai.context.page import PageContext
 from flowfile_core.ai.data_rule import holds_values, kept_in_open_flows, may_send_values, turns_that_may_go
 from flowfile_core.ai.intent_router import (
     SURFACE,
+    ExecutionMode,
     IntentClassification,
     RouteVerdict,
     classify_intent,
     is_catalog_question,
     is_dashboard_question,
     is_data_question,
+    is_mode_request,
     is_node_request,
+    is_run_request,
     is_undo_request,
     message_preview,
     now_ms,
@@ -101,6 +110,7 @@ from flowfile_core.ai.intent_router import (
 )
 from flowfile_core.ai.memory import ChatTurn, Turn, newest_turns
 from flowfile_core.ai.place_record import write_after
+from flowfile_core.ai.providers.local import is_on_device
 from flowfile_core.auth.jwt import get_current_active_user
 from flowfile_core.database.connection import get_db
 
@@ -175,6 +185,9 @@ class RouteResponse(BaseModel):
     ``follow`` beside it says the message is a bare yes to that question, not a request of its own.
     ``kind="undo"`` asks to take back the open flow's last change: the browser shows its own Undo. Only with
     ``verdict="chat"`` and an open flow; a message read so where it does not apply is answered as ``chat``.
+    ``kind="run"`` orders the open flow to be run now, and ``kind="mode"`` only how it runs from now on, by the same
+    conditions; ``execution_mode`` is the mode either names, ``None`` with any other kind and for a run that names
+    none. The browser asks the person before it runs the flow; this route starts no run and changes no setting.
     """
 
     verdict: RouteVerdict
@@ -189,6 +202,20 @@ class RouteResponse(BaseModel):
     catalog: bool = False
     dashboard: bool = False
     node: bool = False
+    execution_mode: ExecutionMode | None = None
+
+
+def _acts_on_flow(
+    classification: IntentClassification, has_flow: bool | None, page_name: str | None, runs: bool
+) -> bool:
+    """Whether a message read as ``undo``, ``run`` or ``mode`` is one the browser can carry out: read sure enough,
+    with a flow open, on the Designer's page or with no page said; a run or a mode only where ``runs``, which is
+    false for the on-device model, whose instructions hold neither kind."""
+    asked = is_undo_request(classification, has_flow=has_flow) or (
+        runs
+        and (is_run_request(classification, has_flow=has_flow) or is_mode_request(classification, has_flow=has_flow))
+    )
+    return asked and page_name in (None, "designer")
 
 
 def _emit_audit(
@@ -283,10 +310,10 @@ async def route_message(
         sent=history,
         message_sent=message_sent,
     )
-    if classification.kind == "undo" and not (
-        is_undo_request(classification, has_flow=body.has_flow) and page.name in (None, "designer")
+    if classification.kind in ("undo", "run", "mode") and not _acts_on_flow(
+        classification, body.has_flow, page.name, runs=not is_on_device(provider)
     ):
-        classification = replace(classification, kind="chat")
+        classification = replace(classification, kind="chat", execution_mode=None)
     latency_ms = max(0, now_ms() - started_at)
     verdict = verdict_for(classification, has_flow=body.has_flow)
     node = is_node_request(classification)
@@ -328,6 +355,7 @@ async def route_message(
             "catalog": catalog,
             "dashboard": dashboard,
             "node": node,
+            "execution_mode": classification.execution_mode,
             "has_flow": body.has_flow,
             "sources_in_context": body.sources_in_context,
             "steps_addable": body.steps_addable,
@@ -350,6 +378,7 @@ async def route_message(
         catalog=catalog,
         dashboard=dashboard,
         node=node,
+        execution_mode=classification.execution_mode,
     )
 
 

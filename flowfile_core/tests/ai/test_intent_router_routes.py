@@ -989,6 +989,36 @@ def test_undo_is_answered_only_on_the_designer_with_a_flow_open(
     assert kind(confidence=0.4, has_flow=True) == "chat"
 
 
+def test_a_run_and_a_mode_change_are_answered_only_on_the_designer_with_a_flow_open(
+    authed_client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def answered(
+        kind: str, mode: str | None, confidence: float = 0.9, model: str = "openai", **body: Any
+    ) -> tuple[str, str | None]:
+        reply = json.dumps({"kind": kind, "confidence": confidence, "follow": False, "mode": mode, "reason": "-"})
+        provider = ScriptedProvider([reply])
+        provider.name = model
+        monkeypatch.setattr(routes_module, "resolve", lambda *_a, **_k: provider)
+        answer = authed_client.post("/ai/route", json={"message": "run the flow", **body}).json()
+        assert answer["verdict"] == ("agent" if kind == "build" else "chat")
+        return answer["kind"], answer["execution_mode"]
+
+    assert answered("run", None, has_flow=True) == ("run", None)
+    assert answered("run", "development", has_flow=True, page={"name": "designer"}) == ("run", "Development")
+    assert answered("mode", "performance", has_flow=True) == ("mode", "Performance")
+    # a mode change that names no mode, and either kind where the browser cannot carry it out
+    assert answered("mode", None, has_flow=True) == ("chat", None)
+    for kind in ("run", "mode"):
+        assert answered(kind, "development", has_flow=True, page={"name": "nodeDesigner"}) == ("chat", None)
+        assert answered(kind, "development", has_flow=False) == ("chat", None)
+        assert answered(kind, "development") == ("chat", None)
+        assert answered(kind, "development", confidence=0.4, has_flow=True) == ("chat", None)
+        # the on-device model is not given the rule, so a run it answers anyway is none
+        assert answered(kind, "development", model="local", has_flow=True) == ("chat", None)
+    # the mode is no part of any other answer
+    assert answered("build", "development", has_flow=True) == ("build", None)
+
+
 def test_the_router_reads_which_flow_a_reply_was_about_and_what_was_taken_back_with_values_off(
     authed_client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
