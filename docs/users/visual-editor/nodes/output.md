@@ -1,6 +1,6 @@
 # Output Operations
 
-Output actions are where a flow's work lands: a file, a database table, cloud storage, a catalog table, an API response — or a chart you look at on screen. Most take an input and produce no output, so they sit at the end of a branch.
+Output actions write the result of a flow, or show it on screen. Most have no output, so they end a branch.
 
 | Action | What it does | Lite |
 |---|---|:--:|
@@ -12,190 +12,142 @@ Output actions are where a flow's work lands: a file, a database table, cloud st
 | [Flow Output](#flow-output) | Named exit point when this flow runs inside another | |
 | [API response](#api-response) | Return this dataset as the body of an HTTP endpoint | |
 
-!!! info "In Flowfile Lite"
-    In the browser-only [Flowfile Lite](../../deployment/lite.md) build, **Write data** downloads a file to your browser (CSV, Parquet or Excel — not the full desktop format set), and **Write to Catalog** and **Explore data** work as usual. Database and cloud writers need a backend, so they are not available.
+● marks the actions that [Flowfile Lite](../../deployment/lite.md), the browser version, includes. There, **Write data** downloads a CSV, Parquet or Excel file.
 
 ## ![Write data](../../../assets/images/nodes/output.svg){ width="44" height="44" } Write data
 
-Saves the incoming table to a local file.
-
-**Settings**
+Writes the table to a local file.
 
 | Setting | Description |
 |---|---|
-| **File Path** | Directory and filename for the output. |
-| **File Format** | CSV, Excel, Parquet, IPC, NDJSON or Avro. |
-| **Write Mode** | `overwrite` replaces the file; `new file` fails if one already exists. CSV also offers `append`. |
+| **File Path** | The folder and file name. |
+| **File Format** | See the next table. |
+| **Write Mode** | `overwrite` replaces the file, `new file` fails if it exists, and `append` adds rows (CSV only). |
 
 ### Format options
 
-| Format | Extension | Compression | Write modes |
-|---|---|---|---|
-| CSV | `.csv` | — (set **Delimiter** and **Encoding** instead) | overwrite, new file, append |
-| Excel | `.xlsx` | — (set **Sheet Name**, default `Sheet1`) | overwrite, new file |
-| Parquet | `.parquet` | `zstd` (default), `snappy`, `gzip`, `lz4`, `brotli`, `uncompressed` | overwrite, new file |
-| Arrow IPC / Feather | `.arrow` | `uncompressed` (default), `lz4`, `zstd` | overwrite, new file |
-| NDJSON | `.ndjson` | `uncompressed` (default), `gzip`, `zstd` | overwrite, new file |
-| Avro | `.avro` | `uncompressed` (default), `snappy`, `deflate` | overwrite, new file |
-
-CSV defaults to a `,` delimiter and `UTF-8` encoding.
+| Format | Extension | Options |
+|---|---|---|
+| CSV | `.csv` | **Delimiter** (default `,`) and **Encoding** (default `UTF-8`) |
+| Excel | `.xlsx` | **Sheet Name** (default `Sheet1`) |
+| Parquet | `.parquet` | Compression: `zstd` (default), `snappy`, `gzip`, `lz4`, `brotli`, `uncompressed` |
+| Arrow IPC / Feather | `.arrow` | Compression: `uncompressed` (default), `lz4`, `zstd` |
+| NDJSON | `.ndjson` | Compression: `uncompressed` (default), `gzip`, `zstd` |
+| Avro | `.avro` | Compression: `uncompressed` (default), `snappy`, `deflate` |
 
 ## ![Write to Database](../../../assets/images/nodes/database_writer.svg){ width="44" height="44" } Write to Database { #database-writer }
 
 <div class="ff-split" markdown>
 
 <div markdown>
-Writes the incoming table to a database table: PostgreSQL, MySQL, SQLite, DuckDB, SQL Server, Denodo (untested) or Snowflake (through a saved connection only; see [Snowflake](../connections.md#snowflake)).
+Writes the table to PostgreSQL, MySQL, SQLite, DuckDB, SQL Server, Snowflake or Denodo (untested).
 
-[Connect to PostgreSQL](../tutorials/database-connectivity.md) is a step-by-step walkthrough.
+For a walkthrough, see [Connect to PostgreSQL](../tutorials/database-connectivity.md).
 </div>
 
 ![Database Writer settings](../../../assets/images/guides/nodes/database-writer-settings.png)
 
 </div>
 
-**Connection modes**
-
-| Mode | Description |
-|---|---|
-| **Reference** | Use a saved connection from the [Connection Manager](../connections.md). Recommended. |
-| **Inline** | Enter credentials directly in the node settings. |
-
-**Settings**
-
 | Setting | Description |
 |---|---|
-| **Database** | Snowflake connections only: the database to write to. Empty uses the connection's default database. With a database set, choose a schema too; the target is `database.schema.table`. |
-| **Schema** | Target schema, e.g. `public`. |
-| **Table** | Target table name. |
-| **Write Mode** | **Append** adds rows to the existing table, **Replace** drops and recreates it with the new data, **Fail** errors if the table already exists. |
+| **Connection mode** | **Reference** uses a saved [connection](../connections.md) and is recommended. **Inline** takes the credentials in the node. Snowflake needs a [saved connection](../connections.md#snowflake). |
+| **Database** | Snowflake only. Empty uses the connection's default. If you set it, set a schema too. |
+| **Schema** | For example `public`. |
+| **Table** | The table to write. |
+| **Write Mode** | **Append** adds rows, **Replace** drops and recreates the table, **Fail** stops if the table exists. |
 
 ## ![Write to cloud provider](../../../assets/images/nodes/cloud_storage_writer.svg){ width="44" height="44" } Write to cloud provider { #cloud-storage-writer }
 
 <div class="ff-split" markdown>
 
 <div markdown>
-Writes directly to cloud object storage: AWS S3 (including S3-compatible services like MinIO), Azure Data Lake Storage, and Google Cloud Storage.
+Writes to AWS S3 and S3-compatible services such as MinIO, Azure Data Lake Storage and Google Cloud Storage.
 
-Authenticate with a [saved cloud connection](../tutorials/cloud-connections.md), or with **No connection** to use the credentials of the machine running Flowfile. **No connection** ignores saved endpoints and is unavailable on a multi-user server; see [Running a node without a connection](../tutorials/cloud-connections.md#no-connection).
+Use a [saved connection](../tutorials/cloud-connections.md), or **No connection** for the credentials of the machine that runs Flowfile. [No connection](../tutorials/cloud-connections.md#no-connection) is not available on a multi-user server.
 </div>
 
 ![Screenshot of the Cloud Storage Writer configuration](../../../assets/images/ui/screenshot_cloud_writer_output.png)
 
 </div>
 
-**Settings**
-
 | Setting | Description |
 |---|---|
-| **File Path** | Full URI including scheme, bucket or container, and file name, e.g. `s3://bucket/folder/output.parquet`. A Delta table is a folder, so its path names the table, e.g. `s3://bucket/warehouse/orders`. **Browse** picks a folder and names the file. The drawer warns while the path is empty or has no scheme, and such a node fails before writing anything: *Cloud storage writer has no target path…* or *Cloud storage path '…' is not a URI…*. |
+| **File Path** | The full path with its scheme, such as `s3://bucket/folder/output.parquet`. For Delta it is the folder of the table. A path without a scheme fails the node. |
 | **File Format** | CSV, Parquet, JSON or Delta Lake. |
-| **Write Mode** | CSV, Parquet and JSON always overwrite. Delta Lake offers the modes in the next table. |
-
-CSV adds **Delimiter** (default `,`) and **Encoding** (UTF-8 or UTF-8 Lossy). Parquet adds **Compression**: Snappy (default), Gzip, Brotli, LZ4 or Zstd.
-
-!!! note "Parquet defaults differ between the two writers"
-    This node defaults Parquet to **Snappy**, while local [Write data](#write-data) defaults to **Zstd**. Set the codec explicitly if the two paths need to match.
-
-!!! warning "Overwrite replaces the target"
-    In `overwrite` mode any existing file or data at the path is replaced. Verify the path before running.
+| **Write Mode** | CSV, Parquet and JSON always replace what is at the path. Delta has the modes below. |
+| **Delimiter** / **Encoding** | CSV only. |
+| **Compression** | Parquet only: Snappy (default), Gzip, Brotli, LZ4 or Zstd. |
 
 ### Delta Lake write modes
 
 | Mode | Description |
 |---|---|
-| **Overwrite** | Replace all existing data in the table. |
-| **Error if exists** | Fail if the table already exists. |
-| **Append** | Add rows to the existing table. Without **Track changes**, the incoming columns must match the table's. |
-| **Upsert** | Insert new rows, update existing ones matching the key columns. |
-| **Update** | Update only existing rows matching the key columns; no inserts. |
-| **Delete** | Remove target rows matching the key columns in the source. |
+| **Overwrite** | Replaces all data in the table. |
+| **Error if exists** | Fails if the table exists. |
+| **Append** | Adds rows. Without **Track changes**, the columns must match the table's. |
+| **Upsert** | Updates rows that match on the key columns and inserts the others. |
+| **Update** | Updates rows that match on the key columns. |
+| **Delete** | Removes rows that match on the key columns. |
 
-**Key columns** are required for Upsert, Update and Delete — they are the columns rows are matched on. Upsert and Update first add any source column the table does not have yet.
-
-**Partition by** is optional and offered for Overwrite, Error if exists and Append. It sets the partition columns when the write creates the table; later writes must match that partitioning.
-
-**Track changes** turns [change tracking](../catalog/change-tracking.md) on for the table, so a [Read from cloud provider](input.md#cloud-storage-reader) node can read only the rows each later write inserted, updated or deleted. As on the [catalog writer](#catalog-writer), it is enable-only: on an existing untracked table it is switched on just before this write, so this write is the first one tracked, and clearing it never turns tracking back off. Unavailable with Overwrite.
-
-When the path points at an existing Delta table, the Delta options show its current version and partition columns; otherwise they note that the write creates a new table.
-
-!!! note "Delta on Google Cloud Storage"
-    Upsert, Update, Delete and Track changes are not available for `gs://` paths: the drawer disables them, and a run that asks for them fails before writing. They work on S3 and Azure Data Lake Storage.
+- **Key columns** are required for Upsert, Update and Delete. Upsert and Update add columns the table does not have yet.
+- **Partition by** applies when the write creates the table. Later writes must use the same partitioning.
+- **Track changes** turns on [change tracking](../catalog/change-tracking.md), starting with this write. Clearing it does not turn tracking off. Not available with Overwrite.
+- `gs://` paths do not support Upsert, Update, Delete and Track changes.
 
 ## ![Write to Catalog](../../../assets/images/nodes/catalog_writer.svg){ width="44" height="44" } Write to Catalog { #catalog-writer }
 
-<div class="ff-split" markdown>
-
-<div markdown>
-Registers the result as a table in the [Catalog](../catalog/index.md), where colleagues can query, chart and schedule against it without rebuilding the flow.
-
-Two modes sit behind tabs: **physical**, materialized as a Delta table on disk, and **virtual**, which stores no data and resolves on demand.
-</div>
-
-</div>
-
-**Settings**
+Saves the table in the [Catalog](../catalog/index.md), where others can query, chart and schedule it. A **physical** table is stored as a Delta table. A **virtual** table stores no data and is calculated when it is read.
 
 | Setting | Description |
 |---|---|
-| **Table Name** | Name for the catalog table. |
-| **Catalog / Schema** | Target namespace in the catalog hierarchy. |
-| **Description** | Optional description. |
+| **Table Name** | The name in the catalog. |
+| **Catalog / Schema** | Where to save it. |
+| **Description** | Optional. |
 
 ### Physical tables and write modes
 
-A physical write materializes a Delta table with full schema metadata, row count and lineage.
-
 | Mode | Description |
 |---|---|
-| **Overwrite** | Replace all existing data in the table. |
-| **Error if exists** | Fail if the table already exists. |
-| **Append** | Add rows to the existing table. |
-| **Upsert** | Insert new rows, update existing ones matching the key columns. |
-| **Update** | Update only existing rows matching the key columns; no inserts. |
-| **Delete** | Remove target rows matching the key columns in the source. |
-| **SCD2** | Track history rather than overwriting it. See below. |
+| **Overwrite** | Replaces all data in the table. |
+| **Error if exists** | Fails if the table exists. |
+| **Append** | Adds rows. |
+| **Upsert** | Updates rows that match on the key columns and inserts the others. |
+| **Update** | Updates rows that match on the key columns. |
+| **Delete** | Removes rows that match on the key columns. |
+| **SCD2** | Keeps the history of each row. See below. |
 
-**Key Columns** are required for Upsert, Update, Delete and SCD2 — they are the columns rows are matched on.
-
-**Track changes** turns [change tracking](../catalog/change-tracking.md) on for the table, so a downstream flow can read only the rows each write inserted, updated or deleted. It is enable-only: ticking it records the row changes of this and every later write, and clearing it again never turns tracking back off. Unavailable for the Overwrite, SCD2 and virtual modes.
+**Key Columns** are required for Upsert, Update, Delete and SCD2. **Track changes** turns on [change tracking](../catalog/change-tracking.md), starting with this write; clearing it does not turn tracking off. It is not available for Overwrite, SCD2 and virtual tables.
 
 ### SCD2: keeping history
 
-The SCD2 write mode tracks row history instead of overwriting it. Each write adds four generated columns (`sk`, `valid_from`, `valid_to`, `is_current`), end-dates the rows whose tracked columns changed, and inserts the new versions alongside the unchanged ones.
+Each write closes the rows that changed and adds their new versions, using four generated columns: `sk`, `valid_from`, `valid_to` and `is_current`.
 
 | Setting | Description |
 |---|---|
-| **Business key columns** | The business key — the same underlying field as **Key Columns**, which the UI relabels for SCD2. Required. |
-| **Compare Columns** | Columns checked for changes. Empty (the default) compares every column that is neither a key column nor one of the four generated columns. |
-| **Full Snapshot** | Off by default. When on, business keys present in an earlier write but absent from the current input are end-dated as no longer current; when off, absent keys stay current. |
-| **Output** | What passes downstream. Every choice emits the input's columns plus the four generated ones: *All records that are inputted* (default) returns the input rows with each one's current surrogate key, *All changed records* returns only the versions this run inserted or end-dated, and *All active records* returns the table's whole current slice. |
+| **Business key columns** | The columns that identify a row. Required. |
+| **Compare Columns** | The columns to check for changes. Empty checks all of them. |
+| **Full Snapshot** | On, keys that are missing from the input are closed. Off by default, so they stay current. |
+| **Output** | What the next node gets: the input rows (default), only the changed versions, or all current rows. Each includes the generated columns. |
 
-Unlike every other write mode, an SCD2 writer's output is not its input: it carries the four generated columns, so a downstream node can use the surrogate key of the version just written. The node only grows an output handle on the canvas while SCD2 is selected; in every other mode it stays an endpoint.
-
-A table that is already SCD2-tracked accepts only further `scd2` writes or a plain `overwrite`. An `overwrite` rebuilds the table and clears SCD2 tracking, while **append**, **upsert**, **update** and **delete** against an SCD2-tracked table fail at run time, since they would corrupt the version history. Writing `scd2` onto an existing table that is not already tracked also fails — pick a new table name, or delete the existing table first.
-
-[Slowly Changing Dimensions](../catalog/slowly-changing-dimensions.md) covers the generated columns, change detection and reading history.
+An SCD2 table accepts only SCD2 writes, or an Overwrite that rebuilds it without history. An existing table without SCD2 cannot be switched to it: use a new name. See [Slowly Changing Dimensions](../catalog/slowly-changing-dimensions.md).
 
 ### Virtual tables
 
-The **Virtual Table** tab creates a [virtual flow table](../catalog/virtual-tables.md) — a catalog entry that stores no data on disk and resolves on demand by executing the producer flow. Selecting the tab checks whether the pipeline supports optimized resolution:
+Reading a [virtual table](../catalog/virtual-tables.md) runs the steps of the flow that made it. The tab shows whether that is efficient:
 
-- **Green checkmark** — every upstream node is lazy, so a read builds the producer's plan without computing anything and keeps predicate and projection pushdown.
-- **Yellow warning** — some upstream nodes are eager or conditional, so resolution re-executes the full producer flow on each read. The blocking nodes are listed.
+- **Green check:** every step is lazy, so a read calculates only the rows and columns it needs.
+- **Yellow warning:** some steps are not, so each read runs the whole flow. The steps are listed.
 
-!!! warning "Flow registration required"
-    Virtual tables require the flow to be registered in the catalog. If it is not, the virtual write fails — open the flow from the catalog, or register it first.
+The flow must be registered in the catalog; otherwise the write fails.
 
 ### A table kept by another catalog
 
-When an Iceberg REST catalog is [added to Flowfile's catalog](../catalog/index.md#a-catalog-from-elsewhere), its schemas are offered under **Catalog / Schema** too. Type the table's name; the table is created when it does not exist yet.
+An Iceberg REST catalog that is [added to Flowfile's catalog](../catalog/index.md#a-catalog-from-elsewhere) shows its schemas here too. The table is created if it does not exist.
 
-Such a table is the other catalog's, and Flowfile can only add to it or replace it, so **Write mode** offers **Overwrite** and **Append**. Error if exists, Upsert, Update, Delete and SCD2 are greyed out, as are the **Virtual Table** tab, **Track changes** and **Partition by**. Each says why when you hover over it, for example *polaris keeps this table. Flowfile can Append to it or Overwrite it; Upsert is not available there.* A run that asks for one of them (a flow built in Python, say) fails with the same sentence. A writer saved with one of those modes is set to Overwrite when it is pointed at such a schema, and the drawer says so.
-
-A write never changes the table's columns or partitioning: the data must have the table's columns, and is cast to the table's types. Writes go to tables of Iceberg format version 2; a version 3 table is refused before any file is written. After the run the table's panel in the catalog shows the new commit's time and names this flow under **Written by**.
-
-In Python:
+- Only **Overwrite** and **Append** are available. The other modes, **Virtual Table**, **Track changes** and **Partition by** are greyed out.
+- The data must have the table's columns, and is cast to its types. A write never changes columns or partitioning.
+- Only Iceberg format version 2 is supported.
 
 ```python
 ff.write_catalog_table(orders, "orders_copy", namespace_full_name="polaris.sales", write_mode="append")
@@ -203,39 +155,26 @@ ff.write_catalog_table(orders, "orders_copy", namespace_full_name="polaris.sales
 
 ## ![Explore data](../../../assets/images/nodes/explore_data.svg){ width="44" height="44" } Explore data
 
-Opens an interactive drag-and-drop chart builder (powered by [Graphic Walker](https://github.com/Kanaries/graphic-walker)) on the node's input. Drag columns onto the x and y axes, colour and size shelves to build bar, line, scatter and other charts — nothing to configure up front and no code. Chart configurations are saved with the node, so they survive reopening the flow.
+Opens a drag-and-drop chart builder, [Graphic Walker](https://github.com/Kanaries/graphic-walker), on the data. The charts are saved with the node. It has no settings and no output.
 
-It takes one input and produces no output: a terminal preview for eyeballing a dataset, not a step that transforms or writes anything. The builder shows an empty state until the upstream has run. There are no settings — the chart you compose *is* the configuration.
-
-!!! note "Visual editor only"
-    Headless runs — the `flowfile run flow` CLI, the scheduler, and other non-UI paths — skip Explore data nodes automatically, since there is nowhere to draw the chart. It has no effect on the data flowing through the rest of the pipeline.
-
-From Python, `ff.explore(frame)` places the same node (see [Native node classes](../../python-api/reference/native-nodes.md#explore)); the canvas notebook shows an Explore data node that way too.
-
-To keep a chart as a shareable, reusable artifact rather than an ad-hoc preview, use the catalog's [visualizations](../catalog/visualizations.md).
+Runs without a screen, such as the CLI and the scheduler, skip this node. To share a chart, make a [visualization](../catalog/visualizations.md) in the catalog. In Python this is [`ff.explore(frame)`](../../python-api/reference/native-nodes.md#explore).
 
 ## ![Flow Output](../../../assets/images/nodes/flow_output.svg){ width="44" height="44" } Flow Output
 
-A named exit point for a [subflow](../subflows.md). Each Flow Output exposes one dataset to the parent flow that calls it, appearing as an output handle on the parent's [Run Flow](combine.md#run-flow) node. A flow can carry several, each with its own name.
-
-**Settings**
+The exit point of a [subflow](../subflows.md). It becomes an output of the [Run Flow](combine.md#run-flow) node in the calling flow. A flow can have several.
 
 | Setting | Description |
 |---|---|
-| **Output name** | The port name the parent reads from. Default `output`. |
+| **Output name** | The name the calling flow reads. Default `output`. |
 
 ## ![API response](../../../assets/images/nodes/api_response.svg){ width="44" height="44" } API response
 
-Marks its input as the body of an HTTP endpoint. When a flow is published as an API, the data arriving here is serialized and returned to the caller; a published flow must contain exactly one. During interactive runs it passes data through unchanged, so previews keep working.
-
-**Settings**
+Returns the table to the caller of a [flow published as an API](../catalog/flow-api.md). A published flow needs exactly one. In other runs it passes the data through.
 
 | Setting | Description |
 |---|---|
-| **Orientation** | `records` (a list of row objects, default) or `columns` (column-oriented). |
-| **Max rows** | Optional cap on the number of rows returned. A flow that runs on a worker returns at most 10,000 rows, and the response's `truncated` says when that limit left rows out. |
-
-[Serve Flows as APIs](../catalog/flow-api.md) covers publishing, keys and parameters.
+| **Orientation** | `records` returns a list of rows (default), `columns` a list per column. |
+| **Max rows** | Optional. A flow that runs on a worker returns at most 10,000 rows. When rows are left out, the response has `truncated` set. |
 
 ---
 

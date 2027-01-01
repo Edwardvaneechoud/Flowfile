@@ -1,6 +1,7 @@
 <script setup lang="ts">
 /** Pop-ups anchor to the host, the nearest positioned ancestor, so a clipping panel keeps them. */
 import { computed, onBeforeUnmount, onMounted, ref } from "vue";
+import { ElMessageBox } from "element-plus";
 import { useAiAgentStore } from "../../stores/ai-agent-store";
 import { useAiSettingsStore } from "../../stores/ai-settings-store";
 import { useAiStore } from "../../stores/ai-store";
@@ -90,7 +91,18 @@ const openAiSettings = (tab: AiSettingsTabKey): void => {
 };
 
 // The agent's trail and kept state go too, so the conversation is empty from any page.
-const handleClear = (): void => {
+const startNewChat = async (): Promise<void> => {
+  try {
+    await ElMessageBox.confirm(
+      "The messages and the files and tables added to this chat are removed. Your flows stay as they are.",
+      "Start a new chat?",
+      { confirmButtonText: "New chat", cancelButtonText: "Keep this chat", type: "warning" },
+    );
+  } catch {
+    return;
+  }
+  // a run may have started while the question was open
+  if (busy.value) return;
   aiStore.clearMessages();
   agentStore.clear();
 };
@@ -169,7 +181,9 @@ const handleClear = (): void => {
                 <kbd>{{ modKeyLabel }}</kbd> + <kbd>⇧</kbd> + <kbd>M</kbd> cycles available modes.
               </li>
               <li>Your conversation stays open across pages, flows and reloads.</li>
-              <li><strong>Clear</strong> empties the conversation; use it when you change task.</li>
+              <li>
+                <strong>New chat</strong> empties the conversation; use it when you change task.
+              </li>
             </ul>
           </div>
         </div>
@@ -267,17 +281,20 @@ const handleClear = (): void => {
       >
         <i class="fa-solid fa-clock-rotate-left" aria-hidden="true"></i>
       </button>
-      <button
-        v-if="hasConversation"
-        type="button"
-        class="btn btn-ghost btn-icon btn-sm assistant-header__tool"
-        :disabled="busy"
-        aria-label="Clear conversation"
-        title="Clear conversation"
-        @click="handleClear"
-      >
-        <i class="fa-regular fa-trash-can" aria-hidden="true"></i>
-      </button>
+      <div v-if="hasConversation" class="assistant-header__new-chat-slot">
+        <button
+          type="button"
+          class="header-btn assistant-header__new-chat"
+          :disabled="busy"
+          aria-label="New chat"
+          title="New chat: removes this conversation"
+          data-testid="chat-new"
+          @click="startNewChat"
+        >
+          <span class="material-icons" aria-hidden="true">maps_ugc</span>
+          <span class="assistant-header__new-chat-label">New chat</span>
+        </button>
+      </div>
     </div>
     <div class="assistant-header__actions">
       <slot name="actions" />
@@ -303,13 +320,13 @@ const handleClear = (): void => {
   flex-shrink: 0;
   margin-right: var(--spacing-1);
   font-size: var(--font-size-xl);
-  color: var(--color-accent);
+  color: var(--color-ai-text);
 }
 
 /* Too narrow for the whole word, the word wraps onto a hidden second line instead of showing cut. */
 .assistant-header__title {
   display: flex;
-  flex: 0 1 auto;
+  flex: 0 1000 auto;
   flex-wrap: wrap;
   align-self: center;
   min-width: 0;
@@ -340,6 +357,12 @@ const handleClear = (): void => {
   margin-left: auto;
 }
 
+/* The tools give way only once the title is gone, and all they can lose is the label of New chat. */
+.assistant-header__tools {
+  flex-shrink: 1;
+  min-width: 0;
+}
+
 .assistant-header__tool {
   color: var(--color-text-tertiary);
 }
@@ -349,9 +372,50 @@ const handleClear = (): void => {
   line-height: 1;
 }
 
+/* A slot of the labelled button's width that the panel can squeeze; squeezed, the button is its icon alone. */
+.assistant-header__new-chat-slot {
+  container-type: inline-size;
+  flex: 0 1 auto;
+  width: 8em;
+  min-width: 28px;
+  margin-left: var(--spacing-1);
+  font-size: var(--font-size-xs);
+}
+
+.assistant-header__new-chat {
+  gap: var(--spacing-1);
+  height: 28px;
+  min-width: 28px;
+  padding: 0 var(--spacing-2);
+  border-radius: var(--border-radius-full);
+  font-size: var(--font-size-xs);
+  color: var(--color-accent-dark);
+  background: var(--color-accent-subtle);
+}
+
+.assistant-header__new-chat:hover:not(:disabled) {
+  color: var(--color-text-inverse);
+  background: var(--color-accent);
+}
+
+.assistant-header__new-chat > .material-icons {
+  font-size: 16px;
+}
+
+@container (max-width: 7.6em) {
+  .assistant-header__new-chat {
+    width: 28px;
+    padding: 0;
+  }
+
+  .assistant-header__new-chat-label {
+    display: none;
+  }
+}
+
 .assistant-header__tool.is-open {
-  border-color: var(--color-accent-purple, #667eea);
-  color: var(--color-accent-purple, #667eea);
+  border-color: var(--color-ai-text);
+  color: var(--color-ai-text);
   background-color: var(--color-background-primary);
 }
 
@@ -503,7 +567,7 @@ const handleClear = (): void => {
   padding: 8px 6px 4px;
   border: none;
   background: transparent;
-  color: var(--color-accent-purple, #667eea);
+  color: var(--color-ai-text);
   font-size: 12px;
   font-weight: 500;
   font-family: inherit;
@@ -513,7 +577,7 @@ const handleClear = (): void => {
 }
 
 .assistant-header__settings-link:hover {
-  color: var(--color-accent-purple-hover, #4f5fcc);
+  color: var(--color-text-primary);
 }
 
 .assistant-header__settings-link i {

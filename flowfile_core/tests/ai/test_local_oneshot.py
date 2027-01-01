@@ -143,16 +143,17 @@ def test_plan_insertions_linear_toposort_and_ids():
     assert by_type["filter"].pos_x > by_type["read"].pos_x
 
 
-def test_plan_insertions_join_splits_right_input():
+@pytest.mark.parametrize("node_type", ["join", "geo_spatial_match", "geo_find_nearest"])
+def test_plan_insertions_join_splits_right_input(node_type):
     spec = {
         "nodes": [
             {"id": "l", "type": "read", "settings": {}},
             {"id": "r", "type": "read", "settings": {}},
-            {"id": "j", "type": "join", "settings": {}},
+            {"id": "j", "type": node_type, "settings": {}},
         ],
         "edges": [{"source": "l", "target": "j"}, {"source": "r", "target": "j"}],
     }
-    j = next(p for p in oneshot._plan_insertions(spec, start_id=1) if p.node_type == "join")
+    j = next(p for p in oneshot._plan_insertions(spec, start_id=1) if p.node_type == node_type)
     assert len(j.upstream_ids) == 1
     assert j.right_input_id is not None
     assert j.right_input_id != j.upstream_ids[0]

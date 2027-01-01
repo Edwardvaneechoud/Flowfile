@@ -23,7 +23,7 @@
             <NodeIcon icon="manual_input.svg" :size="20" />
             <span class="node-text">
               <span class="node-name">
-                <span v-if="port.label" class="visually-hidden">Input {{ port.index }}:</span>
+                <span v-if="port.label" class="sr-only">Input {{ port.index }}:</span>
                 {{ ports.length === 1 && !port.label ? "Test data" : port.name }}
               </span>
               <small :class="{ empty: !port.hasData }">{{ portSummary(port) }}</small>
@@ -459,14 +459,6 @@ small.empty {
 .handle.active {
   fill: var(--color-accent);
   stroke: var(--color-accent);
-}
-.visually-hidden {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  overflow: hidden;
-  clip-path: inset(50%);
-  white-space: nowrap;
 }
 @media (max-height: 650px) {
   .node-preview {

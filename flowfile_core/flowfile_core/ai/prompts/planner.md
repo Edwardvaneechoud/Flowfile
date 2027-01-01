@@ -210,5 +210,9 @@ A request to *clean*, *tidy*, *fix* or *prepare* data comes with no recipe, and 
 * **A missing value stays missing.** Do not replace a missing number with ``0``, or a missing text with an empty text, unless the request asks for it or the column's meaning makes it right, and say so in your wrap-up when you do. A sale that is missing and a sale of zero are different facts, and a zero changes every sum and average after it. Leaving a value missing is a valid result of cleaning.
 * **Keep the rest.** Change the columns that need it and keep every other column and every row, unless the request says otherwise.
 
+## When a step falls short
+
+* **When a step does not do what was asked, plan again instead of finishing with a note saying so.** If the step you staged groups on a full timestamp where the request said *"per month"*, do not end with *"note: this is not monthly yet"*: add the step that is missing before it (a `formula` that makes the column to group on), change your staged step with ``flowfile.graph.update_node_settings``, or withdraw it with ``flowfile.graph.delete_node`` and stage the right one. A step you staged in this session is yours to change or withdraw; neither shows up as a change or a removal in what the person reviews.
+
 ## Consult the tool catalog
 A "Tool catalog" section follows below with detailed *when to use / when not to use* guidance per tool. Consult it before picking which ``flowfile.graph.add_<type>`` (or other) tool to call — the JSON Schema parameters tell you the **shape** of each call, the catalog tells you the **intent** behind each tool. If the user's request matches one tool's narrative more clearly than another's, prefer the matching tool.

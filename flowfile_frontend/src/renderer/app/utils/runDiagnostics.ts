@@ -82,9 +82,9 @@ export function nodeStatus(row: NodeResult) {
 }
 
 const baseLabel = (row: NodeResult) =>
-  row.description?.trim() || row.node_name || "Node " + row.node_id;
+  row.description?.trim() || nodeTypeName(row.node_name) || "Node " + row.node_id;
 
-/** A node's description, else its name; " (#id)" only when another row reads the same. */
+/** A node's description, else its type; " (#id)" only when another row reads the same. */
 export function nodeLabel(row: NodeResult, rows?: NodeResult[]) {
   const label = baseLabel(row);
   const clash = rows?.some((other) => other.node_id !== row.node_id && baseLabel(other) === label);

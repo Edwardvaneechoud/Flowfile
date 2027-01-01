@@ -235,13 +235,13 @@ describe("one serializer for sessionStorage and the handoff", () => {
     liveLayoutPromptVisible: true,
   };
 
-  it("writes exactly the stored format of earlier builds, never the live state", () => {
+  it("writes the stored format, never the live state", () => {
     const storage = new MockStorage();
     persistAgentState({ ...populated(), ...live } as PersistedAgentState, storage);
     expect(storage.getItem(agentPersistenceKey())).toBe(
       '{"events":[{"kind":"started","payload":{"flow_id":3},"at":1}],"currentSessionId":"s1",' +
         '"status":"completed","driftDetail":null,"lastResult":{"session_id":"s1","diff_id":"d1",' +
-        '"op_count":1,"rationale":null,"diff_payload":null},"error":null,"runFlowId":3}',
+        '"op_count":1,"rationale":null,"diff_payload":null},"error":null,"runFlowId":3,"waitingDiffs":[]}',
     );
     expect(JSON.stringify(serializeAgentState(populated()))).toBe(
       storage.getItem(agentPersistenceKey()),

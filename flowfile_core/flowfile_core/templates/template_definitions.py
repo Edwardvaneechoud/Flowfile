@@ -35,6 +35,7 @@ _FLOW_YAML_FILENAMES = [
     "customer_churn_classification.yaml",
     "customer_churn_knn.yaml",
     "bill_of_materials_explosion.yaml",
+    "store_service_areas.yaml",
 ]
 
 

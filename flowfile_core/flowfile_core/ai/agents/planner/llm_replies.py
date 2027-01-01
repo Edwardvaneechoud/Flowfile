@@ -33,7 +33,9 @@ def _extract_staged_settings_for_reply(result: ToolExecutionResult) -> str | Non
     Handles both ``add_*`` payloads (settings under ``"settings"``) and
     modification payloads (settings under ``"new_settings"``). Returns
     ``None`` for op shapes without a settings dict (connect /
-    delete_node / delete_connection).
+    delete_node / delete_connection). A changed step's own description is
+    not echoed when the call left it as it was: it can quote the data or
+    name a column kept from AI, and the prompt shows it where it may go.
     """
     payload = result.staged_node_payload
     if not isinstance(payload, dict):
@@ -43,6 +45,9 @@ def _extract_staged_settings_for_reply(result: ToolExecutionResult) -> str | Non
         settings = payload.get("new_settings")
     if not isinstance(settings, dict):
         return None
+    unsent = (payload.get("old_settings") or {}).get("description")
+    if unsent and settings.get("description") == unsent:
+        settings = {key: value for key, value in settings.items() if key != "description"}
     try:
         rendered = json.dumps(settings, separators=(",", ":"))
     except (TypeError, ValueError):
@@ -105,7 +110,9 @@ def _summarise_result_for_llm(result: ToolExecutionResult) -> str:
         settings_json = _extract_staged_settings_for_reply(result)
         if settings_json is not None:
             parts.append(f"settings: {settings_json}")
-    if result.extra:
+    if isinstance(result.extra.get("text"), str):
+        parts.append(result.extra["text"])
+    elif result.extra:
         parts.append(f"extra: {result.extra}")
     return " | ".join(parts)
 

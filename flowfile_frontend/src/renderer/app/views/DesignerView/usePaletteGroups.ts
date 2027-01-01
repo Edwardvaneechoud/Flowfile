@@ -21,6 +21,7 @@ export const BUILTIN_GROUPS: { key: string; label: string }[] = [
   { key: "transform", label: "Transformations" },
   { key: "combine", label: "Combine Operations" },
   { key: "aggregate", label: "Aggregations" },
+  { key: "spatial", label: "Spatial" },
   { key: "ml", label: "Machine Learning" },
   { key: "output", label: "Output Operations" },
   { key: "custom", label: "User Defined Operations" },

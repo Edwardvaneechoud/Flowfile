@@ -1,4 +1,4 @@
-// Web-mode E2E for the "Share link" sender UI (RightActionCluster button ->
+// Web-mode E2E for the "Share link" sender UI (FlowActionCluster button ->
 // ShareLinkDialog). Not part of `npm run test:web` (that script runs only
 // web-flow.spec.ts); it runs under `npm run test:all`.
 //

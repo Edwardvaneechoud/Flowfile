@@ -32,6 +32,8 @@ const props = defineProps<{
   // The trail's last message, and whether anything in the chat is being answered.
   last?: boolean;
   answering?: boolean;
+  // Whether the question can go to the agent as a build.
+  canBuildInstead?: boolean;
 }>();
 // The answer checked before, run again from this card; kept here unless the parent binds it.
 const checked = defineModel<AssistantTask | null>("checked", { default: null });
@@ -39,6 +41,7 @@ const emit = defineEmits<{
   // A newer state of the task shown: run again, or a verdict given.
   (e: "changed", task: AssistantTask): void;
   (e: "forgot", id: string): void;
+  (e: "build-instead"): void;
   // A question a profile suggests, the card's own asked again with a picked table or a reading of
   // it, or another reading of an answer's question as its follow-up.
   (e: "ask", body: AskBody, done?: (sent: boolean) => void): void;
@@ -220,6 +223,8 @@ const askReading = (option: string): void => {
       :asked-again-with="askedAgain[task.id]?.name ?? null"
       :asked-reading="askedReading[task.id] ?? null"
       :can-add-calculation="canAddCalculation"
+      :can-build-instead="canBuildInstead"
+      @build-instead="emit('build-instead')"
       @add="addCalculation"
       @open="open(task)"
       @rerun="rerun"

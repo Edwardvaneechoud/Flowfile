@@ -57,6 +57,7 @@ vi.mock("./AnswerCardHost.vue", async () => {
 
 import HistoryPanel from "./HistoryPanel.vue";
 import { useAiStore } from "../../stores/ai-store";
+import { useAiDiffStore } from "../../stores/ai-diff-store";
 import { useAssistantAskStore } from "../../stores/assistant-ask-store";
 import { setAssistantHost } from "./host";
 
@@ -117,7 +118,7 @@ describe("History", () => {
     const messages = JSON.stringify(chat.messages);
     const stored = JSON.stringify([...kept.entries()]);
     expect(stored).toContain("It reads the sales.");
-    const sent = chat.buildAgentPromptWithHistory("And now?");
+    const sent = chat.agentRequest("And now?");
 
     api.listRecords.mockResolvedValue({
       records: [
@@ -146,7 +147,7 @@ describe("History", () => {
     await flushed();
     expect(JSON.stringify(chat.messages)).toBe(messages);
     expect(JSON.stringify([...kept.entries()])).toBe(stored);
-    expect(chat.buildAgentPromptWithHistory("And now?")).toBe(sent);
+    expect(chat.agentRequest("And now?")).toEqual(sent);
     expect(closed).not.toHaveBeenCalled();
 
     el.querySelector<HTMLButtonElement>('[data-testid="history-back"]')?.click();
@@ -223,5 +224,46 @@ describe("History", () => {
     expect(text(closedEl.querySelector('[data-testid="history-flow-closed"]'))).toBe(
       "This flow is no longer open.",
     );
+  });
+
+  it("says a change is not decided yet while it waits in another flow, and that it is gone after", async () => {
+    const pinia = createPinia();
+    setActivePinia(pinia);
+    const { host } = fakeAssistantHost({ designerFlowId: 7 });
+    setAssistantHost(host);
+    onTestFinished(() => setAssistantHost(null));
+    const diffStore = useAiDiffStore();
+    const waiting = (diff_id: string, flow_id: number) => ({
+      diff_id,
+      session_id: `s-${diff_id}`,
+      flow_id,
+      rationale: null,
+      additions: [],
+      modifications: [],
+      connections_added: [],
+      deletions: [],
+      connections_removed: [],
+    });
+    diffStore.setCurrentDiff(waiting("d-42", 42));
+    diffStore.setCurrentDiff(waiting("d-7", 7));
+    expect(diffStore.currentDiff?.diff_id).toBe("d-7");
+    const record = line({ id: "r2", kind: "agent", outcome: "proposed", op_count: 1, flow_id: 42 });
+    api.listRecords.mockResolvedValue({ records: [record], more: false });
+    api.readRecord.mockResolvedValueOnce({
+      ...record,
+      steps: { added: ["filter"], changed: 0, removed: 0 },
+      diff_id: "d-42",
+      sent: null,
+    });
+    api.getAllFlows.mockResolvedValueOnce([]);
+
+    const el = await mountIn(HistoryPanel, { pinia, props: { onClose: vi.fn() } });
+    el.querySelector<HTMLButtonElement>('[data-testid="history-row"]')?.click();
+    await settle();
+    expect(text(el.querySelector(".history-change__facts"))).toContain("Not decided yet.");
+
+    diffStore.dropFlow(42);
+    await settle();
+    expect(text(el.querySelector(".history-change__facts"))).toContain("can no longer be accepted");
   });
 });

@@ -3,7 +3,7 @@
 This example builds a five-node flow that cleans a raw sales export, keeps the high-quantity orders, and totals gross income per city. It's aimed at analysts new to Flowfile who want to see a full read → clean → filter → aggregate → explore pipeline end to end.
 
 **Flow:** [download `sales_pipeline.yaml`](../../../assets/flows/sales_pipeline.yaml) ·
-In-app: Create → From template → "Sales pipeline: clean, filter, aggregate" · Data: `data/templates/supermarket_sales.csv`
+In-app: Help & more → Templates → "Sales pipeline: clean, filter, aggregate" · Data: `data/templates/supermarket_sales.csv`
 
 ![The finished five-node sales pipeline on the canvas.](../../../assets/images/guides/sales-guidelines/finished-flow.png)
 
@@ -39,7 +39,7 @@ Five nodes, connected left to right:
 Four ways to run this flow:
 
 - **In your browser, right now** — [open it in Flowfile Lite](../../../assets/try-sales-pipeline.html): the flow travels in the link and reads the sample CSV from its public URL — nothing to install. Click **Run** when it loads.
-- **From the template browser** — Create → From template → "Sales pipeline: clean, filter, aggregate". This loads the flow with the sample data already wired in. Click **Run**.
+- **From the template browser** — Help & more → Templates → "Sales pipeline: clean, filter, aggregate". This loads the flow with the sample data already wired in. Click **Run**.
 - **Download and open** — grab [`sales_pipeline.yaml`](../../../assets/flows/sales_pipeline.yaml) and open it in the designer. Its Read node points at the sample CSV's public URL, so it runs as-is with an internet connection — or repoint it at a local copy of the file.
 - **Headless** — once a flow is saved with a real data path, run it from the command line without opening the UI:
 

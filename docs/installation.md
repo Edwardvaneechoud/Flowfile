@@ -1,13 +1,13 @@
 # Installation
 
-Five ways to run Flowfile, from zero-install to a team server. The Python package is the recommended default — it brings the visual editor, the Python API, and all services in one install.
+The Python package is the recommended install. It includes the visual editor, the Python API and all services.
 
 | Path | Best for | Requires |
 |---|---|---|
-| Python package | Most users — the full platform locally | Python 3.11–3.14 |
-| Desktop app | A double-clickable app, no Python | macOS, Windows, or Linux |
+| Python package | Most users | Python 3.11–3.14 |
+| Desktop app | Using Flowfile without Python | macOS, Windows, or Linux |
 | Docker | Teams: auth, sharing, a shared catalog | Docker |
-| Browser (Lite) | Trying it with nothing installed | A browser tab |
+| Browser (Lite) | Trying it without an install | A browser tab |
 | From source | Contributing to Flowfile | Poetry + Node |
 
 === ":material-language-python: pip (recommended)"
@@ -19,11 +19,11 @@ Five ways to run Flowfile, from zero-install to a team server. The Python packag
 
     Your browser opens the Flowfile designer. If it doesn't, go to [http://127.0.0.1:63578/ui#/main/designer](http://127.0.0.1:63578/ui#/main/designer) manually. Running `flowfile` with no arguments prints the installed version.
 
-    Details and the Python-package specifics: [Python Package](users/deployment/python.md).
+    More: [Python Package](users/deployment/python.md).
 
 === ":material-monitor: Desktop app"
 
-    Signed installers, straight from the latest release:
+    Installers from the latest release:
 
     <div class="ff-install-cards">
     <a class="ff-install-card" id="ff-dl-mac-arm" href="https://github.com/edwardvaneechoud/Flowfile/releases/latest">
@@ -70,7 +70,7 @@ Five ways to run Flowfile, from zero-install to a team server. The Python packag
 
 === ":material-web: Browser, no install"
 
-    [Flowfile Lite](users/deployment/lite.md) runs the visual editor entirely in your browser at [demo.flowfile.org](https://demo.flowfile.org) — a subset of the full product (no backend services, databases, scheduler, or AI), good for a first look and small files.
+    [Flowfile Lite](users/deployment/lite.md) runs the visual editor entirely in your browser at [demo.flowfile.org](https://demo.flowfile.org). It has fewer nodes and no databases, scheduler or AI.
 
 === ":material-source-branch: From source"
 
@@ -78,7 +78,7 @@ Five ways to run Flowfile, from zero-install to a team server. The Python packag
 
 ---
 
-**Installed?** The [Quickstart](quickstart.md) builds your first real pipeline in about ten minutes. Choosing between these shapes for a team is the [deployment overview](users/deployment/index.md)'s job.
+Next: build a first pipeline with the [Quickstart](quickstart.md). To compare the options for a team, see [Deployment](users/deployment/index.md).
 
 <script>
 (function () {

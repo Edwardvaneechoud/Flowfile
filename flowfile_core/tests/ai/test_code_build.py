@@ -120,7 +120,13 @@ def test_extract_code_takes_a_fence_the_reply_never_closed():
     cut = '```python\nimport flowfile as ff\norders = ff.read_csv("orders.csv")\npaid = orders.filter(ff.col("a"'
     assert code_build.extract_code(cut) == cut.split("\n", 1)[1]
     assert code_build.extract_code("```json\n{\"answer\": \"hi\"}\n```\n```python\nx = 1") == "x = 1"
-    assert oneshot.extract_answer(cut) is not None  # what the answer path would have shown
+    assert oneshot.extract_answer(cut) is None  # a script never passes for an answer
+
+
+def test_extract_code_takes_a_block_closed_with_too_few_backticks():
+    script = 'import flowfile as ff\norders = ff.read_csv("orders.csv")'
+    for closing in ("``", "`", "``]", "``)"):
+        assert code_build.extract_code(f"```python\n{script}\n{closing}") == script
 
 
 def test_extract_code_is_none_for_answers_and_prose():
@@ -178,7 +184,8 @@ def test_the_dialect_block_is_simple_builds_when_a_surface_refuses_nothing_more(
             '- .unpivot(on=["jan", "feb"], index=["region"])',
             '- .text_to_rows("col", delimiter=",")',
             '- .with_row_index("id")',
-            '- .data_cleansing(["a"], trim_whitespace=True)',
+            '- .data_cleansing(["a"], trim_whitespace=True, replace_nulls_with_blank=False, '
+            'replace_nulls_with_zero=False)',
             "Expression methods on ff.col(...): .alias(), .cast(), .is_in(), .is_null(), .is_not_null(), .fill_null(), "
             ".round(), .sum(), .mean(), .min(), .max(), .count(), .n_unique(), .first(), .last(), .median(), .std(), "
             ".abs(), .floor(), .ceil()",

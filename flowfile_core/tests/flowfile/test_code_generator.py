@@ -769,6 +769,38 @@ def test_explode_hierarchy_flowframe_export_calls_the_native_method():
     verify_code_contains(code, '.explode_hierarchy("assembly", "component")')
 
 
+def test_spatial_nodes_flowframe_export_calls_the_native_methods():
+    pytest.importorskip("geopolars")
+    from tests.flowfile.test_geospatial_export import build_spatial_flow
+
+    code = export_flow_to_flowframe(build_spatial_flow())
+    verify_code_contains(
+        code,
+        '.geo_create_points("lon", "lat")',
+        '.geo_buffer("point", 20.0, unit="kilometers", output_column="zone")',
+        '.geo_buffer("point", 0.5, unit="crs")',
+        '.geo_buffer("grid", 100.0, unit="crs", calculation_crs="EPSG:32631", output_column="around")',
+        '.geo_spatial_info("zone", ["area", "length", "point_count"], unit="miles")',
+        '"point", "zone", relation="within")',
+        '"point", "point", number_of_matches=2, unit="kilometers", max_distance=20.0)',
+        '.geo_distance("point", "zone", unit="feet", output_column="to_edge")',
+    )
+
+
+def test_nodes_that_make_shapes_flowframe_export_calls_the_native_methods():
+    pytest.importorskip("geopolars")
+    from tests.flowfile.test_geospatial_export import build_shape_flow
+
+    code = export_flow_to_flowframe(build_shape_flow())
+    verify_code_contains(
+        code,
+        '.geo_build_shapes("point", "polygon", group_by=["route"], order_by="stop", output_column="area")',
+        '.geo_generalize("path", 2.0, unit="miles", output_column="rough")',
+        '.geo_spatial_process("wide", "narrow", "combine", output_column="combine")',
+        '.geo_make_grid("first_minus_second", 4.0, per_shape=True, clip=True)',
+    )
+
+
 def test_explode_hierarchy_flowframe_export_rebuilds_the_native_node():
     code = export_flow_to_flowframe(create_explode_hierarchy_flow("bom", output_detail="paths"))
     result = get_result_from_generated_code(code)

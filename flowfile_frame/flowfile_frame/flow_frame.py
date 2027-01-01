@@ -5,7 +5,7 @@ import inspect
 import os
 import re
 import textwrap
-from collections.abc import Callable, Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from typing import TYPE_CHECKING, Any, Literal, Union, get_args, get_origin
 
@@ -3366,6 +3366,548 @@ class FlowFrame:
             description=description,
         )
         self.flow_graph.add_explode_hierarchy(settings)
+        return self._create_child_frame(new_node_id)
+
+    def geo_create_points(
+        self,
+        x: str,
+        y: str,
+        *,
+        crs: str | None = "EPSG:4326",
+        output_column: str = "point",
+        description: str | None = None,
+    ) -> FlowFrame:
+        """Make a point geometry per row from an x (longitude) and a y (latitude) column.
+
+        Parameters
+        ----------
+        x:
+            Column holding the x coordinate: the longitude, or the easting of a national grid.
+        y:
+            Column holding the y coordinate: the latitude, or the northing.
+        crs:
+            The coordinate system the two columns are in; ``None`` makes points that name none.
+        output_column:
+            Name of the new geometry column.
+        description:
+            Optional node description shown in the visual designer.
+
+        Returns
+        -------
+        FlowFrame
+            The input with the point column added. Needs GeoPolars: ``pip install "flowfile[geo]"``.
+        """
+        points = transform_schema.GeoCreatePointsInput(
+            x_column=x, y_column=y, crs=crs, output_column_name=output_column
+        )
+        points.check()
+        new_node_id = generate_node_id()
+        settings = input_schema.NodeGeoCreatePoints(
+            flow_id=self.flow_graph.flow_id,
+            node_id=new_node_id,
+            depending_on_id=self.node_id,
+            geo_create_points_input=points,
+            description=description,
+        )
+        self.flow_graph.add_geo_create_points(settings)
+        return self._create_child_frame(new_node_id)
+
+    def geo_buffer(
+        self,
+        geometry: str,
+        distance: float,
+        *,
+        unit: Literal["meters", "kilometers", "miles", "feet", "crs"] = "meters",
+        calculation_crs: str | None = None,
+        output_column: str = "buffer",
+        description: str | None = None,
+    ) -> FlowFrame:
+        """Draw a polygon around every geometry, ``distance`` away from it.
+
+        Parameters
+        ----------
+        geometry:
+            The geometry column to draw around.
+        distance:
+            How far out the polygon reaches, in ``unit``. A negative distance shrinks a polygon; one that
+            shrinks away gives null.
+        unit:
+            ``"meters"``, ``"kilometers"``, ``"miles"`` and ``"feet"`` are measured over the ground, whatever
+            coordinate system the geometry is in; a zone that crosses the 180 degree meridian or comes too close
+            to a pole then raises an error when the result is collected. ``"crs"`` means the units of the
+            coordinate system: degrees for longitude and latitude.
+        calculation_crs:
+            With ``unit="crs"`` only: a coordinate system to measure in instead of the column's own. The
+            geometry is moved there, buffered in its units, and moved back.
+        output_column:
+            Name of the new geometry column.
+        description:
+            Optional node description shown in the visual designer.
+
+        Returns
+        -------
+        FlowFrame
+            The input with the polygon column added, in the geometry column's coordinate system.
+        """
+        buffer = transform_schema.GeoBufferInput(
+            geometry_column=geometry,
+            distance=distance,
+            unit=unit,
+            calculation_crs=calculation_crs,
+            output_column_name=output_column,
+        )
+        buffer.check()
+        new_node_id = generate_node_id()
+        settings = input_schema.NodeGeoBuffer(
+            flow_id=self.flow_graph.flow_id,
+            node_id=new_node_id,
+            depending_on_id=self.node_id,
+            geo_buffer_input=buffer,
+            description=description,
+        )
+        self.flow_graph.add_geo_buffer(settings)
+        return self._create_child_frame(new_node_id)
+
+    def geo_spatial_info(
+        self,
+        geometry: str,
+        measures: Sequence[Literal["area", "length", "centroid", "bounding_box", "point_count"]] = (
+            "area",
+            "length",
+            "centroid",
+        ),
+        *,
+        unit: Literal["meters", "kilometers", "miles", "feet", "crs"] = "meters",
+        description: str | None = None,
+    ) -> FlowFrame:
+        """Measure a geometry column: one new column per measure, named ``<geometry>_<measure>``.
+
+        Parameters
+        ----------
+        geometry:
+            The geometry column to measure.
+        measures:
+            - ``"area"`` and ``"length"`` — in ``unit`` squared and in ``unit``. A point has neither; a
+              polygon's length is its outer ring.
+            - ``"centroid"`` — the centre, as a point geometry.
+            - ``"bounding_box"`` — the smallest upright rectangle around the geometry, as a polygon.
+            - ``"point_count"`` — how many coordinates the geometry is made of.
+        unit:
+            ``"meters"``, ``"kilometers"``, ``"miles"`` and ``"feet"`` are measured over the ground;
+            ``"crs"`` is flat, in the units of the coordinate system.
+        description:
+            Optional node description shown in the visual designer.
+
+        Returns
+        -------
+        FlowFrame
+            The input with the measured columns added.
+        """
+        info = transform_schema.GeoSpatialInfoInput(geometry_column=geometry, measures=list(measures), unit=unit)
+        info.check()
+        new_node_id = generate_node_id()
+        settings = input_schema.NodeGeoSpatialInfo(
+            flow_id=self.flow_graph.flow_id,
+            node_id=new_node_id,
+            depending_on_id=self.node_id,
+            geo_spatial_info_input=info,
+            description=description,
+        )
+        self.flow_graph.add_geo_spatial_info(settings)
+        return self._create_child_frame(new_node_id)
+
+    def geo_distance(
+        self,
+        from_geometry: str,
+        to_geometry: str,
+        *,
+        unit: Literal["meters", "kilometers", "miles", "feet", "crs"] = "meters",
+        output_column: str = "distance",
+        description: str | None = None,
+    ) -> FlowFrame:
+        """Measure the distance between two geometry columns, row by row.
+
+        Parameters
+        ----------
+        from_geometry, to_geometry:
+            The two geometry columns, in the same coordinate system. Two points are measured directly;
+            any other pair along the shortest line between the two shapes.
+        unit:
+            ``"meters"``, ``"kilometers"``, ``"miles"`` and ``"feet"`` are measured over the ground;
+            ``"crs"`` is flat, in the units of the coordinate system.
+        output_column:
+            Name of the new column.
+        description:
+            Optional node description shown in the visual designer.
+
+        Returns
+        -------
+        FlowFrame
+            The input with the distance column added.
+        """
+        distance = transform_schema.GeoDistanceInput(
+            from_column=from_geometry, to_column=to_geometry, unit=unit, output_column_name=output_column
+        )
+        distance.check()
+        new_node_id = generate_node_id()
+        settings = input_schema.NodeGeoDistance(
+            flow_id=self.flow_graph.flow_id,
+            node_id=new_node_id,
+            depending_on_id=self.node_id,
+            geo_distance_input=distance,
+            description=description,
+        )
+        self.flow_graph.add_geo_distance(settings)
+        return self._create_child_frame(new_node_id)
+
+    def _matched_and_unmatched(self, universe: FlowFrame, new_node_id: int) -> tuple[FlowFrame, FlowFrame]:
+        """Wire this frame as the target and *universe* as the second input of a spatial node; its two outputs."""
+        self._add_connection(self.node_id, new_node_id, "main", output_handle=self.output_handle)
+        universe._add_connection(universe.node_id, new_node_id, "right", output_handle=universe.output_handle)
+        node = self.flow_graph.get_node(new_node_id)
+        matched, unmatched = (
+            FlowFrame(
+                data=materialise(node, handle).data_frame,
+                flow_graph=self.flow_graph,
+                node_id=new_node_id,
+                parent_node_id=self.node_id,
+                output_handle=handle,
+                deferred=self._deferred or universe._deferred,
+            )
+            for handle in ("output-0", "output-1")
+        )
+        return matched, unmatched
+
+    def geo_spatial_match(
+        self,
+        universe: FlowFrame,
+        target_geometry: str,
+        universe_geometry: str,
+        *,
+        relation: Literal["intersects", "contains", "within", "touches"] = "intersects",
+        description: str | None = None,
+    ) -> tuple[FlowFrame, FlowFrame]:
+        """Match this frame (the target) to ``universe`` on how their geometries relate.
+
+        Parameters
+        ----------
+        universe:
+            The frame to match against.
+        target_geometry, universe_geometry:
+            The geometry column of each frame, in the same coordinate system.
+        relation:
+            Read as "target <relation> universe": the target ``"intersects"`` the universe geometry,
+            ``"contains"`` it, lies ``"within"`` it, or ``"touches"`` it.
+        description:
+            Optional node description shown in the visual designer.
+
+        Returns
+        -------
+        tuple[FlowFrame, FlowFrame]
+            ``(matched, unmatched)``. ``matched`` has one row per matching pair: the target's columns,
+            then the universe's, a universe column whose name the target already has getting ``_right``.
+            ``unmatched`` has the target rows that matched nothing, unchanged.
+        """
+        match = transform_schema.GeoSpatialMatchInput(
+            target_column=target_geometry, universe_column=universe_geometry, relation=relation
+        )
+        match.check()
+        self._ensure_same_graph(universe)
+        new_node_id = generate_node_id()
+        settings = input_schema.NodeGeoSpatialMatch(
+            flow_id=self.flow_graph.flow_id,
+            node_id=new_node_id,
+            depending_on_ids=[self.node_id, universe.node_id],
+            geo_spatial_match_input=match,
+            description=description,
+        )
+        self.flow_graph.add_geo_spatial_match(settings)
+        return self._matched_and_unmatched(universe, new_node_id)
+
+    def geo_find_nearest(
+        self,
+        universe: FlowFrame,
+        target_geometry: str,
+        universe_geometry: str,
+        *,
+        number_of_matches: int = 1,
+        unit: Literal["meters", "kilometers", "miles", "feet", "crs"] = "meters",
+        max_distance: float | None = None,
+        distance_column: str = "distance",
+        rank_column: str = "nearest_rank",
+        description: str | None = None,
+    ) -> tuple[FlowFrame, FlowFrame]:
+        """Find the nearest rows of ``universe`` for every row of this frame (the target).
+
+        Every target row is measured against every universe row, so this is slow for two large frames.
+
+        Parameters
+        ----------
+        universe:
+            The frame to search.
+        target_geometry, universe_geometry:
+            The geometry column of each frame, in the same coordinate system.
+        number_of_matches:
+            How many nearest universe rows to keep per target row.
+        unit:
+            What the distance and ``max_distance`` are in. ``"meters"``, ``"kilometers"``, ``"miles"`` and
+            ``"feet"`` are measured over the ground; ``"crs"`` is flat, in the units of the coordinate system.
+        max_distance:
+            Leave out the pairs further apart than this; ``None`` keeps them all.
+        distance_column:
+            Name of the distance column.
+        rank_column:
+            Name of the rank column: 1 is the nearest.
+        description:
+            Optional node description shown in the visual designer.
+
+        Returns
+        -------
+        tuple[FlowFrame, FlowFrame]
+            ``(matched, unmatched)``. ``matched`` has one row per target row and near universe row: the
+            target's columns, then the universe's (``_right`` added on a name the target already has), the
+            distance and the rank. ``unmatched`` has the target rows with nothing in reach or without a
+            geometry, unchanged.
+        """
+        nearest = transform_schema.GeoFindNearestInput(
+            target_column=target_geometry,
+            universe_column=universe_geometry,
+            number_of_matches=number_of_matches,
+            unit=unit,
+            max_distance=max_distance,
+            distance_column_name=distance_column,
+            rank_column_name=rank_column,
+        )
+        nearest.check()
+        self._ensure_same_graph(universe)
+        new_node_id = generate_node_id()
+        settings = input_schema.NodeGeoFindNearest(
+            flow_id=self.flow_graph.flow_id,
+            node_id=new_node_id,
+            depending_on_ids=[self.node_id, universe.node_id],
+            geo_find_nearest_input=nearest,
+            description=description,
+        )
+        self.flow_graph.add_geo_find_nearest(settings)
+        return self._matched_and_unmatched(universe, new_node_id)
+
+    def geo_generalize(
+        self,
+        geometry: str,
+        distance: float,
+        *,
+        unit: Literal["meters", "kilometers", "miles", "feet", "crs"] = "meters",
+        keep_small_parts: bool = False,
+        output_column: str = "generalized",
+        description: str | None = None,
+    ) -> FlowFrame:
+        """Draw lines and polygons with fewer points.
+
+        Parameters
+        ----------
+        geometry:
+            The geometry column to draw again. Points come back as they are.
+        distance:
+            How far a point that is left out may lie from the new outline, in ``unit``. It must be above 0.
+        unit:
+            ``"meters"``, ``"kilometers"``, ``"miles"`` and ``"feet"`` are measured over the ground, whatever
+            coordinate system the geometry is in. ``"crs"`` means the units of the coordinate system:
+            degrees for longitude and latitude.
+        keep_small_parts:
+            Keep small polygons, parts and holes; without it those up to about twice the distance across
+            disappear.
+        output_column:
+            Name of the new geometry column.
+        description:
+            Optional node description shown in the visual designer.
+
+        Returns
+        -------
+        FlowFrame
+            The input with the new geometry column added, in the geometry column's coordinate system. Polygons
+            give multipolygons unless ``keep_small_parts`` is set; a shape that disappears gives null.
+        """
+        generalize = transform_schema.GeoGeneralizeInput(
+            geometry_column=geometry,
+            distance=distance,
+            unit=unit,
+            keep_small_parts=keep_small_parts,
+            output_column_name=output_column,
+        )
+        generalize.check()
+        new_node_id = generate_node_id()
+        settings = input_schema.NodeGeoGeneralize(
+            flow_id=self.flow_graph.flow_id,
+            node_id=new_node_id,
+            depending_on_id=self.node_id,
+            geo_generalize_input=generalize,
+            description=description,
+        )
+        self.flow_graph.add_geo_generalize(settings)
+        return self._create_child_frame(new_node_id)
+
+    def geo_spatial_process(
+        self,
+        first_geometry: str,
+        second_geometry: str,
+        action: Literal["combine", "intersection", "inverse_intersection", "first_minus_second", "second_minus_first"],
+        *,
+        output_column: str = "processed",
+        description: str | None = None,
+    ) -> FlowFrame:
+        """Make one shape out of the polygons in two columns, row by row.
+
+        Parameters
+        ----------
+        first_geometry, second_geometry:
+            The two polygon columns, in the same coordinate system. A missing shape counts as no area.
+        action:
+            - ``"combine"`` — the area of either polygon.
+            - ``"intersection"`` — the area both have.
+            - ``"inverse_intersection"`` — the area only one of them has.
+            - ``"first_minus_second"`` and ``"second_minus_first"`` — one polygon without the other.
+        output_column:
+            Name of the new geometry column.
+        description:
+            Optional node description shown in the visual designer.
+
+        Returns
+        -------
+        FlowFrame
+            The input with a multipolygon column added; null where no area is left. A polygon that crosses
+            itself raises an error when the result is collected.
+        """
+        process = transform_schema.GeoSpatialProcessInput(
+            first_column=first_geometry, second_column=second_geometry, action=action, output_column_name=output_column
+        )
+        process.check()
+        new_node_id = generate_node_id()
+        settings = input_schema.NodeGeoSpatialProcess(
+            flow_id=self.flow_graph.flow_id,
+            node_id=new_node_id,
+            depending_on_id=self.node_id,
+            geo_spatial_process_input=process,
+            description=description,
+        )
+        self.flow_graph.add_geo_spatial_process(settings)
+        return self._create_child_frame(new_node_id)
+
+    def geo_build_shapes(
+        self,
+        point: str,
+        shape: Literal["convex_hull", "polygon", "line"],
+        *,
+        group_by: str | Sequence[str] | None = None,
+        order_by: str | None = None,
+        output_column: str = "shape",
+        description: str | None = None,
+    ) -> FlowFrame:
+        """Make one polygon or line out of the points of several rows, per group.
+
+        Parameters
+        ----------
+        point:
+            The point column. A row without a point adds nothing.
+        shape:
+            - ``"convex_hull"`` — the smallest polygon without a dent around the points.
+            - ``"polygon"`` and ``"line"`` — run past the points in the order of ``order_by``.
+        group_by:
+            One or more columns: every combination of their values gets a shape. Without them all points
+            make one shape.
+        order_by:
+            Column with the order of the points. A polygon and a line need it; a convex hull does not use it.
+        output_column:
+            Name of the new geometry column.
+        description:
+            Optional node description shown in the visual designer.
+
+        Returns
+        -------
+        FlowFrame
+            One row per group: the group columns and the shape. A group with too few points gives null.
+        """
+        build = transform_schema.GeoBuildShapesInput(
+            point_column=point,
+            shape=shape,
+            group_columns=[group_by] if isinstance(group_by, str) else list(group_by or []),
+            order_column=order_by,
+            output_column_name=output_column,
+        )
+        build.check()
+        new_node_id = generate_node_id()
+        settings = input_schema.NodeGeoBuildShapes(
+            flow_id=self.flow_graph.flow_id,
+            node_id=new_node_id,
+            depending_on_id=self.node_id,
+            geo_build_shapes_input=build,
+            description=description,
+        )
+        self.flow_graph.add_geo_build_shapes(settings)
+        return self._create_child_frame(new_node_id)
+
+    def geo_make_grid(
+        self,
+        geometry: str,
+        cell_size: float,
+        *,
+        unit: Literal["meters", "kilometers", "miles", "feet", "crs"] = "kilometers",
+        per_shape: bool = False,
+        clip: bool = False,
+        name_column: str = "grid_name",
+        output_column: str = "grid",
+        description: str | None = None,
+    ) -> FlowFrame:
+        """Lay a grid of square cells over shapes, one row per cell.
+
+        Parameters
+        ----------
+        geometry:
+            The geometry column the grid covers.
+        cell_size:
+            The length of one side of a cell, in ``unit``. More than 1,000,000 cells raise an error when the
+            result is collected.
+        unit:
+            ``"meters"``, ``"kilometers"``, ``"miles"`` and ``"feet"`` are measured over the ground, whatever
+            coordinate system the geometry is in. ``"crs"`` means the units of the coordinate system:
+            degrees for longitude and latitude.
+        per_shape:
+            Give every shape a grid of its own, with only the cells that cover a part of it. Without it one
+            grid covers the rectangle around all shapes together.
+        clip:
+            With ``per_shape=True`` and polygons only: cut the cells along the edge of the shape.
+        name_column:
+            Name of the column with the cell's name, such as ``Grid1_1``: its column and row, counted from the
+            north-west corner.
+        output_column:
+            Name of the column with the cell.
+        description:
+            Optional node description shown in the visual designer.
+
+        Returns
+        -------
+        FlowFrame
+            One row per cell: its name and its shape, with ``per_shape=True`` after the columns of the row it
+            was made for.
+        """
+        grid = transform_schema.GeoMakeGridInput(
+            geometry_column=geometry,
+            cell_size=cell_size,
+            unit=unit,
+            per_shape=per_shape,
+            clip=clip,
+            name_column_name=name_column,
+            output_column_name=output_column,
+        )
+        grid.check()
+        new_node_id = generate_node_id()
+        settings = input_schema.NodeGeoMakeGrid(
+            flow_id=self.flow_graph.flow_id,
+            node_id=new_node_id,
+            depending_on_id=self.node_id,
+            geo_make_grid_input=grid,
+            description=description,
+        )
+        self.flow_graph.add_geo_make_grid(settings)
         return self._create_child_frame(new_node_id)
 
     def dynamic_rename(

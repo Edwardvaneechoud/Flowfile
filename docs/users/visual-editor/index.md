@@ -1,17 +1,17 @@
 # Visual Editor
 
-Build data pipelines by dragging nodes onto a canvas and connecting them — no code required. Each node is one operation (read a file, filter rows, join two tables), and you can inspect the data after every step.
+Build data pipelines by connecting nodes on a canvas. Each node does one thing, such as reading a file or joining two tables, and shows its data after a run.
 
 !!! tip "Try it in your browser first"
-    [**Flowfile Lite**](../deployment/lite.md) runs this same canvas entirely in your browser at [demo.flowfile.org](https://demo.flowfile.org) — a lightweight subset with no backend, databases, scheduler, or AI.
+    [**Flowfile Lite**](../deployment/lite.md) runs in your browser at [demo.flowfile.org](https://demo.flowfile.org), with fewer nodes and no databases, scheduler or AI.
 
 ## Three concepts
 
-- **Nodes** — one data action each, grouped into the six palette categories: [Input Sources](nodes/input.md), [Transformations](nodes/transform.md), [Combine Operations](nodes/combine.md), [Aggregations](nodes/aggregate.md), [Machine Learning](nodes/ml.md) and [Output Operations](nodes/output.md). [Data Actions](nodes/index.md) lists all 49 in one table.
-- **Connections** — drag between node handles to define how data flows, left to right.
-- **Execution modes** — **Development** materializes every node so you can preview all intermediate data; **Performance** executes only what outputs need, with query optimization across nodes.
+- **Nodes** do the work. [Data Actions](nodes/index.md) lists every one.
+- **Connections** carry the data from one node to the next, left to right.
+- **Execution modes** decide what a run calculates. **Development** runs every node and keeps a preview of each. **Performance** runs only what the outputs need, as one optimized query.
 
-If you haven't built a flow yet, the [Quickstart](../../quickstart.md#your-first-flow-visually) walks through a complete one in five steps.
+To build a first flow, follow the [Quickstart](../../quickstart.md#your-first-flow-visually).
 
 ## In this section
 
@@ -21,37 +21,37 @@ If you haven't built a flow yet, the [Quickstart](../../quickstart.md#your-first
 
     ---
 
-    Canvas mechanics: create, connect, configure, run, save.
+    Create, connect, configure, run and save.
 
 -   :material-function-variant: **[Formulas](../formulas/index.md)**
 
     ---
 
-    The Excel-like expression language used in Formula and Filter nodes.
+    The language of the Formula and Filter nodes.
 
 -   :material-graph-outline: **[Data Actions](nodes/index.md)**
 
     ---
 
-    Every action Flowfile can perform on your data, A to Z, with a lookup by what you want to do.
+    Every node, by task and by name.
 
 -   :material-language-python: **[Sandboxed Python](kernels.md)**
 
     ---
 
-    Run arbitrary Python in Docker-isolated kernels as a node.
+    Run Python in a Docker container, as a node.
 
 -   :material-toy-brick-outline: **[Node Designer](node-designer.md)**
 
     ---
 
-    Missing a node you need? Build your own — visually, no Python file to write by hand — and it joins the palette with its own settings form.
+    Build your own node, with its own settings form.
 
 -   :material-school-outline: **[Worked Examples](tutorials/index.md)**
 
     ---
 
-    Complete flows with data, expected results, and downloads.
+    Complete flows with data and expected results.
 
 </div>
 
@@ -59,4 +59,4 @@ If you haven't built a flow yet, the [Quickstart](../../quickstart.md#your-first
 
 ## Visual or Python?
 
-Both build the same flow graph, so this is a preference, not a commitment: any visual flow [exports to Python](tutorials/code-generator.md), and any [Python pipeline](../python-api/index.md) opens on the canvas. The canvas shines for exploring unfamiliar data and for handing work to colleagues who don't code; the Python API fits automation, version control, and logic that outgrows node settings.
+Both build the same flow: a visual flow [exports to Python](tutorials/code-generator.md), and a [Python pipeline](../python-api/index.md) opens on the canvas.

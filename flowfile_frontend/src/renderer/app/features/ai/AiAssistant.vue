@@ -9,7 +9,7 @@ import { isDecisionLine, useAiStore, type AiMode, type ChatMessage } from "../..
 import { useAiSettingsStore } from "../../stores/ai-settings-store";
 import { useAssistantAskStore } from "../../stores/assistant-ask-store";
 import { useAiNodeDesignerStore } from "../../stores/ai-node-designer-store";
-import type { ProfileBody } from "../../api/assistant.api";
+import type { ProfileSource } from "../../api/assistant.api";
 import AiAgentRun from "./AiAgentRun.vue";
 import AiAvatar from "./AiAvatar.vue";
 import AiDiffPanel from "./AiDiffPanel.vue";
@@ -38,7 +38,6 @@ const nodeDesign = useAiNodeDesignerStore();
 const nodeChip = computed(() => aiStore.pageContext.find((c) => c.kind === "customNode") ?? null);
 const nodeBusy = computed(() => nodeChip.value !== null && nodeDesign.busy);
 
-type ProfileSource = Pick<ProfileBody, "file" | "table_id">;
 defineSlots<{
   // Above the box; `busy` while the chat or the agent runs, `profile` puts a profile's card in the trail.
   context?(props: { busy: boolean; profile: (source: ProfileSource) => void }): unknown;
@@ -335,6 +334,14 @@ const handleSend = async (): Promise<void> => {
   const before = aiStore.messages.length;
   let completed = false;
   try {
+    if (nodeChip.value === null && askStore.files.length > 0) {
+      const gone = await askStore.dropGoneFiles();
+      if (gone.length > 0) {
+        aiStore.streamError = `Taken out, no longer on disk: ${gone.join(", ")}. Send again to go on without.`;
+        return;
+      }
+      if (sending !== draft) return;
+    }
     await dispatchSend(text);
     const last = aiStore.messages.at(-1);
     const card = last?.askTaskId ? askStore.tasks[last.askTaskId] : undefined;
@@ -386,8 +393,10 @@ const dispatchSend = async (text: string): Promise<void> => {
       aiStore.streamError = "Open a flow in the Designer first.";
       return;
     }
-    const promptWithHistory = aiStore.agentPrompt(text);
-    const heldValues = aiStore.agentPromptHoldsValues(text);
+    const { prompt, history, heldValues } = aiStore.agentRequest(
+      text,
+      aiStore.waitingNote(flowId, aiSettings.selectedAgentSurface),
+    );
     aiStore.appendMessages({ role: "user", content: `[Agent] ${text}` });
 
     // the tables attached now, then those the last run on this flow started from
@@ -395,10 +404,17 @@ const dispatchSend = async (text: string): Promise<void> => {
     aiStore.noteAgentSources(flowId, tableIds);
     const sid = agentStore.sessionForFollowup(flowId, aiSettings.selectedAgentSurface);
     if (sid !== null) {
-      await agentStore.resumeAfterMessage(sid, aiStore.agentPrompt(text, undefined, false), {
-        selected_node_ids: [...aiStore.contextNodeIds],
-        table_ids: tableIds,
-      });
+      await agentStore.resumeAfterMessage(
+        sid,
+        prompt,
+        {
+          asked: text.trim(),
+          ...(history.length ? { history } : {}),
+          selected_node_ids: [...aiStore.contextNodeIds],
+          table_ids: tableIds,
+        },
+        { heldValues },
+      );
       return;
     }
 
@@ -408,7 +424,8 @@ const dispatchSend = async (text: string): Promise<void> => {
     await agentStore.start(
       {
         flow_id: flowId,
-        prompt: promptWithHistory,
+        prompt,
+        ...(history.length ? { history } : {}),
         asked: text.trim(),
         // Surface is user-selectable under Settings → AI → Assistant.
         // Default is ``agent_staged`` (multi-stage planner with batched diff).
@@ -1014,6 +1031,9 @@ const showStandaloneThinking = computed<boolean>(() => {
             @add-build="handleAddBuild"
             @hand-to-agent="handleHandToAgent"
             @hand-to-new-flow="handleHandToNewFlow"
+            @build-instead="aiStore.buildInstead"
+            @take-back="aiStore.takeBack"
+            @answer-run="aiStore.answerRunOffer"
           />
           <AiAgentRun
             v-else

@@ -593,7 +593,7 @@ def test_route_generates_a_chart_from_the_profile_and_records_the_request(
     assert (kept["kind"], kept["status"], kept["outcome"]) == ("chart", "done", "answered")
     assert kept["request"] == {"prompt": "revenue by region", "table_id": table_id}
     assert (kept["provider"], kept["sent"]["level"], kept["sent"]["calls"]) == ("fake", "values", ["chart"])
-    assert kept["usage"] == {"calls": 1, "prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
+    assert kept["usage"] == {"calls": 1, "prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0, "cached_tokens": 0}
     assert body == {
         "chart": {"mark": "bar", "x": {"field": "region"}, "y": {"field": "revenue", "aggregate": "sum"}},
         "title": "Revenue by region",

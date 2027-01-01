@@ -31,6 +31,7 @@ from flowfile_core.ai.tools.meta_ops import (
     PICK_NODE_TYPE_TOOL_NAME,
     PICKABLE_NODE_TYPES,
 )
+from flowfile_core.ai.tools.schema_ops import DESCRIBE_STEP
 
 ADD_PREFIX: Final[str] = "flowfile.graph.add_"
 
@@ -121,7 +122,7 @@ def available(tools: Sequence[ToolSpec], state: FlowState) -> list[ToolSpec]:
         elif name in _CHANGES_A_STEP:
             if state.changeable:
                 out.append(tool)
-        elif name.startswith(_READS_A_STEP_PREFIXES):
+        elif name.startswith(_READS_A_STEP_PREFIXES) and name != DESCRIBE_STEP:
             if state.readable:
                 out.append(tool)
         elif name == CLASSIFY_INTENT_TOOL_NAME:
@@ -155,7 +156,7 @@ def refusal(tool_name: str, arguments: Mapping[str, Any] | None, state: FlowStat
         possible = bool(node_types(state, [tool_name.removeprefix(ADD_PREFIX)]))
     elif tool_name in _CHANGES_A_STEP:
         possible = state.changeable
-    elif tool_name.startswith(_READS_A_STEP_PREFIXES):
+    elif tool_name.startswith(_READS_A_STEP_PREFIXES) and tool_name != DESCRIBE_STEP:
         possible = state.readable
     elif tool_name == CLASSIFY_INTENT_TOOL_NAME:
         picked = arguments.get("op_kind")

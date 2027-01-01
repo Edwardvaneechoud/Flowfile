@@ -420,6 +420,16 @@ describe("useAiAgentStore - abort + clear", () => {
     expect(store.status).toBe("aborted");
   });
 
+  it("leaves the stop in the trail, once and only for a run that was going", async () => {
+    mockSymbols.abortAgentSession.mockResolvedValue({ status: "aborted" });
+    const store = useAiAgentStore();
+    store.currentSessionId = "s-9";
+    store.status = "running";
+    await store.abort();
+    await store.abort();
+    expect(store.events.map((e) => e.kind)).toEqual(["abort"]);
+  });
+
   it("abort with no sessionId still flips local status without a network call", async () => {
     const store = useAiAgentStore();
     await store.abort();
@@ -913,6 +923,42 @@ describe("useAiAgentStore - followup re-entry", () => {
       send_values: false,
     });
     expect(store.status).toBe("completed");
+  });
+
+  it("marks the ending of a follow-up whose chat held data values, and every ending after it", async () => {
+    mockSymbols.streamAgentFollowup.mockImplementation(async (sid, _body, handlers) => {
+      handlers.onComplete?.({
+        session_id: sid,
+        diff_id: null,
+        op_count: 0,
+        rationale: "Bob earns 90000.",
+        diff_payload: null,
+      });
+    });
+    const ending = (store: ReturnType<typeof useAiAgentStore>) =>
+      store.events[store.events.length - 1].payload.from_values;
+    const store = useAiAgentStore();
+
+    await store.resumeAfterMessage("sess-v", "go on");
+    expect(ending(store)).toBeUndefined();
+    await store.resumeAfterMessage("sess-v", "go on", {}, { heldValues: true });
+    expect(ending(store)).toBe(true);
+
+    // A reload keeps the events and not the store's own mark.
+    const events = store.events;
+    setActivePinia(createPinia());
+    const reloaded = useAiAgentStore();
+    reloaded.events = events;
+    await reloaded.resumeAfterMessage("sess-v", "go on");
+    expect(ending(reloaded)).toBe(true);
+
+    setActivePinia(createPinia());
+    const rejecting = useAiAgentStore();
+    rejecting.events = events;
+    const history = [{ role: "user" as const, content: "Big is 100." }];
+    await rejecting.resumeAfterReject("sess-v", "use that", "d-1", { history });
+    expect(ending(rejecting)).toBe(true);
+    expect(mockSymbols.streamAgentFollowup.mock.lastCall?.[1]).toMatchObject({ history });
   });
 
   it("does NOT insert a `── new agent run ──` boundary on resumeAfterMessage", async () => {

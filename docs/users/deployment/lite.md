@@ -24,7 +24,7 @@ It is also published as the embeddable npm package [`flowfile-editor`](https://w
 
 ## What's included
 
-Flowfile Lite ships **23 nodes** (as of 2026-07) across five active categories — the same canvas, settings panels, and Polars semantics as the full editor. A sixth category, Machine Learning, is present in the palette but its nodes are locked (full-build only).
+Flowfile Lite ships **23 nodes** (as of 2026-07) across five active categories — the same canvas, settings panels, and Polars semantics as the full editor. Two more categories, Spatial and Machine Learning, are present in the palette but their nodes are locked (full-build only).
 
 | Category | Nodes |
 |----------|-------|
@@ -112,6 +112,8 @@ is ready.
 - The flow's structure and node settings travel. Small text inputs (under 5 MB)
   pasted or loaded in Lite travel too; links minted from the full app carry the
   flow only.
+- A flow's [description](../visual-editor/building-flows.md#describe-a-flow) travels too, so anyone
+  with the link can read it.
 - Inputs that read from a public URL re-download on open — this is the best way to
   share a flow *with* its data.
 - Local files never travel; recipients are prompted to supply them.
@@ -142,6 +144,7 @@ is ready.
 | Python Script / Kernels | ✓ | ✗ |
 | SQL Query node | ✓ | ✗ |
 | Fuzzy Match / Graph Solver / Explode Hierarchy | ✓ | ✗ |
+| Spatial nodes | ✓ | ✗ |
 | Machine Learning nodes | ✓ | ✗ |
 | Scheduler & automation | ✓ | ✗ |
 | AI assistant (BYOK) | ✓ | ✗ |

@@ -43,7 +43,7 @@ export function useAssistantModes() {
         : simpleBuild.value
           ? "Generate a whole flow, then choose whether to add it to the canvas."
           : liveBuild.value
-            ? "Live applies changes to the canvas immediately, without review."
+            ? "Live applies changes to the canvas immediately. Steps with code still wait for Accept."
             : "Describe the changes you want to review before applying them.",
       disabled,
     });

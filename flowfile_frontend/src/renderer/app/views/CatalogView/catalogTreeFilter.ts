@@ -36,10 +36,14 @@ export const secKey = (namespaceId: number, kind: SectionKind): string =>
 
 const matches = (name: string, query: string): boolean => name.toLowerCase().includes(query);
 
+/** A flow is found by its name or by the summary of its description. */
+export const flowMatches = (flow: FlowRegistration, query: string): boolean =>
+  matches(flow.name, query) || matches(flow.summary ?? "", query);
+
 export function visibleFlows(node: NamespaceTree, filter: TreeFilter): FlowRegistration[] {
   let flows = node.flows;
   if (!filter.showUnavailable) flows = flows.filter((f) => f.file_exists);
-  if (filter.query) flows = flows.filter((f) => matches(f.name, filter.query));
+  if (filter.query) flows = flows.filter((f) => flowMatches(f, filter.query));
   return flows;
 }
 

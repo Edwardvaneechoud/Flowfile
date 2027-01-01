@@ -29,6 +29,8 @@ import logging
 import re
 import tokenize
 from collections.abc import Iterable
+from dataclasses import dataclass
+from types import SimpleNamespace
 from typing import Any
 
 from pydantic import BaseModel
@@ -50,11 +52,15 @@ from flowfile_core.schemas.input_schema import (
 from flowfile_core.schemas.transform_schema import (
     AggColl,
     BasicFilter,
+    DynamicRenameInput,
     FunctionInput,
     GateInput,
+    MultiFieldFormulaInput,
     PolarsCodeInput,
     SelectInput,
     SqlQueryInput,
+    TextToRowsInput,
+    WindowFunctionInput,
 )
 
 logger = logging.getLogger(__name__)
@@ -101,14 +107,9 @@ _LITERAL = re.compile(
     r"""(?P<keep>\[[^\]]*\]|\$\{[^}]*\})|(?P<comment>//[^\n]*)|'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*"|(?<![\w.])\d+(?:\.\d+)?(?![\w.])"""
 )
 _SQL_COMMENT = r"""(?P<comment>--[^\n]*|/\*[\s\S]*?(?:\*/|\Z))"""
-_SQL_NUMBER = r"""(?<![\w.])\d+(?:\.\d+)?(?![\w.])"""
-_SQL_LITERAL = re.compile(rf"""(?P<keep>"(?:[^"]|"")*"|`[^`]*`)|{_SQL_COMMENT}|'(?:[^']|'')*'|{_SQL_NUMBER}""")
+_SQL_NUMBER = r"""(?<![\w.])(?:\d[\d_]*(?:\.[\d_]*)?|\.\d[\d_]*)(?:[eE][+-]?\d+)?(?![\w.])"""
 _DATABASE_LITERAL = re.compile(
     rf"""(?P<keep>`[^`]*`)|{_SQL_COMMENT}|\$(?P<tag>\w*)\$[\s\S]*?(?:\$(?P=tag)\$|\Z)|'(?:[^']|'')*'|"(?:[^"]|"")*"|{_SQL_NUMBER}"""
-)
-_PYTHON_LITERAL = re.compile(
-    r"""(?P<comment>#[^\n]*)|'''[\s\S]*?(?:'''|\Z)|\"\"\"[\s\S]*?(?:\"\"\"|\Z)"""
-    r"""|'(?:[^'\\\n]|\\.)*'|"(?:[^"\\\n]|\\.)*"|(?<![\w.])\d+(?:\.\d+)?(?![\w.])"""
 )
 _LINE_BREAK = re.compile(rb"\r\n|\r|\n")
 _EXCEPTION = re.compile(r"\s*(?:polars\.exceptions\.)?([A-Za-z]+)")
@@ -148,11 +149,27 @@ nothing and carry no value: an earlier assistant turn that is exactly one of the
 model can tell a retry, a follow-up and a confirmation."""
 
 
-def turns_that_may_go(turns: Iterable[Any], values: bool) -> list[Any]:
+def turns_that_may_go(turns: Iterable[Any], values: bool, kept: Iterable[str] = ()) -> list[Any]:
     """The earlier turns of a conversation (each with ``role`` and ``content``) a model may read: all of them when
     ``values`` (:func:`may_send_values` for that model), else the person's own and the assistant turns that are exactly
-    one of :data:`APP_LINES`."""
-    return [t for t in turns if values or t.role == "user" or t.content in APP_LINES]
+    one of :data:`APP_LINES` or that the browser marks as written with no data (``values`` false on the turn). An
+    assistant turn that names a column of ``kept`` (kept from AI) goes to no model, and none but the app's lines while
+    a kept table's columns are not known (:func:`columns_not_known`)."""
+    kept = list(kept)
+    unknown = columns_not_known(kept)
+
+    def may_go(turn: Any) -> bool:
+        if unknown:
+            return turn.content in APP_LINES
+        return (values or not holds_values(turn)) and not names_any(turn.content, kept)
+
+    return [t for t in turns if t.role == "user" or may_go(t)]
+
+
+def holds_values(turn: Any) -> bool:
+    """Whether an earlier turn may quote data values: an assistant turn, unless it is one of :data:`APP_LINES` or its
+    ``values`` says it was written with none."""
+    return turn.role == "assistant" and turn.content not in APP_LINES and getattr(turn, "values", True) is not False
 
 
 def is_mark(value: Any) -> bool:
@@ -186,14 +203,17 @@ def mask_code(code: str, dialect: str) -> str:
     (``database``) has double-quoted text masked too, since MySQL reads it as a string. Python: the literals of its
     syntax tree, the column names inside ``col(...)`` kept; code that does not parse has every quoted text and number
     masked."""
-    if dialect in ("sql", "database"):
-        pattern = _SQL_LITERAL if dialect == "sql" else _DATABASE_LITERAL
-        return pattern.sub(lambda m: m.group("keep") or ("" if m.group("comment") else VALUE_PLACEHOLDER), code)
+    if dialect == "database":
+        return _DATABASE_LITERAL.sub(
+            lambda m: m.group("keep") or ("" if m.group("comment") else VALUE_PLACEHOLDER), code
+        )
+    if dialect == "sql":
+        return _without_parts(code, True)
     try:
         code = _without_comments(code)
         tree = ast.parse(code)
     except (SyntaxError, ValueError, tokenize.TokenError):
-        return _PYTHON_LITERAL.sub(lambda m: "" if m.group("comment") else VALUE_PLACEHOLDER, code)
+        return _without_parts(code, False)
     kept = {id(n) for call in ast.walk(tree) if _is_col_call(call) for arg in call.args for n in ast.walk(arg)}
     joined = [n for n in ast.walk(tree) if isinstance(n, ast.JoinedStr)]
     kept |= {id(part) for js in joined for part in ast.walk(js) if part is not js}
@@ -209,6 +229,234 @@ def mask_code(code: str, dialect: str) -> str:
     for start, end in sorted(edges, reverse=True):
         data = data[:start] + placeholder + data[end:]
     return data.decode()
+
+
+_NUMBER = r"""(?<!\w)(?:0[xXoObB][0-9a-fA-F_]+|(?:\d[\d_]*(?:\.[\d_]*)?|\.\d[\d_]*)(?:[eE][+-]?\d[\d_]*)?[jJ]?)"""
+_ESCAPE = r"\\(?:\r\n|[\s\S])"
+_PYTHON_PART = re.compile(
+    r"""(?P<comment>\#[^\n]*)|\'\'\'[\s\S]*?(?:\'\'\'|\Z)|\"\"\"[\s\S]*?(?:\"\"\"|\Z)"""
+    rf"""|'(?:[^'\\\n]|{_ESCAPE})*(?:'|\\?$)|"(?:[^"\\\n]|{_ESCAPE})*(?:"|\\?$)|{_NUMBER}""",
+    re.MULTILINE,
+)
+_SQL_PART = re.compile(
+    r"""(?P<keep>"(?:[^"]|"")*"|`[^`]*`)|(?P<comment>--[^\n]*|/\*(?:/\*[\s\S]*?\*/|[\s\S])*?(?:\*/|\Z))"""
+    rf"""|\$(?P<tag>\w*)\$[\s\S]*?(?:\$(?P=tag)\$|\Z)|'(?:[^']|'')*(?:'|\Z)|{_NUMBER}"""
+)
+_PLACES_CODE = re.compile(r"(?:\bff\.(sql)|\.(sql|polars_code))\(\s*\Z")
+_A_MARK = r"<(?:value|kept back) \d+>"
+_QUOTED_BACK = re.compile(r"`[^`]*`")
+_NUMBERED = re.compile(
+    r"""(['"])<value (\d+)>\1|(?:\#|--)[ \t]*<value (\d+)>|/\*[ \t]*<value (\d+)>[ \t]*\*/|<kept back (\d+)>"""
+)
+_NUMBERED_LEFT = re.compile(_A_MARK)
+_A_VALUE_MARK = re.compile(r"<value (\d+)>")
+_INSIDE_COL = re.compile(r"""\bcol\(\s*\[?\s*(?:(?:"[^"\n]*"|'[^'\n]*')\s*,\s*)*\Z""")
+_AN_OPTION = re.compile(
+    r"""[(,]\s*(?:how|strategy|closed|every|period|offset|validate|interval|aggregate_function|format|label)\s*=\s*\Z"""
+    r"""|\.agg\(\s*\{[^{}]*:\s*\[?\s*\Z"""
+    r"""|\.(?:truncate|round|offset_by|strftime|strptime|to_string|to_date|to_datetime|to_time)\(\s*(?:pl\.\w+\s*,\s*)?\Z"""
+)
+_A_WORD_OF_THE_API = re.compile(
+    r"sum|mean|median|min|max|first|last|len|count|n_unique|std|var|left|right|inner|full|outer|semi|anti|cross|any|"
+    r"none|both|forward|backward|nearest|horizontal|vertical|diagonal|diagonal_relaxed|vertical_relaxed|m:m|m:1|1:m|"
+    r"1:1|(?:-?\d{1,3}(?:ns|us|ms|s|m|h|d|w|mo|q|y))+|(?:%-?[A-Za-z]|[-/.:, T])+"
+)
+
+
+class HiddenLiterals:
+    """Code as a model may read it when its values may not go, and the way back.
+
+    :meth:`hide` puts a numbered mark (``"<value 3>"``) in the place of each text, number and comment of the code and
+    remembers what stood there; :meth:`restore` puts it back into the code the model answers with, so the person's
+    values never leave and never go missing. A text that names a column in ``shown``, a name inside ``col(...)`` and,
+    in Python, a word of the library where the library reads one (``how="left"``, ``.dt.truncate("1mo")``) stay as
+    written. A name in ``kept`` (kept back from AI) gets a mark of its own wherever it stands (``<kept back 4>``)."""
+
+    def __init__(self, shown: Iterable[str] = (), kept: Iterable[str] = ()) -> None:
+        self._shown = frozenset(shown)
+        self._kept = frozenset(kept)
+        self._originals: list[str] = []
+
+    def _number(self, text: str) -> int:
+        self._originals.append(text)
+        return len(self._originals)
+
+    def _stays(self, text: str, before: str, sql: bool) -> bool:
+        if text[0] not in "'\"" or text[:3] in ('"""', "'''") or names_any(text, self._kept):
+            return False
+        inside = text[1:-1]
+        if _NUMBERED_LEFT.search(inside):
+            return False
+        if inside in self._shown:
+            return True
+        if sql:
+            return False
+        return bool(_INSIDE_COL.search(before) or (_AN_OPTION.search(before) and _A_WORD_OF_THE_API.fullmatch(inside)))
+
+    def _code_inside(self, text: str, before: str) -> str | None:
+        """A text that is itself code (``ff.sql("...")``, ``.polars_code("...")``) with its own values hidden; ``None``
+        for any other text, and for one whose escapes would have to be read first."""
+        placed = _PLACES_CODE.search(before)
+        quote = next((q for q in ('"""', "'''", '"', "'") if text.startswith(q)), None)
+        if placed is None or quote is None or "\\" in text or len(text) < 2 * len(quote) or not text.endswith(quote):
+            return None
+        dialect = "sql" if "sql" in placed.groups() else "python"
+        inside = self._hidden(text[len(quote) : -len(quote)], dialect, "'" if quote[0] == '"' else '"')
+        return f"{quote}{inside}{quote}"
+
+    def _hidden(self, code: str, dialect: str, quote: str) -> str:
+        sql = dialect == "sql"
+        out: list[str] = []
+        end = 0
+        for start, stop, kind in _parts(code, sql):
+            text = code[start:stop]
+            before = code[max(0, start - 400) : start]
+            out.append(code[end:start])
+            end = stop
+            if kind == "keep" and not _NUMBERED_LEFT.search(text):
+                out.append(text)
+            elif kind == "comment":
+                number = f"<value {self._number(text)}>"
+                out.append(f"/* {number} */" if text.startswith("/*") else f"-- {number}" if sql else f"# {number}")
+            elif self._stays(text, before, sql):
+                out.append(text)
+            elif not sql and (inside := self._code_inside(text, before)) is not None:
+                out.append(inside)
+            else:
+                out.append(f"{quote}<value {self._number(text)}>{quote}")
+        return "".join([*out, code[end:]])
+
+    def hide(self, code: str, dialect: str = "python") -> str:
+        shown = self._hidden(code, dialect, "'" if dialect == "sql" else '"')
+        names = _names_pattern(self._kept)
+        if names is None:
+            return shown
+        either = re.compile(rf"{_A_MARK}|(?P<kept>{names.pattern})")
+        return either.sub(lambda m: f"<kept back {self._number(m.group())}>" if m.group("kept") else m.group(), shown)
+
+    def restore(self, code: str) -> str:
+        """The code with every mark back to what it stood for; a number no mark had stays, for
+        :func:`left_hidden` to find."""
+
+        def original(match: re.Match[str]) -> str:
+            index = int(next(number for number in match.groups()[1:] if number is not None)) - 1
+            return self._originals[index] if 0 <= index < len(self._originals) else match.group()
+
+        return _NUMBERED.sub(original, code) if self._originals else code
+
+    def restore_in(self, text: str) -> str:
+        """The model's sentences about the code with every mark back, also one it wrote bare or between backticks."""
+
+        def original(match: re.Match[str]) -> str:
+            index = int(match.group(1)) - 1
+            return self._originals[index] if 0 <= index < len(self._originals) else match.group()
+
+        return _A_VALUE_MARK.sub(original, self.restore(text))
+
+    def hide_in(self, text: str) -> str:
+        """A message about the restored code without the values it quotes. The message can cut or respace the code it
+        quotes between backticks, so every text and number left in such a quote goes too, but for shown names."""
+        for number, original in enumerate(self._originals, 1):
+            inside = original.strip("'\"")
+            if len(inside) > 1:
+                text = text.replace(inside, f"<value {number}>")
+
+        def unquoted(quote: re.Match[str]) -> str:
+            def value(part: re.Match[str]) -> str:
+                found = part.group()
+                named = found.strip("'\"")
+                before = part.string[: part.start()]
+                marked = _NUMBERED_LEFT.fullmatch(named) or before.endswith(("<value ", "<kept back "))
+                return found if marked or named in self._shown else VALUE_PLACEHOLDER
+
+            return f"`{_PYTHON_PART.sub(value, quote.group()[1:-1])}`"
+
+        return without_names(_QUOTED_BACK.sub(unquoted, text), self._kept)
+
+
+def _parts(code: str, sql: bool) -> list[tuple[int, int, str]]:
+    """Where each text, number and comment of ``code`` stands, in order, with its kind (``value``, ``comment``, and
+    ``keep`` for an SQL name in quotes). Python is read by its own tokenizer, which alone pairs the quotes of a nested
+    f-string; code it cannot read, such as half a line, by pattern."""
+    if not sql:
+        try:
+            return _python_parts(code)
+        except (tokenize.TokenError, SyntaxError, ValueError, IndexError):
+            pass
+    found = (_SQL_PART if sql else _PYTHON_PART).finditer(code)
+    return [
+        (m.start(), m.end(), "keep" if sql and m.group("keep") else "comment" if m.group("comment") else "value")
+        for m in found
+    ]
+
+
+_F_STRING = re.compile(r"[A-Za-z]*[fF][A-Za-z]*['\"]")
+
+
+def _open_fields(token: tokenize.TokenInfo) -> int:
+    """How many replacement fields of an f-string ``token`` opens more than it closes."""
+    if token.type == tokenize.OP:
+        return (token.string == "{") - (token.string == "}")
+    if token.type != tokenize.STRING:
+        return 0
+    text = token.string.replace("{{", "").replace("}}", "")
+    return text.count("{") - text.count("}")
+
+
+def _python_parts(code: str) -> list[tuple[int, int, str]]:
+    """The texts, numbers and comments the tokenizer finds. Before Python 3.12 it ends an f-string at a quote of its
+    own kind inside a field, so there an f-string that leaves a field open runs on to the text that closes it, else to
+    the line's end; a text that never closes is an error there and raises, as it does from 3.12 on."""
+    starts = [0]
+    for line in io.StringIO(code, newline=""):
+        starts.append(starts[-1] + len(line))
+    opens = {getattr(tokenize, name, None) for name in ("FSTRING_START", "TSTRING_START")} - {None}
+    closes = {getattr(tokenize, name, None) for name in ("FSTRING_END", "TSTRING_END")} - {None}
+    parts: list[tuple[int, int, str]] = []
+    depth = begin = fields = 0
+    joined: int | None = None
+    lines = io.StringIO(code, newline="")
+    for token in tokenize.generate_tokens(lines.readline):
+        at = starts[token.start[0] - 1] + token.start[1]
+        to = starts[token.end[0] - 1] + token.end[1]
+        if token.type == tokenize.ERRORTOKEN and token.string[:1] in ("'", '"'):
+            raise ValueError("a text that never closes")
+        if joined is not None:
+            fields += _open_fields(token)
+            closed = token.type == tokenize.STRING and fields <= 0
+            if closed or token.type in (tokenize.NEWLINE, tokenize.NL, tokenize.ENDMARKER):
+                parts.append((joined, to if closed else at, "value"))
+                joined = None
+        elif not opens and token.type == tokenize.STRING and _F_STRING.match(token.string) and _open_fields(token) > 0:
+            joined, fields = at, _open_fields(token)
+        elif token.type in opens:
+            begin = at if depth == 0 else begin
+            depth += 1
+        elif token.type in closes:
+            depth -= 1
+            if depth == 0:
+                parts.append((begin, to, "value"))
+        elif depth == 0 and token.type in (tokenize.STRING, tokenize.NUMBER, tokenize.COMMENT):
+            parts.append((at, to, "comment" if token.type == tokenize.COMMENT else "value"))
+    if any(code[start] in " \t\n" for start, _, _ in parts):
+        raise ValueError("the tokenizer counted lines another way")
+    return parts
+
+
+def left_hidden(code: str) -> bool:
+    """Whether ``code`` still holds a mark in a value's or a kept-back name's place."""
+    return _NUMBERED_LEFT.search(code) is not None or holds_mark(code)
+
+
+def _without_parts(code: str, sql: bool) -> str:
+    """``code`` with each text and number :func:`_parts` finds replaced by the placeholder and its comments dropped."""
+    out: list[str] = []
+    end = 0
+    for start, stop, kind in _parts(code, sql):
+        out.append(code[end:start])
+        end = stop
+        out.append(code[start:stop] if kind == "keep" else "" if kind == "comment" else VALUE_PLACEHOLDER)
+    return "".join([*out, code[end:]])
 
 
 def _without_comments(code: str) -> str:
@@ -241,6 +489,16 @@ def exception_kind(error: str) -> str | None:
     if not match or _WORD_CHAR.match(error, match.end()):
         return None
     return match.group(1) if isinstance(getattr(polars.exceptions, match.group(1), None), type) else None
+
+
+_UNDER_AN_ERROR = re.compile(
+    r"\s*(?:This error occurred in the following|Resolved plan until failure|You might want to).*", re.DOTALL
+)
+
+
+def error_without_plan(error: str) -> str:
+    """A Polars error's own words, without the plan, the context and the advice Polars prints under them."""
+    return _UNDER_AN_ERROR.sub("", error).strip()
 
 
 def error_for_model(error: str, values: bool, kept: Iterable[str] = ()) -> str:
@@ -352,10 +610,24 @@ def query_tables(db: Any, sql_query: str) -> list[int]:
     ]
 
 
+def _named_table_id(db: Any, settings: Any) -> int | None:
+    named = any(getattr(settings, field, None) for field in ("catalog_full_table_name", "catalog_table_name"))
+    if not named or getattr(settings, "source", "local") != "local":
+        return None
+    from flowfile_core.ai.node_policy import _catalog_row
+    from flowfile_core.catalog import CatalogService, SQLAlchemyCatalogRepository
+
+    row = _catalog_row(db, CatalogService(SQLAlchemyCatalogRepository(db)), settings)
+    return row.id if row is not None else None
+
+
 def _reader_tables(db: Any, settings: Any) -> list[int]:
-    """The catalog tables a Catalog Reader node reads: the one it names by id and the ones its SQL query names."""
+    """The catalog tables a Catalog Reader node reads: the one it names, by id or else by name as a run resolves it,
+    and the ones its SQL query names."""
     table_id = getattr(settings, "catalog_table_id", None)
     sql_query = getattr(settings, "sql_query", None)
+    if table_id is None and not sql_query:
+        table_id = _named_table_id(db, settings)
     return ([table_id] if table_id is not None else []) + (query_tables(db, sql_query) if sql_query else [])
 
 
@@ -526,9 +798,7 @@ def virtual_tables_withheld(
         if withheld.whole_table(row.id) or withheld.columns.get(row.id):
             blocked.add(row.id)
             continue
-        if any(
-            withheld.whole_table(sid) or withheld.columns.get(sid) for sid in sources_by_view.get(row.id, ())
-        ):
+        if any(withheld.whole_table(sid) or withheld.columns.get(sid) for sid in sources_by_view.get(row.id, ())):
             blocked.add(row.id)
             continue
         if not complete:
@@ -567,9 +837,10 @@ def columns_not_known(kept: Iterable[str]) -> bool:
     return any(name.startswith(_EVERY_COLUMN_OF) for name in kept)
 
 
-def kept_columns(db: Any, graph: Any, user_id: int | None = None) -> frozenset[str]:
+def kept_columns(db: Any, graph: Any, user_id: int | None = None, table_ids: Iterable[int] = ()) -> frozenset[str]:
     """The names of the columns ``graph``'s Catalog Reader nodes read that are kept from AI, with every name the flow
-    derives from one of them; a whole table kept back names all of its columns. A virtual table also checks its
+    derives from one of them, and those of the catalog tables ``table_ids``, which no node reads yet; a whole table
+    kept back names all of its columns. A virtual table also checks its
     upstream source tables and any kept-back column name of a local catalog table. A remote catalog's table is kept by
     its facts as ``user_id``, the person asking, reads them, whole without a person."""
     from flowfile_core.catalog import table_sources
@@ -578,12 +849,14 @@ def kept_columns(db: Any, graph: Any, user_id: int | None = None) -> frozenset[s
     remote_readers = [n for n in all_readers if table_sources.is_remote(getattr(n.setting_input, "source", None))]
     remote_kept = set().union(*(_remote_kept(graph, node, user_id) for node in remote_readers))
     readers = {node: _reader_tables(db, node.setting_input) for node in all_readers if node not in remote_readers}
+    if table_ids:
+        readers[None] = set(table_ids)
     direct_ids = sorted({table_id for ids in readers.values() for table_id in ids})
     if not direct_ids:
         return with_derived(graph, remote_kept)
     virtual_sources = virtual_source_ids(db, direct_ids)
     all_ids = sorted(set(direct_ids) | {sid for s in virtual_sources.values() for sid in s})
-    withheld = withheld_for(db, all_ids)
+    withheld = withheld_for(db, all_ids, user_id)
     local_kept, complete = all_local_kept_names(db) if virtual_sources else (frozenset(), True)
     if not withheld and not local_kept and complete:
         return with_derived(graph, remote_kept)
@@ -591,7 +864,8 @@ def kept_columns(db: Any, graph: Any, user_id: int | None = None) -> frozenset[s
     for node, ids in readers.items():
         for table_id in ids:
             if withheld.whole_table(table_id):
-                names.update(_reader_columns(db, node, table_id))
+                # A remote catalog's table named by id has no row here to list its columns.
+                names.update(_reader_columns(db, node, table_id) or {f"{_EVERY_COLUMN_OF}table {table_id}"})
             else:
                 names.update(withheld.columns.get(table_id, ()))
             if table_id in virtual_sources:
@@ -621,10 +895,36 @@ def flow_kept_columns(graph: Any, user_id: int | None = None) -> frozenset[str]:
         return kept_columns(db, graph, user_id)
 
 
+def kept_in_open_flows(user_id: int) -> frozenset[str]:
+    """What :func:`flow_kept_columns` keeps in any flow ``user_id`` has open, for a request that names no flow: the
+    earlier turns it carries can be about each of them."""
+    from flowfile_core import flow_file_handler
+
+    return frozenset().union(*(flow_kept_columns(flow, user_id) for flow in flow_file_handler.get_user_flows(user_id)))
+
+
+@dataclass(frozen=True, eq=False)
+class _Reader:
+    """A Catalog Reader node that is on no canvas, as far as :func:`kept_columns` reads one."""
+
+    setting_input: NodeCatalogReader
+    node_type: str = "catalog_reader"
+    node_schema: None = None
+
+
+def kept_columns_of_reader(settings: dict[str, Any], user_id: int | None = None) -> frozenset[str]:
+    """The names of the columns kept from AI in what a Catalog Reader node with ``settings`` reads, a node a change
+    adds or edits and the canvas does not have yet; a remote catalog's table as ``user_id`` reads its facts."""
+    reader = _Reader(NodeCatalogReader.model_validate(settings))
+    return flow_kept_columns(SimpleNamespace(nodes=[reader]), user_id)
+
+
 def with_derived(graph: Any, names: Iterable[str]) -> frozenset[str]:
     """``names`` and every output name ``graph``'s nodes derive from one of them, until nothing new turns up: a rename's
-    or an aggregate's new name, a formula's output that reads one, and a column a node adds whose name holds one as an
-    ``_``-separated part (a join's ``right_email``, a group by's ``salary_sum``)."""
+    or an aggregate's new name, a window function's, a split column's, a formula's output that reads one, the name a
+    rename of many columns at once gives one, and a column a node adds whose name holds one as an ``_``-separated part
+    (a join's ``right_email``, a group by's ``salary_sum``). A node is anything with the ``setting_input``,
+    ``node_schema`` and ``all_inputs`` of one, so the steps a run staged count as the canvas's own do."""
     kept = {n for n in names if n}
     if not kept:
         return frozenset()
@@ -645,7 +945,31 @@ def _derived(node: Any, kept: set[str], part: re.Pattern[str]) -> set[str]:
     if inputs:
         before = {name for source in inputs for name in _schema_names(source)}
         names |= {name for name in _schema_names(node) if name not in before and part.search(name)}
+        names |= _renamed_in_bulk(node, inputs[0], kept)
     return names
+
+
+def _renamed_in_bulk(node: Any, source: Any, kept: set[str]) -> set[str]:
+    """The names a step that renames many columns by one rule gives to those of ``kept``: the rule's prefix and suffix
+    around each, and for a Rename columns step, which keeps the columns' order, the name in each one's place."""
+    settings = getattr(node, "setting_input", None)
+    rename = getattr(settings, "dynamic_rename_input", None)
+    many = getattr(settings, "multi_field_formula_input", None)
+    before, after = _columns_in_order(source), _columns_in_order(node)
+    if isinstance(rename, DynamicRenameInput):
+        affixes = {"prefix": (rename.prefix, ""), "suffix": ("", rename.suffix)}.get(rename.rename_mode, ("", ""))
+        by_place = {new for old, new in zip(before, after, strict=False) if old in kept and len(before) == len(after)}
+    elif isinstance(many, MultiFieldFormulaInput) and many.output_mode == "new":
+        affixes, by_place = (many.output_prefix, many.output_suffix), set()
+    else:
+        return set()
+    return by_place | ({f"{affixes[0]}{name}{affixes[1]}" for name in kept} & _schema_names(node))
+
+
+def _columns_in_order(node: Any) -> list[str]:
+    schema = getattr(node, "node_schema", None)
+    columns = getattr(schema, "predicted_schema", None) or getattr(schema, "result_schema", None) or []
+    return [column.column_name for column in columns]
 
 
 def _schema_names(node: Any) -> set[str]:
@@ -657,6 +981,10 @@ def _schema_names(node: Any) -> set[str]:
 def _derived_in(value: Any, kept: set[str]) -> set[str]:
     if isinstance(value, SelectInput | AggColl):
         return {value.new_name} if value.old_name in kept and value.new_name else set()
+    if isinstance(value, WindowFunctionInput):
+        return {value.new_column_name} if value.column in kept else set()
+    if isinstance(value, TextToRowsInput):
+        return {value.output_column_name} if value.column_to_split in kept and value.output_column_name else set()
     if isinstance(value, FunctionInput):
         return {value.field.name} if any(f"[{name}]" in (value.function or "") for name in kept) else set()
     if isinstance(value, RawData):
@@ -702,15 +1030,18 @@ def _replace(value: Any, pattern: re.Pattern[str]) -> Any:
 
 __all__ = [
     "APP_LINES",
+    "HiddenLiterals",
     "KEPT_PLACEHOLDER",
     "LEFT_OUT",
     "LEFT_OUT_MARK",
     "VALUE_PLACEHOLDER",
     "all_local_kept_names",
     "error_for_model",
+    "error_without_plan",
     "exception_kind",
     "flow_kept_columns",
     "holds_mark",
+    "left_hidden",
     "is_mark",
     "kept_columns",
     "mask_code",
@@ -719,6 +1050,9 @@ __all__ = [
     "names_any",
     "query_tables",
     "settings_without_values",
+    "holds_values",
+    "kept_columns_of_reader",
+    "kept_in_open_flows",
     "turns_that_may_go",
     "virtual_source_ids",
     "virtual_tables_withheld",

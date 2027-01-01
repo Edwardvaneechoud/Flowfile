@@ -15,7 +15,7 @@ from typing import TYPE_CHECKING
 
 from flowfile_core.ai import sessions
 from flowfile_core.ai.providers.base import ToolSpec
-from flowfile_core.ai.tools import availability
+from flowfile_core.ai.tools import availability, step_menu
 from flowfile_core.ai.tools.meta_ops import build_pick_upstream_spec
 from flowfile_core.ai.tools.registry import build_staged_fill_tool_spec, build_tool_catalog
 
@@ -93,8 +93,13 @@ def turn_tools(session: sessions.AgentSession, flow: FlowGraph) -> tuple[list[To
 
     The one selection for a turn: the provider gets these tools and the system prompt describes them
     (:func:`flowfile_core.ai.tools.availability.documented`). The surface and stage pick the candidates, and the
-    flow's state (:func:`flow_state`) cuts them to what has something to work on. Two stages build their one tool
-    per turn because its schema depends on the session:
+    flow's state (:func:`flow_state`) cuts them to what has something to work on. Single-shot full then gets the
+    common steps whole and the others through one tool (:func:`flowfile_core.ai.tools.step_menu.with_menu`). A run
+    the one-call path handed over with the steps it needs gets every step through that tool, listed by name
+    (:func:`flowfile_core.ai.tools.step_menu.whole_for`), and reads the named steps in its opening message
+    (:func:`named_steps`): its tools do not depend on what was named, so two such runs share them. Both are read from
+    what the run started with, so every call of a run is offered the same. Two stages build their one tool per turn
+    because its schema depends on the session:
 
     * ``pick_upstream`` — the upstream-id enum is the union of the live node ids and the ids the run staged, so a
       multi-node turn (filter → sort) sees the prior add's id.
@@ -122,7 +127,37 @@ def turn_tools(session: sessions.AgentSession, flow: FlowGraph) -> tuple[list[To
         return [spec], None
 
     tools = build_tool_catalog(surface=_resolve_current_surface(session))
-    return availability.available(tools, flow_state(flow, session)), None
+    offered = availability.available(tools, flow_state(flow, session))
+    if staged:
+        return offered, None
+    words = _step_words() if named_steps(session) else None
+    return step_menu.with_menu(offered, _whole_steps(session, tools), words), None
+
+
+def _whole_steps(session: sessions.AgentSession, tools: list[ToolSpec]) -> frozenset[str]:
+    """The steps a Single-shot run has a tool of its own for, read from what the run started with."""
+    return step_menu.whole_for(
+        tools, session.needed_steps, empty=not session.snapshot.node_ids, tables=bool(session.catalog_offered)
+    )
+
+
+def named_steps(session: sessions.AgentSession, described: bool = False) -> list[str]:
+    """The steps a Single-shot run was handed over with and may place; none for any other run, which then gets the
+    common steps whole. With ``described``, only those the run has no tool of its own for: the ones its opening
+    message describes."""
+    if session.surface != "agent_complex" or not session.needed_steps:
+        return []
+    tools = build_tool_catalog(surface="agent_complex")
+    whole = _whole_steps(session, tools) if described else frozenset()
+    return [step for step in step_menu.named(tools, session.needed_steps) if step not in whole]
+
+
+def _step_words() -> dict[str, str]:
+    """A few words per step type for the short list of steps: the one-call path's own, so a run it hands over reads
+    a step as that path's model did. Only what they say of that path's calls is left out: this run has none."""
+    from flowfile_core.ai.agents import one_call  # one_call imports this package
+
+    return {**one_call._STEP_WORDS, "record_count": "how many rows"}
 
 
 def _log_stage_transition(

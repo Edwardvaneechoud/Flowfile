@@ -8,6 +8,14 @@ import { useFlowSyncStore } from "../../../stores/flow-sync-store";
 import { useNodeDesignerStore } from "../../../stores/node-designer-store";
 import { useNodeStore } from "../../../stores/node-store";
 import { useResultsStore } from "../../../stores/results-store";
+import { lastHistoryStep } from "../../../views/DesignerView/historyStep";
+import {
+  FLOW_ALREADY_RUNNING,
+  FLOW_NOT_IN_DESIGNER,
+  MODE_NOT_SAVED,
+  NOTHING_TO_UNDO,
+  RUN_NOT_STARTED,
+} from "../../ai/chatTrail";
 import { locate } from "../../ai/nodeDesigner/nodeDesign";
 import { canvasNode, readCanvasSelection } from "../canvasSelection";
 import type {
@@ -116,9 +124,13 @@ export function createLocalAssistantHost(
           (result) => result.success === false && result.error,
         );
         if (node) {
-          const label = node.node_name
-            ? `${node.node_name} (node ${node.node_id})`
-            : `node ${node.node_id}`;
+          // The canvas's name for the step: the run's own can be a function's, such as "_func".
+          const onCanvas = nodes.value.find((shown) => shown.id === node.node_id)?.typeName;
+          const name = onCanvas ?? node.node_name;
+          const label =
+            name && !name.startsWith("_")
+              ? `${name} (node ${node.node_id})`
+              : `node ${node.node_id}`;
           failedNode = { nodeId: node.node_id, label };
         }
       }
@@ -152,6 +164,7 @@ export function createLocalAssistantHost(
         flowRunning: computed(() => editorStore().isRunning),
         lastRun,
         closedFlows: computed(() => useFlowSyncStore(pinia).closeCount),
+        historyStep: lastHistoryStep,
         nodeDraft,
       }),
     ) as Readonly<AssistantContext>;
@@ -190,7 +203,7 @@ export function createLocalAssistantHost(
         const flows = flowStore();
         const editor = editorStore();
         if (context.designerFlowId !== flowId) {
-          throw new Error("That flow is not open in the Designer.");
+          throw new Error(FLOW_NOT_IN_DESIGNER);
         }
         if (editor.isRunning) return;
         if (!flows.vueFlowInstance?.findNode?.(String(nodeId))) return;
@@ -219,6 +232,50 @@ export function createLocalAssistantHost(
       case "resetLayout": {
         const flows = flowStore();
         if (flows.flowId === command.flowId) flows.requestLayoutReset();
+        return;
+      }
+      case "undoLastChange": {
+        const { pressHistory } = await import("../../../views/DesignerView/flowHistory");
+        const outcome = await pressHistory("undo", command.flowId);
+        if (outcome === "nothing") throw new Error(NOTHING_TO_UNDO);
+        if (outcome === "failed") throw new Error("The last change could not be undone.");
+        return;
+      }
+      case "runFlow": {
+        const { flowId } = command;
+        if (context.designerFlowId !== flowId) throw new Error(FLOW_NOT_IN_DESIGNER);
+        const editor = editorStore();
+        if (editor.isRunning) throw new Error(FLOW_ALREADY_RUNNING);
+        await new Promise<void>((resolve, reject) => {
+          const settled = (started: boolean | undefined) => {
+            if (started) resolve();
+            else reject(new Error(started === false ? RUN_NOT_STARTED : FLOW_ALREADY_RUNNING));
+          };
+          editor.requestRun(settled);
+          // A toolbar on screen takes the request in this tick.
+          void nextTick(() => {
+            if (editor.runSettled !== settled) return;
+            editor.runSettled = null;
+            settled(false);
+          });
+        });
+        return;
+      }
+      case "setExecutionMode": {
+        const { flowId, mode } = command;
+        if (context.designerFlowId !== flowId) throw new Error(FLOW_NOT_IN_DESIGNER);
+        const editor = editorStore();
+        if (editor.isRunning) throw new Error(FLOW_ALREADY_RUNNING);
+        const { FlowApi } = await import("../../../api/flow.api");
+        const settings = await FlowApi.getFlowSettings(flowId);
+        if (!settings) throw new Error(MODE_NOT_SAVED);
+        if (settings.execution_mode === mode) return;
+        try {
+          await FlowApi.updateFlowSettings({ ...settings, execution_mode: mode });
+        } catch {
+          throw new Error(MODE_NOT_SAVED);
+        }
+        editor.noteExecutionMode(flowId, mode);
         return;
       }
       case "setNodeDescription": {

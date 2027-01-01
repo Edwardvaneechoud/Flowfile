@@ -57,6 +57,7 @@ import { useStaleModifierGuard } from "../../composables/useStaleModifierGuard";
 import { isMultiSelectClick } from "./multiSelect";
 import { viewportStorageKey } from "./flowSessionState";
 import { bottomDockOpen, readBottomDockState } from "./bottomDockState";
+import { nodesAddedByAi } from "./revealNode";
 import { useRevealNode } from "./useRevealNode";
 import { useRunInspection } from "../../features/designer/editor/useRunInspection";
 import NodeList from "./NodeList.vue";
@@ -66,6 +67,7 @@ import { useEditorStore } from "../../stores/editor-store";
 import { useFlowStore, FLOW_ID_STORAGE_KEY } from "../../stores/flow-store";
 import { useDrawerStore } from "../../stores/drawer-store";
 import { useTutorialStore } from "../../stores/tutorial-store";
+import { useFlowDescriptionStore } from "../../stores/flow-description-store";
 import { FlowApi } from "../../api";
 import {
   mutationGeneration,
@@ -102,6 +104,7 @@ import layoutControls from "../../components/common/DraggableItem/layoutControls
 import { useItemStore } from "../../components/common/DraggableItem/stateStore";
 import TabbedDrawer from "./TabbedDrawer.vue";
 import { drawers } from "./drawerRegistry";
+import AboutFlowPanel from "../../components/flowDescription/AboutFlowPanel.vue";
 import type { DrawerDef } from "../../types/drawer.types";
 import ContextMenu from "./ContextMenu.vue";
 import FileDropOverlay from "./FileDropOverlay.vue";
@@ -137,6 +140,7 @@ const nodeStore = useNodeStore();
 const editorStore = useEditorStore();
 const flowStore = useFlowStore();
 const drawerStore = useDrawerStore();
+const descriptionStore = useFlowDescriptionStore();
 const rawCustomNode = markRaw(CustomNode);
 const rawGroupNode = markRaw(GroupNode);
 const rawCommentNode = markRaw(CommentNode);
@@ -328,7 +332,7 @@ const nodes = ref<Node[]>([]);
 const edges = ref([]);
 const instance = useVueFlow();
 const mainContainerRef = ref<HTMLElement | null>(null);
-const revealNode = useRevealNode(mainContainerRef, instance, () => flowStore.flowId);
+const { revealNode, showNodes } = useRevealNode(mainContainerRef, instance, () => flowStore.flowId);
 const {
   onDrop,
   onDragOver,
@@ -393,6 +397,21 @@ const dataActionsWidth = computed(() => {
   const intent = itemStore.items["dataActions"];
   if (!intent || intent.dock !== "left") return 0;
   return intent.h.size ?? DATA_ACTIONS_WIDTH;
+});
+// About this flow sits beside the palette and above the dock.
+const ABOUT_FLOW_WIDTH = 340;
+const aboutOpen = computed(() => flowStore.flowId > 0 && descriptionStore.panelOpen);
+const closeAbout = () => {
+  descriptionStore.panelOpen = false;
+};
+const aboutRect = computed(() => {
+  const intent = itemStore.items.aboutFlow;
+  const config = itemStore.panelConfigs.aboutFlow;
+  if (!aboutOpen.value || !intent || !config || intent.dock !== "left") return null;
+  return computeLayout(intent, config, itemStore.containerBounds, false);
+});
+watch(aboutOpen, (open) => {
+  if (open) void nextTick(() => itemStore.bringToFront("aboutFlow"));
 });
 const drawerLeftOverride = (d: DrawerDef): number | undefined =>
   d.id === "bottomDock" ? dataActionsWidth.value : undefined;
@@ -513,6 +532,8 @@ function onEdgeUpdate({ edge, connection }: { edge: any; connection: any }) {
 
 // The flow the canvas last rendered: a reload of the same flow keeps viewport and selection.
 let loadedFlowId: number | null = null;
+// The nodes shown before the reload under way, kept when a newer reload takes over from it.
+let idsBeforeLoad: Set<string> | null = null;
 
 /**
  * A window's Return, or a toast clicked on another page, asked for the dock on a tab. Only the loaded flow's request applies: a flow
@@ -549,6 +570,8 @@ const loadFlow = async () => {
 
     const flowIdAtStart = flowStore.flowId;
     const sameFlow = loadedFlowId === flowIdAtStart;
+    if (!sameFlow) idsBeforeLoad = null;
+    idsBeforeLoad ??= new Set(instance.getNodes.value.map((node) => node.id));
     const selectedIds = sameFlow ? instance.getSelectedNodes.value.map((node) => node.id) : [];
     let historyState: Awaited<ReturnType<typeof FlowApi.getHistoryStatus>> | null;
     // Once: a nudge burst that starts mid-reload is waited for (its reserved slot), not split.
@@ -590,6 +613,10 @@ const loadFlow = async () => {
       restoreViewport(flowIdAtStart);
     }
     if (historyState) flowStore.updateHistoryState(historyState);
+    const idsNow = instance.getNodes.value.map((node) => node.id);
+    const added = nodesAddedByAi(idsBeforeLoad, idsNow, historyState?.undo_description);
+    idsBeforeLoad = null;
+    if (sameFlow && added.length > 0) void showNodes(added);
     // Fire-and-forget; fetchArtifacts re-checks flowId before writing.
     flowStore.fetchArtifacts(flowIdAtStart);
     flowStore.fetchSettingsValidation(flowIdAtStart);
@@ -1660,6 +1687,19 @@ defineExpose({
       >
         <NodeList @dragstart="onDragStart" />
       </draggable-item>
+      <draggable-item
+        v-if="aboutOpen"
+        id="aboutFlow"
+        :show-left="true"
+        :initial-width="ABOUT_FLOW_WIDTH"
+        initial-position="left"
+        :inset-left="dataActionsWidth"
+        :inset-bottom="dockRect?.height ?? 0"
+        title="About this flow"
+        :on-minimize="closeAbout"
+      >
+        <AboutFlowPanel />
+      </draggable-item>
       <TabbedDrawer
         v-for="d in drawers"
         :key="d.id"
@@ -1671,6 +1711,7 @@ defineExpose({
       <layoutControls
         v-if="flowStore.flowId > 0"
         :dock-rect="dockRect"
+        :side-rect="aboutRect"
         @reset-layout-graph="handleResetLayoutGraph"
       />
     </main>

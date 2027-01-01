@@ -72,7 +72,7 @@ describe("CreateScheduleModal", () => {
     }
   });
 
-  it("says it of a schedule at set times only, since a table written here starts the others here", async () => {
+  it("says it of every kind but one that waits for a single table, which its write here starts here", async () => {
     const host = await mount({ active: false, note: NOTE }, { preselectedFlowId: 3 });
     const kinds = Array.from(host.querySelectorAll<HTMLElement>(".type-card"));
     const table = kinds.find((kind) => text(kind).includes("When a table updates"));
@@ -82,9 +82,13 @@ describe("CreateScheduleModal", () => {
     expect(note(host)).toBeNull();
     expect(text(host)).toContain(DEFAULT_WORKER);
 
-    kinds.find((kind) => text(kind).includes("On a schedule"))?.click();
-    await nextTick();
-    expect(text(note(host))).toBe(NOTE);
+    for (const kind of kinds.filter((kind) => kind !== table)) {
+      kind.click();
+      await nextTick();
+      expect(text(note(host)), text(kind)).toBe(NOTE);
+      expect(text(host)).not.toContain(DEFAULT_WORKER);
+    }
+    expect(kinds).toHaveLength(3);
   });
 
   it("says nothing of a flow another catalog keeps, nor when a schedule is edited", async () => {
