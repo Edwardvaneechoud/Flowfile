@@ -7242,4 +7242,4 @@ yxdb = []
 [metadata]
 lock-version = "2.1"
 python-versions = ">=3.11,<3.15"
-content-hash = "1f81558383043bdaa1b6c840b2ff168750498d2884e3e45f6b169fe5df8f9d7b"
+content-hash = "46c121454ef7e4021d7959e2b41bd10a3e520eeefd7bcedb2af4d590e5481d2b"
