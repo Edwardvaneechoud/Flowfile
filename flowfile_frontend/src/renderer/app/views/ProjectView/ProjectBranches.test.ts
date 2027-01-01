@@ -33,6 +33,8 @@ const api = vi.hoisted(() => ({
   openMergeFlow: vi.fn(),
   pull: vi.fn(),
   push: vi.fn(),
+  reload: vi.fn(),
+  restore: vi.fn(),
   saveVersion: vi.fn(),
   setRemote: vi.fn(),
   switchBranch: vi.fn(),
@@ -389,6 +391,25 @@ describe("ProjectBranches", () => {
       await settle();
       expect(text(live)).toContain("Saved, not pushed.");
       expect(api.getNote).toHaveBeenCalledTimes(4);
+    });
+
+    it("is asked again once a version is restored or the project is reloaded from disk", async () => {
+      api.getNote.mockResolvedValueOnce(said("Everything is reviewed."));
+      const host = await mountCard();
+      const store = useProjectStore();
+      const applied = { placeholder_secrets: [] };
+
+      api.getNote.mockResolvedValueOnce(said("Restored, no review yet."));
+      api.restore.mockResolvedValue(applied);
+      await store.restoreVersion("d".repeat(40));
+      await settle();
+      expect(text(region(host))).toContain("Restored, no review yet.");
+
+      api.getNote.mockResolvedValueOnce(said("Reloaded."));
+      api.reload.mockResolvedValue(applied);
+      await store.reloadFromDisk();
+      await settle();
+      expect(text(region(host))).toContain("Reloaded.");
     });
 
     it("is asked again for another remote", async () => {

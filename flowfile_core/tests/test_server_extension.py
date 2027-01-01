@@ -379,6 +379,32 @@ def test_without_the_hook_nothing_is_said_about_where_schedules_run(monkeypatch,
     assert _schedules_notes(catalog_client) == {None}
 
 
+def test_a_scheduler_stopped_by_hand_says_so_until_it_is_started_again(monkeypatch, catalog_client):
+    from flowfile_core.routes import catalog as catalog_routes
+
+    class Embedded:
+        async def start(self):
+            pass
+
+        async def stop(self):
+            pass
+
+    held = [Embedded()]
+    monkeypatch.setattr(catalog_routes, "_stopped_by_hand", False)
+    monkeypatch.setattr(catalog_routes, "FlowScheduler", Embedded)
+    monkeypatch.setattr(catalog_routes, "get_scheduler", lambda: held[0])
+    monkeypatch.setattr(catalog_routes, "set_scheduler", lambda scheduler: held.__setitem__(0, scheduler))
+
+    def told() -> bool:
+        return catalog_client.get("/catalog/scheduler/status").json()["stopped_by_hand"]
+
+    assert told() is False, "one that never ran here was not stopped here"
+    assert catalog_client.post("/catalog/scheduler/stop").status_code == 200
+    assert told() is True
+    assert catalog_client.post("/catalog/scheduler/start").status_code == 200
+    assert told() is False
+
+
 def test_a_running_scheduler_is_not_talked_over_by_the_extension(monkeypatch, catalog_client):
     from flowfile_core.routes import catalog as catalog_routes
     from flowfile_core.schemas.catalog_schema import SchedulerStatusOut
