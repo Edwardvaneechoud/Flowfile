@@ -239,21 +239,31 @@ export const useAiSettingsStore = defineStore("ai-settings", () => {
     }
   };
 
-  const loadProviders = async (): Promise<void> => {
-    providersLoading.value = true;
+  let reads = 0;
+  /** Reads the policy and the providers. `quiet` reads them again under an open page: nothing shows as loading, a
+   * failed read keeps what is there, and a read overtaken by a later one is dropped. */
+  const loadProviders = async ({ quiet = false } = {}): Promise<void> => {
+    if (quiet && providersLoading.value) return;
+    const turn = ++reads;
+    if (!quiet) providersLoading.value = true;
     try {
       // The local status is best-effort: a failure only leaves out the "local" entry.
       // Read first and by itself: it answers also for a person the policy leaves out, whose other reads are 403s.
-      policy.value = await fetchMyAiPolicy().catch(() => null);
+      const held = await fetchMyAiPolicy().catch(() => null);
+      if (!quiet) policy.value = held;
       const [list, localStatus, dataAllowed] = await Promise.all([
         fetchAiProviders(),
         fetchLocalModelStatus().catch(() => null),
         fetchAiDataPolicy().catch(() => null),
       ]);
+      if (quiet) {
+        if (held === null || turn !== reads) return;
+        policy.value = held;
+      }
       if (dataAllowed !== null) sendDataAllowed.value = dataAllowed;
       providers.value = list;
       aiDisabled.value = false;
-      applyLocalModelStatus(localStatus);
+      applyLocalModelStatus(localStatus ?? (quiet ? localModelStatus.value : null));
       // A saved pick the provider no longer offers (an old default) resets to its current default.
       selectedModel.value = _offeredOrDefault(selectedProvider.value, selectedModel.value);
       _updateTaskModels((pick) =>
@@ -269,10 +279,11 @@ export const useAiSettingsStore = defineStore("ai-settings", () => {
         }
       }
     } catch (err) {
+      if (quiet && !(err instanceof AiDisabledError)) return;
       aiDisabled.value = err instanceof AiDisabledError;
       providers.value = [];
     } finally {
-      providersLoading.value = false;
+      if (!quiet) providersLoading.value = false;
     }
   };
 
@@ -418,6 +429,7 @@ export const useAiSettingsStore = defineStore("ai-settings", () => {
     sendsData,
     policy,
     notAllowed,
+    localAllowed,
     localModelStatus,
     isLocalSelected,
     canSetupLocal,
@@ -435,6 +447,7 @@ export const useAiSettingsStore = defineStore("ai-settings", () => {
     modelsForProvider,
     setSelectedProvider,
     setSelectedModel,
+    isSetUp,
     ownPick,
     resolveSurface,
     requestFor,

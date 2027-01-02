@@ -56,6 +56,14 @@ The module defines the hooks it needs and no others (``HOOKS``):
   any of ``api_base``, ``default_model`` and ``models``, or ``None`` for the one its administrator saved, if any.
   Core uses it for a person who has no key of their own (or whose own key the policy leaves unused), stores none of
   it and answers the key on no route.
+- ``ai_policy_note(user_id)``: what the policy ``ai_policy`` answered adds up to for this person, or ``None``. A dict
+  of ``title`` (how AI stands on this server now, at most 120 characters), ``note`` (who decides and what to do next,
+  at most 500) and, if it has them, ``tone`` (``info``, the default, or ``warning`` where nobody is answered until the
+  reader does something) and ``link``, a dict of ``label`` (at most 100) and ``url`` (http or https). The AI settings
+  show it above the providers, on the Server tab and wherever nothing may answer, in place of core's own advice, also
+  to a person the policy leaves out. It is asked each time the settings read a policy ``ai_policy`` answered, as
+  often as every ten seconds while nothing may answer, so it answers from memory. What it raises, and an answer
+  without that shape, count as ``None``.
 - ``schedules_note(user_id)``: one sentence that says where a schedule made on this server runs, or ``None``. The editor
   shows it where it would say "Scheduler not running", and in the create dialog for a schedule at set times and one
   that waits for several tables, which both need a scheduler: one that waits for a single table is started by core
@@ -107,6 +115,7 @@ HOOKS = frozenset(
         "save_places",
         "project_note",
         "ai_policy",
+        "ai_policy_note",
         "ai_provider",
         "schedules_note",
     }

@@ -2,7 +2,10 @@
   <div class="server-panel">
     <div class="mb-3">
       <h2 class="page-title">Server</h2>
-      <p class="page-description">
+      <p v-if="setBy" class="page-description">
+        A copy of the AI policy set by {{ setBy }}, and what AI read on this server.
+      </p>
+      <p v-else class="page-description">
         What AI may do on this server, for everyone on it, and what it read. A provider is offered
         to everyone on the
         <button type="button" class="inline-link" @click="emit('navigate', 'providers')">
@@ -22,14 +25,11 @@
       </div>
       <template v-else-if="rules">
         <div v-if="setBy" class="policy-notice">
-          <div class="info-box" data-testid="ai-policy-set-elsewhere">
-            <i class="fa-solid fa-circle-info"></i>
-            <div class="info-body">
-              <p>
-                <strong>Set by {{ setBy }}.</strong> This server's AI policy cannot be changed here.
-              </p>
-            </div>
-          </div>
+          <AiPolicyNote :set-by="setBy" :note="note">
+            <button type="button" class="btn btn-secondary" @click="emit('navigate', 'providers')">
+              Open Providers
+            </button>
+          </AiPolicyNote>
         </div>
 
         <section class="setting">
@@ -38,29 +38,33 @@
               <span class="setting__name">Providers that may answer</span>
               <span class="setting__desc">
                 {{
-                  anyProvider
-                    ? "No provider is ruled out."
-                    : `${rules.providers?.length ?? 0} of ${providerNames.length} selected.`
+                  locked
+                    ? shownNames.length
+                      ? "These may answer."
+                      : "None may answer yet."
+                    : anyProvider
+                      ? "No provider is ruled out."
+                      : `${rules.providers?.length ?? 0} of ${providerNames.length} selected.`
                 }}
               </span>
             </div>
             <el-segmented
+              v-if="!locked"
               v-model="anyProvider"
               :options="PROVIDER_SCOPES"
-              :disabled="locked"
               aria-label="Providers that may answer"
             />
           </div>
-          <div v-if="!anyProvider" class="chips">
+          <div v-if="locked ? shownNames.length : !anyProvider" class="chips">
             <label
-              v-for="name in providerNames"
+              v-for="name in shownNames"
               :key="name"
               class="chip"
               :class="{ 'chip--disabled': locked }"
             >
               <input
                 type="checkbox"
-                :checked="rules.providers?.includes(name)"
+                :checked="locked || rules.providers?.includes(name)"
                 :disabled="locked"
                 :data-testid="`ai-policy-provider-${name}`"
                 @change="toggleProvider(name, ($event.target as HTMLInputElement).checked)"
@@ -75,12 +79,18 @@
           <div class="setting__text">
             <span class="setting__name">Models that may answer</span>
             <span class="setting__desc">
-              Pick or type the models of a provider. Empty: any model of that provider.
+              {{
+                locked
+                  ? "A provider with no list here may use any model."
+                  : "Pick or type the models of a provider. Empty: any model of that provider."
+              }}
             </span>
           </div>
           <div v-if="listedProviders.length" class="model-grid">
             <div v-for="name in listedProviders" :key="name" class="model-field">
-              <label class="model-field__label" :for="`ai-policy-models-${name}`">{{ name }}</label>
+              <label class="model-field__label" :for="`ai-policy-models-${name}`">{{
+                labelOf(name)
+              }}</label>
               <el-select
                 :id="`ai-policy-models-${name}`"
                 :model-value="rules.models[name] ?? []"
@@ -106,8 +116,12 @@
         <section class="setting setting--row">
           <div class="setting__text">
             <span class="setting__name">Personal keys</span>
-            <span class="setting__desc">People may use a provider key of their own.</span>
+            <span class="setting__desc">
+              People may use a provider key of their own.
+              <template v-if="locked">Administrators always can.</template>
+            </span>
           </div>
+          <span v-if="locked" class="setting__state">{{ rules.personal_keys ? "On" : "Off" }}</span>
           <el-switch
             v-model="rules.personal_keys"
             :disabled="locked"
@@ -120,9 +134,16 @@
           <div class="setting__text">
             <span class="setting__name">Data values</span>
             <span class="setting__desc">
-              Data values may be sent to a model. Off: names and types only.
+              {{
+                locked
+                  ? rules.send_values
+                    ? "Data values may be sent to a model."
+                    : "Models get names and types only."
+                  : "Data values may be sent to a model. Off: names and types only."
+              }}
             </span>
           </div>
+          <span v-if="locked" class="setting__state">{{ rules.send_values ? "On" : "Off" }}</span>
           <el-switch
             v-model="rules.send_values"
             :disabled="locked"
@@ -151,9 +172,9 @@
             />
           </div>
           <template v-if="!everyone">
-            <div v-if="groups.length" class="chips">
+            <div v-if="shownGroups.length" class="chips">
               <label
-                v-for="group in groups"
+                v-for="group in shownGroups"
                 :key="group.id"
                 class="chip"
                 :class="{ 'chip--disabled': locked }"
@@ -168,7 +189,9 @@
                 <span>{{ group.name }}</span>
               </label>
             </div>
-            <p v-else class="hint-text">No user groups yet.</p>
+            <p v-else class="hint-text">
+              {{ locked ? "No group is selected." : "No user groups yet." }}
+            </p>
           </template>
         </section>
 
@@ -334,7 +357,7 @@
 <script setup lang="ts">
 // The Server tab of Settings, AI: an administrator of a server with several users sets its AI policy and reads
 // what AI read. Shown read-only when the server's extension sets the policy.
-import { computed, onMounted, ref } from "vue";
+import { computed, onMounted, ref, watch } from "vue";
 import {
   ElButton,
   ElMessage,
@@ -348,7 +371,14 @@ import { UserGroupsApi } from "../../api/userGroups.api";
 import { useAiSettingsStore } from "../../stores/ai-settings-store";
 import type { UserGroup } from "../../types/sharing.types";
 import { fetchAiActivity, fetchServerAiPolicy, saveServerAiPolicy } from "./api";
-import { answering, type AiActivityLine, type AiPolicyRules } from "./aiProviderTypes";
+import AiPolicyNote from "./AiPolicyNote.vue";
+import { answering, shownProvider } from "./aiProviderTypes";
+import type {
+  AiActivityLine,
+  AiPolicyNote as PolicyNote,
+  AiPolicyRules,
+  ServerAiPolicy,
+} from "./aiProviderTypes";
 import { LOCAL_PROVIDER_ID, LOCAL_PROVIDER_LABEL } from "./localModelApi";
 
 const emit = defineEmits<{
@@ -371,6 +401,7 @@ const SOURCES_SHOWN = 2;
 const rules = ref<AiPolicyRules | null>(null);
 const savedRules = ref<string>("");
 const setBy = ref<string | null>(null);
+const note = ref<PolicyNote | null>(null);
 const loading = ref(true);
 const loadError = ref("The policy could not be read.");
 const saving = ref(false);
@@ -391,6 +422,11 @@ const providerNames = computed(() => {
   const names = aiSettings.providers.map((p) => p.provider);
   return names.includes(LOCAL_PROVIDER_ID) ? names : [LOCAL_PROVIDER_ID, ...names];
 });
+// A policy that is only read shows what it picks, not what it could.
+const shownNames = computed(() => (locked.value && rules.value?.providers) || providerNames.value);
+const shownGroups = computed(() =>
+  locked.value ? groups.value.filter((g) => rules.value?.groups?.includes(g.id)) : groups.value,
+);
 const listedProviders = computed(() =>
   providerNames.value.filter(
     (name) =>
@@ -415,7 +451,7 @@ const everyone = computed({
 });
 
 const labelOf = (name: string): string =>
-  name === LOCAL_PROVIDER_ID ? LOCAL_PROVIDER_LABEL : name;
+  name === LOCAL_PROVIDER_ID ? LOCAL_PROVIDER_LABEL : shownProvider(name, aiSettings.policy);
 
 // The models a provider is known to offer here, plus any the policy already names.
 const knownModels = (name: string): string[] => {
@@ -474,7 +510,8 @@ const modelOf = (line: AiActivityLine): string => {
   const model = (line.model ?? "").replace(/^[a-z_]+\//, (prefix) =>
     prefix === `${line.provider}/` || line.provider === LOCAL_PROVIDER_ID ? "" : prefix,
   );
-  const provider = line.provider === LOCAL_PROVIDER_ID ? "on-device" : line.provider;
+  const provider =
+    line.provider === LOCAL_PROVIDER_ID ? "on-device" : line.provider && labelOf(line.provider);
   return [provider, model].filter(Boolean).join(" · ");
 };
 const LEVELS: Record<string, string> = {
@@ -522,6 +559,21 @@ const setPageSize = (size: number): void => {
   void firstPage();
 };
 
+const show = (held: ServerAiPolicy): void => {
+  keep(held.policy);
+  setBy.value = held.setBy;
+  note.value = held.note;
+};
+// The page reads the policy again while it is open; one set elsewhere is then read again here too.
+watch(
+  () => aiSettings.policy,
+  async () => {
+    if (!locked.value) return;
+    const held = await fetchServerAiPolicy().catch(() => null);
+    if (held) show(held);
+  },
+);
+
 onMounted(async () => {
   void firstPage();
   try {
@@ -529,8 +581,7 @@ onMounted(async () => {
       fetchServerAiPolicy(),
       UserGroupsApi.list(true).catch(() => [] as UserGroup[]),
     ]);
-    keep(held.policy);
-    setBy.value = held.setBy;
+    show(held);
     groups.value = listed;
   } catch (error) {
     const detail = (error as { response?: { data?: { detail?: string } } })?.response?.data?.detail;
@@ -596,6 +647,12 @@ onMounted(async () => {
   padding: 3px;
   box-shadow: inset 0 0 0 1px var(--color-border-light);
   font-size: var(--font-size-xs);
+}
+
+.setting__state {
+  margin-left: auto;
+  font-size: var(--font-size-xs);
+  color: var(--color-text-secondary);
 }
 
 .setting :deep(.el-switch) {

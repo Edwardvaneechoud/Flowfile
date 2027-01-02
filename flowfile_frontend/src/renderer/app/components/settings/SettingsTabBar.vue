@@ -96,4 +96,22 @@ const emit = defineEmits<{
   color: var(--color-primary);
   box-shadow: var(--shadow-xs);
 }
+
+/* On a phone the labels alone fit; what still does not fit scrolls. */
+@media (max-width: 480px) {
+  .settings-tabs {
+    overflow-x: auto;
+    padding: var(--spacing-2);
+  }
+
+  .settings-tab {
+    flex-shrink: 0;
+    padding: var(--spacing-2);
+    white-space: nowrap;
+  }
+
+  .settings-tab i {
+    display: none;
+  }
+}
 </style>

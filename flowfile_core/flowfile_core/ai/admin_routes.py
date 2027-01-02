@@ -94,10 +94,11 @@ def get_ai_feature_flag(
 
 class PolicyState(BaseModel):
     """A server's AI policy as its administrator reads it: the rules, and who set them when it was not them
-    (``set_by``; the policy cannot be changed here then)."""
+    (``set_by``; the policy cannot be changed here then, and ``note`` is what that one says about it)."""
 
     policy: policy.AiPolicy
     set_by: str | None = None
+    note: policy.AiPolicyNote | None = None
 
 
 def _held(db: Session) -> policy.Effective:
@@ -108,10 +109,10 @@ def _held(db: Session) -> policy.Effective:
 
 
 @router.get("/ai_policy", response_model=PolicyState, tags=["system"])
-def get_ai_policy(_current_user: User = Depends(get_current_admin_user), db: Session = Depends(get_db)) -> PolicyState:
+def get_ai_policy(current_user: User = Depends(get_current_admin_user), db: Session = Depends(get_db)) -> PolicyState:
     """The AI policy this server is held to. Admin-only; 409 off a server with several users, which has none."""
     held = _held(db)
-    return PolicyState(policy=held.policy, set_by=held.set_by)
+    return PolicyState(policy=held.policy, set_by=held.set_by, note=policy.note_for(held, current_user.id))
 
 
 @router.put("/ai_policy", response_model=PolicyState, tags=["system"])

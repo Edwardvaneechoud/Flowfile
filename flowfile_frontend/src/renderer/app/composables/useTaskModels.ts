@@ -1,7 +1,8 @@
 import { computed } from "vue";
 import { useAiSettingsStore } from "../stores/ai-settings-store";
 import type { SemanticModelPick } from "../types/semantic.types";
-import { answering } from "../views/AiSettingsView/aiProviderTypes";
+import { answering, answersEveryone, shownProvider } from "../views/AiSettingsView/aiProviderTypes";
+import type { AiProvider } from "../views/AiSettingsView/aiProviderTypes";
 import { LOCAL_PROVIDER_ID, LOCAL_PROVIDER_LABEL } from "../views/AiSettingsView/localModelApi";
 
 export const SEMANTIC_ASK_SURFACE = "semantic_ask";
@@ -26,24 +27,36 @@ export function useTaskModels() {
   const aiSettings = useAiSettingsStore();
 
   const providerLabel = (name: string): string =>
-    name === LOCAL_PROVIDER_ID ? LOCAL_PROVIDER_LABEL : name;
+    name === LOCAL_PROVIDER_ID ? LOCAL_PROVIDER_LABEL : shownProvider(name, aiSettings.policy);
 
-  // Every provider is listed; unconfigured ones are greyed out, since they would fail at call time.
+  const isPicked = (name: string): boolean =>
+    aiSettings.selectedProvider === name ||
+    Object.values(aiSettings.surfaceModels).some((pick) => pick.provider === name);
+
+  const keyOwner = (p: AiProvider): string =>
+    p.fromExtension && aiSettings.policy?.setBy
+      ? `${aiSettings.policy.setBy}'s key`
+      : "this server's";
+
+  /** Every provider is listed; unconfigured ones are greyed out, since they would fail at call time. Where the
+   * server's extension set the policy, one it does not allow is listed only while something is still set to it. */
   const providerOptions = computed(() =>
-    aiSettings.providers.map((p) => ({
-      value: p.provider,
-      label:
-        p.allowed === false
-          ? `${providerLabel(p.provider)} (not allowed on this server)`
-          : p.status === "unconfigured"
-            ? `${providerLabel(p.provider)} (not configured)`
-            : p.status === "env_fallback"
-              ? `${providerLabel(p.provider)} (env key)`
-              : p.status === "server"
-                ? `${providerLabel(p.provider)} (this server's)`
-                : providerLabel(p.provider),
-      disabled: p.status === "unconfigured" || p.allowed === false,
-    })),
+    aiSettings.providers
+      .filter((p) => !aiSettings.policy?.setBy || p.allowed !== false || isPicked(p.provider))
+      .map((p) => ({
+        value: p.provider,
+        label:
+          p.allowed === false
+            ? `${providerLabel(p.provider)} (not allowed on this server)`
+            : p.status === "unconfigured"
+              ? `${providerLabel(p.provider)} (not configured)`
+              : p.status === "env_fallback"
+                ? `${providerLabel(p.provider)} (env key)`
+                : p.status === "server" || answersEveryone(p, aiSettings.policy)
+                  ? `${providerLabel(p.provider)} (${keyOwner(p)})`
+                  : providerLabel(p.provider),
+        disabled: p.status === "unconfigured" || p.allowed === false,
+      })),
   );
 
   /** The providers a task may pick: the Agent is not offered the on-device model, which cannot call tools. */
@@ -84,30 +97,35 @@ export function useTaskModels() {
     return preset ?? (meta ? answering(meta).defaultModel : null);
   }
 
-  /** The task's own pick, else (semantic tasks) the installed local model, else the main provider and model. */
+  /** The task's own pick, else (semantic tasks) the installed local model, else the main provider and model. Where a
+   * server's policy applies, a pick that cannot answer is passed over as `resolveSurface` does, and so is a local
+   * model the policy rules out. */
   function plan(surface: string): TaskModelPlan {
+    const held = aiSettings.policy?.applies === true;
     const own = ownPick(surface);
-    if (own) {
+    if (own && (!held || aiSettings.isSetUp(own.provider))) {
       return {
         provider: own.provider,
         model: modelName(own.provider, own.model, surface),
         send: { provider: own.provider, ...(own.model ? { model: own.model } : {}) },
       };
     }
-    if (LOCAL_FIRST.has(surface) && aiSettings.localModelStatus?.installed) {
+    const localAnswers = !held || aiSettings.localAllowed;
+    if (LOCAL_FIRST.has(surface) && localAnswers && aiSettings.localModelStatus?.installed) {
       return {
         provider: LOCAL_PROVIDER_ID,
         model: modelName(LOCAL_PROVIDER_ID, null, surface),
         send: {},
       };
     }
-    const main = aiSettings.selectedProvider;
+    const { provider: main, model } = held
+      ? aiSettings.resolveSurface(surface)
+      : { provider: aiSettings.selectedProvider, model: aiSettings.selectedModel };
     if (!main) return { provider: null, model: null, send: {} };
-    const model = aiSettings.selectedModel;
     return {
       provider: main,
       model: model ? modelName(main, model, surface) : null,
-      follows: true,
+      follows: main === aiSettings.selectedProvider,
       send: { provider: main, ...(model ? { model } : {}) },
     };
   }

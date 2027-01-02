@@ -22,7 +22,16 @@
         <h3 class="card-title">Models</h3>
       </button>
       <div v-show="isOpen('card-models')" class="card-content">
-        <div v-if="!aiSettings.hasConfiguredProvider" class="info-box">
+        <AiPolicyNote
+          v-if="!aiSettings.hasConfiguredProvider && setBy"
+          :set-by="setBy"
+          :note="aiSettings.policy?.note ?? null"
+        >
+          <button type="button" class="btn btn-secondary" @click="emit('navigate', 'providers')">
+            Open Providers
+          </button>
+        </AiPolicyNote>
+        <div v-else-if="!aiSettings.hasConfiguredProvider" class="info-box">
           <i class="fa-solid fa-circle-info"></i>
           <div class="info-body">
             <p><strong>No provider configured yet</strong></p>
@@ -63,7 +72,20 @@
                   :disabled="opt.disabled"
                 />
               </el-select>
-              <p v-if="mainProviderUnconfigured" class="model-field__sub model-field__sub--warn">
+              <template v-if="setBy">
+                <p
+                  v-if="mainAnswer.provider !== aiSettings.selectedProvider"
+                  class="model-field__sub model-field__sub--warn"
+                >
+                  <i class="fa-solid fa-triangle-exclamation"></i>
+                  {{ providerLabel(aiSettings.selectedProvider ?? "") }} does not answer on this
+                  server. {{ providerLabel(mainAnswer.provider ?? "") }} answers instead.
+                </p>
+              </template>
+              <p
+                v-else-if="mainProviderUnconfigured"
+                class="model-field__sub model-field__sub--warn"
+              >
                 <i class="fa-solid fa-triangle-exclamation"></i>
                 {{ providerLabel(aiSettings.selectedProvider ?? "") }} has no API key, so calls
                 fail.
@@ -215,7 +237,8 @@
       <div v-show="isOpen('card-data')" class="card-content">
         <p class="hint-text models-intro">
           On: models also get data values (counts, statistics, sample values; emails and card
-          numbers masked). Off: names and types only. The on-device model gets values either way.
+          numbers masked). Off: names and types only.
+          <template v-if="localGetsValues">The on-device model gets values either way. </template>
           Approved semantic facts are always sent.
         </p>
         <div class="option-list">
@@ -231,7 +254,11 @@
             <span class="option__body">
               <span class="option__name">Send data values</span>
               <span v-if="!aiSettings.sendDataAllowed" class="option__desc">
-                Off on this server, for every model: its administrator switched it off.
+                {{
+                  setBy
+                    ? `Off on this server for every model. Set by ${setBy}.`
+                    : "Off on this server, for every model: its administrator switched it off."
+                }}
               </span>
             </span>
           </label>
@@ -359,6 +386,7 @@ import type {
 } from "../../stores/ai-store-persistence";
 import { useSectionToggle } from "../../components/common/CollapsibleSection/useSectionToggle";
 import { useTaskModels, withSelected } from "../../composables/useTaskModels";
+import AiPolicyNote from "./AiPolicyNote.vue";
 import { LOCAL_PROVIDER_ID } from "./localModelApi";
 
 const emit = defineEmits<{
@@ -366,6 +394,18 @@ const emit = defineEmits<{
 }>();
 
 const aiSettings = useAiSettingsStore();
+
+// Who set the server's AI policy when it is not its administrator.
+const setBy = computed(() => aiSettings.policy?.setBy ?? null);
+const localGetsValues = computed(
+  () => !setBy.value || (aiSettings.localAllowed && aiSettings.sendDataAllowed),
+);
+/** What the main pick comes down to: itself, or there the first provider that answers when it does not. */
+const mainAnswer = computed(() =>
+  setBy.value
+    ? aiSettings.resolveSurface("main")
+    : { provider: aiSettings.selectedProvider, model: aiSettings.selectedModel },
+);
 
 const SIMPLE_BUILD_OUTPUTS: ReadonlyArray<{
   value: PersistedSimpleBuildOutput;
@@ -574,8 +614,11 @@ const groupSummary = (group: TaskGroup): string => {
 
 /** What a task on "Same as main" runs on, shown in its Model column. */
 const mainModelText = computed(() => {
-  const provider = providerLabel(aiSettings.selectedProvider ?? "");
-  const model = isLocalComplex.value ? localActiveModelName.value : aiSettings.selectedModel;
+  const provider = providerLabel(mainAnswer.value.provider ?? "");
+  const model =
+    mainAnswer.value.provider === LOCAL_PROVIDER_ID
+      ? localActiveModelName.value
+      : mainAnswer.value.model;
   return model ? `${provider} · ${model}` : provider;
 });
 

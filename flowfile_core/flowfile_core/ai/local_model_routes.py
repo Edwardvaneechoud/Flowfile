@@ -7,7 +7,9 @@ until the user explicitly calls ``/local-model/install`` then
 matching the "install only when wanted" contract.
 
 The server is a single shared process (not per-user); install / start / stop
-are global, so where sharing is on only an administrator may call them (403).
+are global, so where sharing is on only an administrator may call them (403),
+and install and start are refused (403) where the server's AI policy rules the
+on-device model out.
 Chat + one-shot generation route through
 :class:`~flowfile_core.ai.providers.local.LocalProvider` directly (the local
 model isn't a BYOK provider, so it never touches ``get_configured_provider``).
@@ -21,7 +23,9 @@ import logging
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
+from sqlalchemy.orm import Session
 
+from flowfile_core.ai import policy
 from flowfile_core.ai.local_model import manager
 from flowfile_core.ai.streaming import (
     SSEEvent,
@@ -30,6 +34,7 @@ from flowfile_core.ai.streaming import (
 )
 from flowfile_core.auth.jwt import get_current_active_user
 from flowfile_core.auth.sharing import require_admin_when_shared
+from flowfile_core.database.connection import get_db
 
 logger = logging.getLogger(__name__)
 
@@ -42,6 +47,14 @@ def _require_change(current_user=Depends(get_current_active_user)):
     )
 
 
+def _require_allowed(current_user=Depends(_require_change), db: Session = Depends(get_db)):
+    """An administrator, on a server whose AI policy lets the on-device model answer."""
+    not_allowed = policy.refusal(policy.LOCAL, None, db)
+    if not_allowed is not None:
+        raise HTTPException(status_code=403, detail=not_allowed)
+    return current_user
+
+
 @router.get("/local-model/status", tags=["ai"])
 def local_model_status(current_user=Depends(get_current_active_user)) -> dict:
     """Install / run state for the local model card in AI settings."""
@@ -51,7 +64,7 @@ def local_model_status(current_user=Depends(get_current_active_user)) -> dict:
 @router.post("/local-model/install", tags=["ai"])
 async def local_model_install(
     model_id: str | None = None,
-    current_user=Depends(_require_change),
+    current_user=Depends(_require_allowed),
 ):
     """Download + install the shared binary and one catalog model, streaming SSE.
 
@@ -140,7 +153,7 @@ async def local_model_set_ctx_size(
 
 
 @router.post("/local-model/start", tags=["ai"])
-async def local_model_start(current_user=Depends(_require_change)) -> dict:
+async def local_model_start(current_user=Depends(_require_allowed)) -> dict:
     """Boot the selected model's server (idempotent). Returns the updated status."""
     try:
         await asyncio.to_thread(manager.ensure_running)

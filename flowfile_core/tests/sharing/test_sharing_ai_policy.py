@@ -115,6 +115,7 @@ def test_the_policy_holds_the_provider_the_model_whose_key_and_the_data(client_f
     assert admin.get("/system/ai_policy").json() == {
         "policy": {**rules, "send_values": False, "groups": None},
         "set_by": None,
+        "note": None,
     }
 
     bob_id = users["bob"].id
@@ -344,6 +345,101 @@ def test_a_servers_extension_sets_the_policy_and_the_provider_in_their_place(cli
     toy_server_extension.use(monkeypatch, SimpleNamespace(ai_policy=lambda: {"providers": "everything"}))
     assert "does not allow openai" in _refused(users["bob"].id, provider="openai")
     assert send_data_allowed() is False
+
+
+LINK = {"label": "The AI page", "url": "https://controller.invalid/ai"}
+SAID = {"title": "OpenAI answers on this server", "note": "Keys are added on the AI page."}
+
+
+def _controlled(monkeypatch, **hooks) -> None:
+    """An extension that sets the policy, and defines ``hooks`` too."""
+    toy_server_extension.use(monkeypatch, SimpleNamespace(**{"ai_policy": lambda: {"providers": ["openai"]}, **hooks}))
+
+
+def test_an_extension_that_sets_the_policy_says_what_it_adds_up_to(client_for, users, group_factory, monkeypatch):
+    admin, bob = client_for("admin"), client_for("bob")
+    asked: list[int] = []
+
+    def ai_policy_note(user_id):
+        asked.append(user_id)
+        return {**SAID, "title": f" {SAID['title']} ", "tone": "warning", "link": LINK}
+
+    team = group_factory("ai-note-team", users["admin"].id, {})
+    _controlled(
+        monkeypatch, ai_policy=lambda: {"providers": ["openai"], "groups": [team]}, ai_policy_note=ai_policy_note
+    )
+
+    said = {**SAID, "tone": "warning", "link": LINK}
+    assert admin.get("/system/ai_policy").json()["note"] == said
+    # also for a person the policy leaves out, who reads nothing else
+    mine = bob.get("/ai/policy").json()
+    assert (mine["may_use"], mine["note"]) == (False, said)
+    assert asked == [users["admin"].id, users["bob"].id]
+
+
+def test_a_note_needs_no_tone_and_no_link(client_for, monkeypatch):
+    _controlled(monkeypatch, ai_policy_note=lambda user_id: SAID)
+    assert client_for("bob").get("/ai/policy").json()["note"] == {**SAID, "tone": "info", "link": None}
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        None,
+        RuntimeError("no answer"),
+        "OpenAI answers on this server",
+        {},
+        {"title": SAID["title"]},
+        {"note": SAID["note"]},
+        {**SAID, "title": "  "},
+        {**SAID, "title": "x" * 121},
+        {**SAID, "note": "x" * 501},
+        {**SAID, "tone": "error"},
+        {**SAID, "link": LINK["url"]},
+        {**SAID, "link": {**LINK, "label": "x" * 101}},
+        {**SAID, "link": {**LINK, "url": "javascript:alert(1)"}},
+    ],
+)
+def test_a_note_of_the_wrong_shape_is_none_and_the_policy_still_answers(client_for, monkeypatch, answer):
+    def ai_policy_note(user_id):
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    _controlled(monkeypatch, ai_policy_note=ai_policy_note)
+    for path, name in (("/ai/policy", "bob"), ("/system/ai_policy", "admin")):
+        read = client_for(name).get(path)
+        assert read.status_code == 200, read.text
+        assert (read.json()["note"], read.json()["set_by"]) == (None, "this server's controller")
+
+
+def test_an_extension_that_sets_no_policy_is_asked_for_no_note(client_for, monkeypatch):
+    asked: list[int] = []
+    _controlled(monkeypatch, ai_policy=lambda: None, ai_policy_note=asked.append)
+    assert client_for("bob").get("/ai/policy").json()["note"] is None
+    assert client_for("admin").get("/system/ai_policy").json()["note"] is None
+    assert asked == []
+
+
+def test_the_list_says_which_provider_the_extension_provides(client_for, monkeypatch):
+    admin, bob = client_for("admin"), client_for("bob")
+    for name in ("openai", "anthropic"):
+        saved = admin.post(f"/ai/providers/{name}", json={"api_key": "sk-server", "for_everyone": True})
+        assert saved.status_code == 200
+    assert [p["provider"] for p in bob.get("/ai/providers").json() if p["from_extension"]] == []
+
+    _controlled(
+        monkeypatch,
+        ai_policy=lambda: {},
+        ai_provider=lambda name: {"api_key": "sk-controller"} if name == "openai" else None,
+    )
+    # an administrator's own key answers them, and the extension provides the provider all the same
+    for client, status in ((bob, "server"), (admin, "configured")):
+        assert (_status(client, "openai")["status"], _status(client, "openai")["from_extension"]) == (status, True)
+        assert (_status(client, "anthropic")["status"], _status(client, "anthropic")["from_extension"]) == (
+            status,
+            False,
+        )
 
 
 def test_a_desktop_has_no_policy(client_for, users, monkeypatch):

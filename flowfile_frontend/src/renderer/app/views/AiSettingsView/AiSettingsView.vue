@@ -1,6 +1,6 @@
 <template>
   <div class="ai-settings-view">
-    <SettingsTabBar :tabs="tabs" :active-tab="activeTab" @select="handleTabClick" />
+    <SettingsTabBar :tabs="tabs" :active-tab="shownTab" @select="handleTabClick" />
 
     <div class="ai-settings-content">
       <div class="ai-settings-container">
@@ -50,7 +50,12 @@
         <template v-else-if="aiSettings.notAllowed">
           <div class="card mb-3">
             <div class="card-content">
-              <div class="info-box" data-testid="ai-not-allowed">
+              <AiPolicyNote
+                v-if="setBy && aiSettings.policy?.note"
+                :set-by="setBy"
+                :note="aiSettings.policy.note"
+              />
+              <div v-else class="info-box" data-testid="ai-not-allowed">
                 <i class="fa-solid fa-circle-info"></i>
                 <div class="info-body">
                   <p><strong>AI is not open to you on this server</strong></p>
@@ -60,7 +65,7 @@
               <div v-if="ownKeys.length" class="own-keys" data-testid="ai-not-allowed-keys">
                 <p>Keys you saved earlier stay stored until you remove them.</p>
                 <div v-for="provider in ownKeys" :key="provider.provider" class="own-key">
-                  <span>{{ provider.provider }}</span>
+                  <span>{{ shownProvider(provider.provider, aiSettings.policy) }}</span>
                   <el-button
                     size="small"
                     :loading="removingKey === provider.provider"
@@ -91,18 +96,20 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from "vue";
+import { computed, onMounted, onUnmounted, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { ElButton, ElMessage } from "element-plus";
 import SettingsTabBar from "../../components/settings/SettingsTabBar.vue";
 import { NOT_ALLOWED_TEXT } from "../../features/ai/frame/aiError";
 import { useAiSettingsStore } from "../../stores/ai-settings-store";
 import { useAuthStore } from "../../stores/auth-store";
+import AiPolicyNote from "./AiPolicyNote.vue";
 import AssistantPanel from "./AssistantPanel.vue";
 import HistoryTab from "./HistoryTab.vue";
 import ProvidersPanel from "./ProvidersPanel.vue";
 import ServerPanel from "./ServerPanel.vue";
 import { AI_DISABLED_DETAIL, deleteAiProvider, setAiFeatureFlag } from "./api";
+import { shownProvider } from "./aiProviderTypes";
 import { LOCAL_PROVIDER_ID } from "./localModelApi";
 import { AI_SETTINGS_TAB_ALIASES, AI_SETTINGS_TAB_KEYS, aiSettingsTabs } from "./aiSettingsTabs";
 import type { AiSettingsTabKey } from "./aiSettingsTabs";
@@ -126,17 +133,23 @@ const removeOwnKey = async (provider: string): Promise<void> => {
     await deleteAiProvider(provider);
     await aiSettings.loadProviders();
   } catch {
-    ElMessage.error(`Could not remove the ${provider} key`);
+    ElMessage.error(`Could not remove the ${shownProvider(provider, aiSettings.policy)} key`);
   } finally {
     removingKey.value = null;
   }
 };
 
+// Who set the policy when it is not this server's administrator.
+const setBy = computed(() => aiSettings.policy?.setBy ?? null);
+const onlyHistory = computed(() => setBy.value !== null && aiSettings.notAllowed);
+
 // The Server tab is an administrator's, on a server with several users.
 const showsServer = computed(() => isAdmin.value && aiSettings.policy?.applies === true);
 const tabs = computed(() =>
   aiSettingsTabs
-    .filter((t) => t.key !== "server" || showsServer.value)
+    .filter((t) =>
+      onlyHistory.value ? t.key === "history" : t.key !== "server" || showsServer.value,
+    )
     .map((t) => ({ key: t.key, label: t.label, icon: t.icon })),
 );
 
@@ -157,6 +170,26 @@ function getInitialTab(): AiSettingsTabKey {
 }
 
 const activeTab = ref<AiSettingsTabKey>(getInitialTab());
+const shownTab = computed(() => (onlyHistory.value ? "history" : activeTab.value));
+
+/** A policy set elsewhere changes while this page is open, so it is read again: on a tab change, when the window gets
+ * the focus back, and every ten seconds while nothing may answer. */
+const WAITING_MS = 10_000;
+const readAgain = (): void => {
+  if (setBy.value !== null && !document.hidden) void aiSettings.loadProviders({ quiet: true });
+};
+let waiting: ReturnType<typeof setInterval> | null = null;
+onMounted(() => {
+  window.addEventListener("focus", readAgain);
+  waiting = setInterval(() => {
+    if (!aiSettings.hasConfiguredProvider) readAgain();
+  }, WAITING_MS);
+});
+onUnmounted(() => {
+  window.removeEventListener("focus", readAgain);
+  if (waiting !== null) clearInterval(waiting);
+});
+watch(activeTab, readAgain);
 
 onMounted(() => {
   router.replace({ query: { ...route.query, tab: activeTab.value } });

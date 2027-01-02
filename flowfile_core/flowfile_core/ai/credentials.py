@@ -117,6 +117,8 @@ class ProviderListItem(BaseModel):
     Enriches :func:`flowfile_core.ai.providers.list_supported_providers` with
     class-level metadata (default model, surface map, capability flags) and
     the user's per-provider state (``status``, optional ``credential``).
+    ``from_extension`` says the server's extension provides it, whoever's key
+    answers the caller: there is nothing left to set up for it here.
     """
 
     provider: str
@@ -129,6 +131,7 @@ class ProviderListItem(BaseModel):
     allowed: bool = True
     allowed_models: list[str] = Field(default_factory=list)
     served_models: list[str] = Field(default_factory=list)
+    from_extension: bool = False
 
 
 class ProviderTestResult(BaseModel):

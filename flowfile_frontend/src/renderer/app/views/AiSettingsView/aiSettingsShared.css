@@ -55,6 +55,7 @@
 }
 
 .ai-settings-view .connection-details {
+  overflow-wrap: anywhere;
   font-size: var(--font-size-xs);
   color: var(--color-text-tertiary);
   margin-top: var(--spacing-1);
@@ -175,4 +176,15 @@
 
 .model-select-dropdown .el-select-dropdown__item.is-hovering {
   background-color: var(--color-accent-subtle);
+}
+
+/* On a phone a row's buttons stand under its text. */
+@media (max-width: 600px) {
+  .ai-settings-view .connection-item {
+    flex-wrap: wrap;
+  }
+
+  .ai-settings-view .connection-item > .connection-info {
+    flex-basis: 100%;
+  }
 }
