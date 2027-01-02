@@ -72,6 +72,8 @@ pub fn build_child_env(core_port: u16, worker_port: u16) -> HashMap<String, Stri
     env_vars.insert("WORKER_HOST".into(), "127.0.0.1".into());
     // The worker shares this machine's disk, so it declares `file`, which core then offers it.
     env_vars.insert("FLOWFILE_WORKER_LOCAL_FILES".into(), "1".into());
+    // The bundle ships only the 64-bit Polars runtime; a user's own value would stop both sidecars at import.
+    env_vars.insert("POLARS_FORCE_PKG".into(), "64".into());
 
     #[cfg(target_os = "windows")]
     {
@@ -95,4 +97,16 @@ pub fn build_child_env(core_port: u16, worker_port: u16) -> HashMap<String, Stri
     }
 
     env_vars
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sidecars_run_the_bundled_polars_runtime_whatever_the_user_set() {
+        env::set_var("POLARS_FORCE_PKG", "32");
+        let child_env = build_child_env(63578, 63579);
+        assert_eq!(child_env["POLARS_FORCE_PKG"], "64");
+    }
 }
