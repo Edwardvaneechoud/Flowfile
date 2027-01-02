@@ -507,6 +507,28 @@ def test_table_lineage_and_pointers_through_a_reload(tmp_path):
         _delete_all(tag, [flow_uuid, snapshot.flow_uuid])
 
 
+def test_a_reload_never_moves_a_table_onto_another_tables_folder(tmp_path):
+    tag = uuid.uuid4().hex[:6]
+    root = tmp_path / "project"
+    common = {"owner_id": OWNER, "storage_format": "delta", "table_type": "physical"}
+    paths = {name: str(storage.catalog_tables_directory / f"{name}_{tag}") for name in ("mine", "taken", "free")}
+    _add(CatalogTable(name=f"mine_{tag}", file_path=paths["mine"], **common))
+    _add(CatalogTable(name=f"taken_{tag}", file_path=paths["taken"], **common))
+    try:
+        project_sync.init_project(str(root), "Folders", OWNER)
+        project_sync.close_project(OWNER)
+        (file,) = (root / "tables").glob(f"mine_{tag}*.table.yaml")
+        for pointed_at, expected in (("taken", "mine"), ("free", "free")):
+            entry = yaml.safe_load(file.read_text(encoding="utf-8"))
+            entry["pointer"] = {"type": "managed", "name": f"{pointed_at}_{tag}"}
+            file.write_text(yaml.safe_dump(entry), encoding="utf-8")
+            import_project(root, OWNER)
+            assert _table_row(f"mine_{tag}").file_path == paths[expected]
+            assert _table_row(f"taken_{tag}").file_path == paths["taken"]
+    finally:
+        _delete_all(tag, [])
+
+
 def test_a_notebook_follows_its_kernels_reminted_id(tmp_path):
     tag = uuid.uuid4().hex[:6]
     root = tmp_path / "project"

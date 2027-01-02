@@ -13,6 +13,7 @@ Covers:
 """
 
 import io
+import uuid
 from multiprocessing import Queue
 from pathlib import Path
 
@@ -334,6 +335,30 @@ class TestDeltaTargetByIdentity:
         assert progress.value == 100
         assert queue.get(timeout=5)["table_path"] == expected
         assert pl.read_delta(expected).height == 2
+
+    @pytest.mark.parametrize("here", [True, False], ids=["its-own-folder", "another-tables-folder"])
+    def test_a_table_recorded_elsewhere_is_refused_before_a_byte_is_written(self, here, tmp_path):
+        progress = mp_context.Value("i", 0)
+        error_message = mp_context.Array("c", 1024)
+        name = f"dim_{uuid.uuid4().hex[:8]}"
+        folder = storage.catalog_tables_directory / name
+        pl.DataFrame({"a": [100, 200]}).write_delta(str(folder))
+
+        write_delta(
+            polars_serializable_object=pl.LazyFrame({"a": [1]}).serialize(),
+            progress=progress,
+            error_message=error_message,
+            queue=Queue(maxsize=1),
+            file_path="",
+            output_path=str(folder if here else tmp_path / name),
+            table_name=name,
+            table_id=7,
+        )
+
+        assert progress.value == (100 if here else -1)
+        assert (b"nothing is written" in error_message.value) is not here
+        assert pl.read_delta(str(folder))["a"].to_list() == ([1] if here else [100, 200])
+        assert not (tmp_path / name).exists()
 
     def test_a_name_that_is_a_path_fails_the_task(self):
         progress = mp_context.Value("i", 0)

@@ -31,7 +31,7 @@ from flowfile_core.catalog import CatalogService, SQLAlchemyCatalogRepository
 from flowfile_core.catalog.delta_utils import table_exists
 from flowfile_core.catalog.exceptions import NamespaceExistsError, NamespaceNotEmptyError, SeededNamespaceError
 from flowfile_core.catalog.services import notebook_store
-from flowfile_core.catalog.services.tables import _is_managed_table_path
+from flowfile_core.catalog.services.tables import _is_managed_table_path, _location_key
 from flowfile_core.catalog.validators import validate_schedule_create
 from flowfile_core.database.connection import apply_transaction, get_db_context
 from flowfile_core.database.models import (
@@ -577,6 +577,14 @@ def _resolve_table_path(pointer: dict, root: Path, *, namespace_id: int | None =
     return None
 
 
+def _moves_onto_another_table(repo: SQLAlchemyCatalogRepository, table: CatalogTable, path: str) -> bool:
+    """Whether re-pointing *table* from its own location to *path* would give it another table's data to write."""
+    wanted = _location_key(path)
+    if table.file_path and _location_key(table.file_path) == wanted:
+        return False
+    return any(held_by != table.id and _location_key(held) == wanted for held_by, held in repo.list_table_locations())
+
+
 def _under_catalog_storage(path: str, namespace_id: int | None) -> bool:
     """Whether ``path`` lies under the object-storage base of the namespace's catalog. Reads where
     the catalog keeps its tables, never a credential."""
@@ -661,6 +669,9 @@ def _import_tables(root: Path, owner_id: int) -> set[int]:
                 table.table_type = "physical"
                 pointer = entry.get("pointer") or {}
                 resolved = _resolve_table_path(pointer, root, namespace_id=ns_id)
+                if existing is not None and resolved and _moves_onto_another_table(repo, existing, resolved):
+                    logger.warning("Project import: table %r stays where it is; its pointer names another's", name)
+                    resolved = None
                 # Rebuild a real, empty Delta table from the stored schema when the managed data is
                 # absent on this machine (never overwrite existing data; never write external paths).
                 if resolved and pointer.get("type") == "managed" and schema and not table_exists(resolved):

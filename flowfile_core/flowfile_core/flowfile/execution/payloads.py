@@ -226,11 +226,14 @@ class CatalogTableIdentity:
         table_name: The table's directory name under its catalog's storage root.
         base_uri: The catalog's object-storage root, opened with the payload's ``connection``; ``None`` for the
             compute's own catalog tables directory.
+        stored_at: Where the record of an existing table on local disk puts it, absolute, which the compute compares
+            with the place it resolves and refuses to write when they differ; ``None`` for a new table or a URI.
     """
 
     table_id: int | None
     table_name: str
     base_uri: str | None
+    stored_at: str | None = None
 
 
 @dataclass(frozen=True, kw_only=True)
