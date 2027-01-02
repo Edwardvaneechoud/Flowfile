@@ -1,0 +1,108 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 300" role="img" aria-label="Four small maps, one per Spatial node. Create points turns coordinates into dots for stores and customers. Buffer draws an area around each store. Spatial match splits the customers into those inside an area and those outside every area. Find nearest links each customer outside to the closest store.">
+<defs>
+  <linearGradient id="brand" x1="0" y1="0" x2="1" y2="1">
+    <stop offset="0" stop-color="#2DD5D3"/><stop offset="0.55" stop-color="#26A8E0"/><stop offset="1" stop-color="#1D76D6"/>
+  </linearGradient>
+  <marker id="ah" markerWidth="10" markerHeight="10" refX="7.5" refY="4.5" orient="auto"><path d="M1,1 L8,4.5 L1,8 Z" fill="#9aa8b6"/></marker>
+</defs>
+<style>
+  .box  { fill:#ffffff; stroke:#9aa0a6; stroke-width:1.4; }
+  .map  { fill:#eef0f2; }
+  .area { fill:#26A8E0; fill-opacity:.16; stroke:#26A8E0; stroke-width:1.5; }
+  .cust { fill:#8a93a3; }
+  .in   { fill:#1D76D6; }
+  .out  { fill:#ffffff; stroke:#8a93a3; stroke-width:1.8; }
+  .link { fill:none; stroke:#2DD5D3; stroke-width:3; }
+  .arw  { fill:none; stroke:#b3bcc9; stroke-width:1.8; }
+  .t    { font-family:Roboto,Arial,sans-serif; font-weight:600; font-size:14px; fill:#233588; }
+  .s    { font-family:Roboto,Arial,sans-serif; font-size:11px; fill:#6b7280; }
+</style>
+<path class="arw" d="M228,130 L246,130" marker-end="url(#ah)"/>
+<path class="arw" d="M468,130 L486,130" marker-end="url(#ah)"/>
+<path class="arw" d="M708,130 L726,130" marker-end="url(#ah)"/>
+<!-- ============ CREATE POINTS ============ -->
+<g transform="translate(10,10)">
+  <rect class="box" width="216" height="236" rx="11"/>
+  <text class="t" x="14" y="26">Create points</text>
+  <text class="s" x="14" y="44">rows become dots</text>
+  <rect class="map" x="8" y="58" width="200" height="170" rx="8"/>
+  <g transform="translate(1,68)">
+    <circle class="cust" cx="52" cy="45" r="4.5"/>
+    <circle class="cust" cx="80" cy="72" r="4.5"/>
+    <circle class="cust" cx="60" cy="82" r="4.5"/>
+    <circle class="cust" cx="140" cy="110" r="4.5"/>
+    <circle class="cust" cx="168" cy="85" r="4.5"/>
+    <circle class="cust" cx="110" cy="30" r="4.5"/>
+    <circle class="cust" cx="28" cy="125" r="4.5"/>
+    <circle class="cust" cx="193" cy="138" r="4.5"/>
+    <rect x="58" y="53" width="14" height="14" rx="3" fill="url(#brand)"/>
+    <rect x="143" y="88" width="14" height="14" rx="3" fill="url(#brand)"/>
+  </g>
+</g>
+<!-- ============ BUFFER ============ -->
+<g transform="translate(250,10)">
+  <rect class="box" width="216" height="236" rx="11"/>
+  <text class="t" x="14" y="26">Buffer</text>
+  <text class="s" x="14" y="44">an area around each store</text>
+  <rect class="map" x="8" y="58" width="200" height="170" rx="8"/>
+  <g transform="translate(1,68)">
+    <circle class="area" cx="65" cy="60" r="38"/>
+    <circle class="area" cx="150" cy="95" r="38"/>
+    <circle class="cust" cx="52" cy="45" r="4.5"/>
+    <circle class="cust" cx="80" cy="72" r="4.5"/>
+    <circle class="cust" cx="60" cy="82" r="4.5"/>
+    <circle class="cust" cx="140" cy="110" r="4.5"/>
+    <circle class="cust" cx="168" cy="85" r="4.5"/>
+    <circle class="cust" cx="110" cy="30" r="4.5"/>
+    <circle class="cust" cx="28" cy="125" r="4.5"/>
+    <circle class="cust" cx="193" cy="138" r="4.5"/>
+    <rect x="58" y="53" width="14" height="14" rx="3" fill="url(#brand)"/>
+    <rect x="143" y="88" width="14" height="14" rx="3" fill="url(#brand)"/>
+  </g>
+</g>
+<!-- ============ SPATIAL MATCH ============ -->
+<g transform="translate(490,10)">
+  <rect class="box" width="216" height="236" rx="11"/>
+  <text class="t" x="14" y="26">Spatial match</text>
+  <text class="s" x="14" y="44">inside or outside an area</text>
+  <rect class="map" x="8" y="58" width="200" height="170" rx="8"/>
+  <g transform="translate(1,68)">
+    <circle class="area" cx="65" cy="60" r="38"/>
+    <circle class="area" cx="150" cy="95" r="38"/>
+    <circle class="in" cx="52" cy="45" r="4.5"/>
+    <circle class="in" cx="80" cy="72" r="4.5"/>
+    <circle class="in" cx="60" cy="82" r="4.5"/>
+    <circle class="in" cx="140" cy="110" r="4.5"/>
+    <circle class="in" cx="168" cy="85" r="4.5"/>
+    <circle class="out" cx="110" cy="30" r="4.5"/>
+    <circle class="out" cx="28" cy="125" r="4.5"/>
+    <circle class="out" cx="193" cy="138" r="4.5"/>
+    <rect x="58" y="53" width="14" height="14" rx="3" fill="url(#brand)"/>
+    <rect x="143" y="88" width="14" height="14" rx="3" fill="url(#brand)"/>
+  </g>
+</g>
+<!-- ============ FIND NEAREST ============ -->
+<g transform="translate(730,10)">
+  <rect class="box" width="216" height="236" rx="11"/>
+  <text class="t" x="14" y="26">Find nearest</text>
+  <text class="s" x="14" y="44">the closest store</text>
+  <rect class="map" x="8" y="58" width="200" height="170" rx="8"/>
+  <g transform="translate(1,68)">
+    <path class="link" d="M110,30 L65,60"/>
+    <path class="link" d="M28,125 L65,60"/>
+    <path class="link" d="M193,138 L150,95"/>
+    <circle class="out" cx="110" cy="30" r="4.5"/>
+    <circle class="out" cx="28" cy="125" r="4.5"/>
+    <circle class="out" cx="193" cy="138" r="4.5"/>
+    <rect x="58" y="53" width="14" height="14" rx="3" fill="url(#brand)"/>
+    <rect x="143" y="88" width="14" height="14" rx="3" fill="url(#brand)"/>
+  </g>
+</g>
+<!-- ============ LEGEND ============ -->
+<g transform="translate(190,276)">
+  <rect x="0" y="-11" width="14" height="14" rx="3" fill="url(#brand)"/><text class="s" x="22" y="0">store</text>
+  <circle class="cust" cx="100" cy="-4" r="4.5"/><text class="s" x="112" y="0">customer</text>
+  <circle class="in" cx="230" cy="-4" r="4.5"/><text class="s" x="242" y="0">matched: inside an area</text>
+  <circle class="out" cx="420" cy="-4" r="4.5"/><text class="s" x="432" y="0">unmatched: outside every area</text>
+</g>
+</svg>

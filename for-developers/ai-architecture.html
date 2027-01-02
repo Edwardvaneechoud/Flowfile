@@ -1,0 +1,2644 @@
+
+<!doctype html>
+<html lang="en" class="no-js">
+  <head>
+    
+      <meta charset="utf-8">
+      <meta name="viewport" content="width=device-width,initial-scale=1">
+      
+        <meta name="description" content="A visual ETL tool combining drag-and-drop workflow building with Polars dataframes">
+      
+      
+      
+        <link rel="canonical" href="https://edwardvaneechoud.github.io/Flowfile/for-developers/ai-architecture.html">
+      
+      
+        <link rel="prev" href="kernel-architecture.html">
+      
+      
+        <link rel="next" href="visualizations.html">
+      
+      
+        
+      
+      
+      <link rel="icon" href="../assets/images/logo.png">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.7.7">
+    
+    
+      
+        <title>AI Integration Architecture - Flowfile</title>
+      
+    
+    
+      <link rel="stylesheet" href="../assets/stylesheets/main.ec1eaa64.min.css">
+      
+        
+        <link rel="stylesheet" href="../assets/stylesheets/palette.ab4e12ef.min.css">
+      
+      
+
+
+    
+    
+      
+    
+    
+      
+        
+        
+        <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+        <link rel="stylesheet" href="https://fonts.googleapis.com/css?family=Roboto:300,300i,400,400i,700,700i%7CSource+Code+Pro:400,400i,700,700i&display=fallback">
+        <style>:root{--md-text-font:"Roboto";--md-code-font:"Source Code Pro"}</style>
+      
+    
+    
+      <link rel="stylesheet" href="../assets/_mkdocstrings.css">
+    
+      <link rel="stylesheet" href="../stylesheets/extra.css">
+    
+      <link rel="stylesheet" href="../stylesheets/formula-reference.css">
+    
+    <script>__md_scope=new URL("..",location),__md_hash=e=>[...e].reduce(((e,_)=>(e<<5)-e+_.charCodeAt(0)),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    
+      
+
+    
+    
+  </head>
+  
+  
+    
+    
+      
+    
+    
+    
+    
+    <body dir="ltr" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="orange">
+  
+    
+    <input class="md-toggle" data-md-toggle="drawer" type="checkbox" id="__drawer" autocomplete="off">
+    <input class="md-toggle" data-md-toggle="search" type="checkbox" id="__search" autocomplete="off">
+    <label class="md-overlay" for="__drawer"></label>
+    <div data-md-component="skip">
+      
+        
+        <a href="#ai-integration-architecture" class="md-skip">
+          Skip to content
+        </a>
+      
+    </div>
+    <div data-md-component="announce">
+      
+    </div>
+    
+    
+      
+
+<header class="md-header" data-md-component="header">
+  <nav class="md-header__inner md-grid" aria-label="Header">
+    <a href="../index.html" title="Flowfile" class="md-header__button md-logo" aria-label="Flowfile" data-md-component="logo">
+      
+  <img src="../assets/images/logo.png" alt="logo">
+
+    </a>
+    <label class="md-header__button md-icon" for="__drawer">
+      
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M3 6h18v2H3zm0 5h18v2H3zm0 5h18v2H3z"/></svg>
+    </label>
+    <div class="md-header__title" data-md-component="header-title">
+      <div class="md-header__ellipsis">
+        <div class="md-header__topic">
+          <span class="md-ellipsis">
+            Flowfile
+          </span>
+        </div>
+        <div class="md-header__topic" data-md-component="header-topic">
+          <span class="md-ellipsis">
+            
+              AI Integration Architecture
+            
+          </span>
+        </div>
+      </div>
+    </div>
+    
+      
+        <form class="md-header__option" data-md-component="palette">
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: light)" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="orange"  aria-label="Switch to dark mode"  type="radio" name="__palette" id="__palette_0">
+    
+      <label class="md-header__button md-icon" title="Switch to dark mode" for="__palette_1" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a4 4 0 0 0-4 4 4 4 0 0 0 4 4 4 4 0 0 0 4-4 4 4 0 0 0-4-4m0 10a6 6 0 0 1-6-6 6 6 0 0 1 6-6 6 6 0 0 1 6 6 6 6 0 0 1-6 6m8-9.31V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12z"/></svg>
+      </label>
+    
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: dark)" data-md-color-scheme="slate" data-md-color-primary="indigo" data-md-color-accent="orange"  aria-label="Switch to light mode"  type="radio" name="__palette" id="__palette_1">
+    
+      <label class="md-header__button md-icon" title="Switch to light mode" for="__palette_0" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 18c-.89 0-1.74-.2-2.5-.55C11.56 16.5 13 14.42 13 12s-1.44-4.5-3.5-5.45C10.26 6.2 11.11 6 12 6a6 6 0 0 1 6 6 6 6 0 0 1-6 6m8-9.31V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12z"/></svg>
+      </label>
+    
+  
+</form>
+      
+    
+    
+      <script>var palette=__md_get("__palette");if(palette&&palette.color){if("(prefers-color-scheme)"===palette.color.media){var media=matchMedia("(prefers-color-scheme: light)"),input=document.querySelector(media.matches?"[data-md-color-media='(prefers-color-scheme: light)']":"[data-md-color-media='(prefers-color-scheme: dark)']");palette.color.media=input.getAttribute("data-md-color-media"),palette.color.scheme=input.getAttribute("data-md-color-scheme"),palette.color.primary=input.getAttribute("data-md-color-primary"),palette.color.accent=input.getAttribute("data-md-color-accent")}for(var[key,value]of Object.entries(palette.color))document.body.setAttribute("data-md-color-"+key,value)}</script>
+    
+    
+    
+      
+      
+        <label class="md-header__button md-icon" for="__search">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        </label>
+        <div class="md-search" data-md-component="search" role="dialog">
+  <label class="md-search__overlay" for="__search"></label>
+  <div class="md-search__inner" role="search">
+    <form class="md-search__form" name="search">
+      <input type="text" class="md-search__input" name="query" aria-label="Search" placeholder="Search" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" data-md-component="search-query" required>
+      <label class="md-search__icon md-icon" for="__search">
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M20 11v2H8l5.5 5.5-1.42 1.42L4.16 12l7.92-7.92L13.5 5.5 8 11z"/></svg>
+      </label>
+      <nav class="md-search__options" aria-label="Search">
+        
+          <a href="javascript:void(0)" class="md-search__icon md-icon" title="Share" aria-label="Share" data-clipboard data-clipboard-text="" data-md-component="search-share" tabindex="-1">
+            
+            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M18 16.08c-.76 0-1.44.3-1.96.77L8.91 12.7c.05-.23.09-.46.09-.7s-.04-.47-.09-.7l7.05-4.11c.54.5 1.25.81 2.04.81a3 3 0 0 0 3-3 3 3 0 0 0-3-3 3 3 0 0 0-3 3c0 .24.04.47.09.7L8.04 9.81C7.5 9.31 6.79 9 6 9a3 3 0 0 0-3 3 3 3 0 0 0 3 3c.79 0 1.5-.31 2.04-.81l7.12 4.15c-.05.21-.08.43-.08.66 0 1.61 1.31 2.91 2.92 2.91s2.92-1.3 2.92-2.91A2.92 2.92 0 0 0 18 16.08"/></svg>
+          </a>
+        
+        <button type="reset" class="md-search__icon md-icon" title="Clear" aria-label="Clear" tabindex="-1">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
+        </button>
+      </nav>
+      
+        <div class="md-search__suggest" data-md-component="search-suggest"></div>
+      
+    </form>
+    <div class="md-search__output">
+      <div class="md-search__scrollwrap" tabindex="0" data-md-scrollfix>
+        <div class="md-search-result" data-md-component="search-result">
+          <div class="md-search-result__meta">
+            Initializing search
+          </div>
+          <ol class="md-search-result__list" role="presentation"></ol>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+      
+    
+    
+      <div class="md-header__source">
+        <a href="https://github.com/edwardvaneechoud/Flowfile" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    GitHub
+  </div>
+</a>
+      </div>
+    
+  </nav>
+  
+</header>
+    
+    <div class="md-container" data-md-component="container">
+      
+      
+        
+          
+            
+<nav class="md-tabs" aria-label="Tabs" data-md-component="tabs">
+  <div class="md-grid">
+    <ul class="md-tabs__list">
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../index.html" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Home
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../installation.html" class="md-tabs__link">
+          
+  
+  
+    
+  
+  Get Started
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../users/visual-editor/index.html" class="md-tabs__link">
+          
+  
+  
+    
+  
+  Visual Editor
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../users/connect/index.html" class="md-tabs__link">
+          
+  
+  
+    
+  
+  Connect Your Data
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../users/visual-editor/catalog/index.html" class="md-tabs__link">
+          
+  
+  
+    
+  
+  Catalog & Automation
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../users/python-api/index.html" class="md-tabs__link">
+          
+  
+  
+    
+  
+  Python API
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../ai/index.html" class="md-tabs__link">
+          
+  
+  
+    
+  
+  AI Assistant
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../users/deployment/index.html" class="md-tabs__link">
+          
+  
+  
+    
+  
+  Deploy & Operate
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+    
+  
+  
+    
+    
+      <li class="md-tabs__item md-tabs__item--active">
+        <a href="index.html" class="md-tabs__link">
+          
+  
+  
+    
+  
+  For Developers
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../roadmap.html" class="md-tabs__link">
+          
+  
+  
+    
+  
+  Roadmap
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../community.html" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Community
+
+      </a>
+    </li>
+  
+
+      
+    </ul>
+  </div>
+</nav>
+          
+        
+      
+      <main class="md-main" data-md-component="main">
+        <div class="md-main__inner md-grid">
+          
+            
+              
+              <div class="md-sidebar md-sidebar--primary" data-md-component="sidebar" data-md-type="navigation" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+
+  
+
+
+<nav class="md-nav md-nav--primary md-nav--lifted" aria-label="Navigation" data-md-level="0">
+  <label class="md-nav__title" for="__drawer">
+    <a href="../index.html" title="Flowfile" class="md-nav__button md-logo" aria-label="Flowfile" data-md-component="logo">
+      
+  <img src="../assets/images/logo.png" alt="logo">
+
+    </a>
+    Flowfile
+  </label>
+  
+    <div class="md-nav__source">
+      <a href="https://github.com/edwardvaneechoud/Flowfile" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    GitHub
+  </div>
+</a>
+    </div>
+  
+  <ul class="md-nav__list" data-md-scrollfix>
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../index.html" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Home
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+      
+        
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+      
+    
+    
+      
+        
+        
+      
+    
+    <li class="md-nav__item md-nav__item--pruned md-nav__item--nested">
+      
+        
+  
+  
+  
+    <a href="../installation.html" class="md-nav__link">
+      
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Get Started
+  
+
+    
+  </span>
+  
+  
+
+      
+        <span class="md-nav__icon md-icon"></span>
+      
+    </a>
+  
+
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+      
+        
+          
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+      
+    
+    
+      
+        
+        
+      
+    
+    <li class="md-nav__item md-nav__item--pruned md-nav__item--nested">
+      
+        
+  
+  
+  
+    <a href="../users/visual-editor/index.html" class="md-nav__link">
+      
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Visual Editor
+  
+
+    
+  </span>
+  
+  
+
+      
+        <span class="md-nav__icon md-icon"></span>
+      
+    </a>
+  
+
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+      
+        
+          
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+      
+    
+    
+      
+        
+        
+      
+    
+    <li class="md-nav__item md-nav__item--pruned md-nav__item--nested">
+      
+        
+  
+  
+  
+    <a href="../users/connect/index.html" class="md-nav__link">
+      
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Connect Your Data
+  
+
+    
+  </span>
+  
+  
+
+      
+        <span class="md-nav__icon md-icon"></span>
+      
+    </a>
+  
+
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+      
+        
+          
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+      
+    
+    
+      
+        
+        
+      
+    
+    <li class="md-nav__item md-nav__item--pruned md-nav__item--nested">
+      
+        
+  
+  
+  
+    <a href="../users/visual-editor/catalog/index.html" class="md-nav__link">
+      
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Catalog & Automation
+  
+
+    
+  </span>
+  
+  
+
+      
+        <span class="md-nav__icon md-icon"></span>
+      
+    </a>
+  
+
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+      
+        
+          
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+      
+    
+    
+      
+        
+        
+      
+    
+    <li class="md-nav__item md-nav__item--pruned md-nav__item--nested">
+      
+        
+  
+  
+  
+    <a href="../users/python-api/index.html" class="md-nav__link">
+      
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Python API
+  
+
+    
+  </span>
+  
+  
+
+      
+        <span class="md-nav__icon md-icon"></span>
+      
+    </a>
+  
+
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+      
+        
+          
+        
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+      
+    
+    
+      
+        
+        
+      
+    
+    <li class="md-nav__item md-nav__item--pruned md-nav__item--nested">
+      
+        
+  
+  
+  
+    <a href="../ai/index.html" class="md-nav__link">
+      
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    AI Assistant
+  
+
+    
+  </span>
+  
+  
+
+      
+        <span class="md-nav__icon md-icon"></span>
+      
+    </a>
+  
+
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+      
+        
+          
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+      
+    
+    
+      
+        
+        
+      
+    
+    <li class="md-nav__item md-nav__item--pruned md-nav__item--nested">
+      
+        
+  
+  
+  
+    <a href="../users/deployment/index.html" class="md-nav__link">
+      
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Deploy & Operate
+  
+
+    
+  </span>
+  
+  
+
+      
+        <span class="md-nav__icon md-icon"></span>
+      
+    </a>
+  
+
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+    
+  
+  
+  
+    
+    
+      
+        
+          
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+        
+        
+      
+      
+    
+    
+      
+    
+    <li class="md-nav__item md-nav__item--active md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_9" checked>
+        
+          
+          <div class="md-nav__link md-nav__container">
+            <a href="index.html" class="md-nav__link ">
+              
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    For Developers
+  
+
+    
+  </span>
+  
+  
+
+            </a>
+            
+              
+              <label class="md-nav__link " for="__nav_9" id="__nav_9_label" tabindex="">
+                <span class="md-nav__icon md-icon"></span>
+              </label>
+            
+          </div>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_9_label" aria-expanded="true">
+          <label class="md-nav__title" for="__nav_9">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    For Developers
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="design-philosophy.html" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Design Philosophy
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="architecture.html" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Architecture
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="flowfile-core.html" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Core Internals
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="compute-walkthrough.html" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    How Compute Works
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="compute-protocol.html" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Compute Protocol
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="python-api-reference.html" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Internal API Reference
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="catalog-architecture.html" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Catalog Architecture
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="project-kinds.html" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Project Kinds
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="kernel-architecture.html" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Kernel Architecture
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+    
+  
+  
+  
+    <li class="md-nav__item md-nav__item--active">
+      
+      <input class="md-nav__toggle md-toggle" type="checkbox" id="__toc">
+      
+      
+        
+      
+      
+        <label class="md-nav__link md-nav__link--active" for="__toc">
+          
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    AI Integration Architecture
+  
+
+    
+  </span>
+  
+  
+
+          <span class="md-nav__icon md-icon"></span>
+        </label>
+      
+      <a href="ai-architecture.html" class="md-nav__link md-nav__link--active">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    AI Integration Architecture
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+      
+        
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#layers" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Layers
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#shared-pieces" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Shared pieces
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Shared pieces">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#the-call-aicallpy" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        The call: ai/call.py
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#the-policy-aipolicypy" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        The policy: ai/policy.py
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#the-data-rule-aidata_rulepy" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        The data rule: ai/data_rule.py
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#the-record-airecordpy" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        The record: ai/record.py
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#the-node-policy-ainode_policypy" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        The node policy: ai/node_policy.py
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#the-frame-featuresaiframe" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        The frame: features/ai/frame/
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#providers" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Providers
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#context" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Context
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#sorting-a-chat-message" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Sorting a chat message
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#the-agent" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        The agent
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="The agent">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#one-call-agentsone_callpy" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        One call: agents/one_call.py
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#step-by-step-agentsplanner" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Step by step: agents/planner/
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#sessions" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Sessions
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#tools" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Tools
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#staged-changes" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Staged changes
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#the-assistant" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        The assistant
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#routes" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Routes
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#rate-limits" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Rate limits
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#prompt-log" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Prompt log
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#adding-a-new-surface" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Adding a new surface
+      
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+      
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="visualizations.html" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Visualizations & Graphic Walker
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../users/visual-editor/creating-custom-nodes.html" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Custom Nodes in Code
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+      
+        
+      
+        
+      
+    
+    
+    
+      
+      
+    
+    
+      
+        
+        
+      
+    
+    <li class="md-nav__item md-nav__item--pruned md-nav__item--nested">
+      
+        
+  
+  
+  
+    <a href="../roadmap.html" class="md-nav__link">
+      
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Roadmap
+  
+
+    
+  </span>
+  
+  
+
+      
+        <span class="md-nav__icon md-icon"></span>
+      
+    </a>
+  
+
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../community.html" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Community
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+  </ul>
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+            
+              
+              <div class="md-sidebar md-sidebar--secondary" data-md-component="sidebar" data-md-type="toc" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#layers" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Layers
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#shared-pieces" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Shared pieces
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Shared pieces">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#the-call-aicallpy" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        The call: ai/call.py
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#the-policy-aipolicypy" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        The policy: ai/policy.py
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#the-data-rule-aidata_rulepy" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        The data rule: ai/data_rule.py
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#the-record-airecordpy" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        The record: ai/record.py
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#the-node-policy-ainode_policypy" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        The node policy: ai/node_policy.py
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#the-frame-featuresaiframe" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        The frame: features/ai/frame/
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#providers" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Providers
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#context" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Context
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#sorting-a-chat-message" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Sorting a chat message
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#the-agent" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        The agent
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="The agent">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#one-call-agentsone_callpy" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        One call: agents/one_call.py
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#step-by-step-agentsplanner" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Step by step: agents/planner/
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#sessions" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Sessions
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#tools" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Tools
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#staged-changes" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Staged changes
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#the-assistant" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        The assistant
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#routes" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Routes
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#rate-limits" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Rate limits
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#prompt-log" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Prompt log
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#adding-a-new-surface" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Adding a new surface
+      
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+          
+          
+            <div class="md-content" data-md-component="content">
+              
+              <article class="md-content__inner md-typeset">
+                
+                  
+
+
+  
+  
+
+
+<h1 id="ai-integration-architecture">AI Integration Architecture</h1>
+<p>This page is for contributors who add or change an AI feature. It covers how a request travels from the renderer to a model and back, the shared pieces every AI feature uses, and how the agent changes a flow. For what users see, read <a href="../ai/index.html">AI Assistant</a>, <a href="../ai/assistant.html">The Assistant</a> and <a href="../ai/providers.html">Provider Setup</a>.</p>
+<p>The code lives in three places:</p>
+<table>
+<thead>
+<tr>
+<th>Path</th>
+<th>Holds</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>flowfile_core/flowfile_core/ai/</code></td>
+<td>Routes, providers, the agent, tools, prompts, and the shared pieces</td>
+</tr>
+<tr>
+<td><code>flowfile_core/flowfile_core/assistant/</code></td>
+<td>The answer cards: questions about data, table profiles, Explain and fix, Paste</td>
+</tr>
+<tr>
+<td><code>flowfile_frontend/src/renderer/app/features/ai/</code> and <code>features/assistant/</code></td>
+<td>The chat, the review panel and the dock</td>
+</tr>
+</tbody>
+</table>
+<p><code>assistant/</code> imports <code>ai/</code>, never the other way round. <code>tests/ai/test_import_direction.py</code> checks this.</p>
+<h2 id="layers">Layers</h2>
+<pre class="mermaid"><code>flowchart TD
+    UI[Renderer stores]
+    R[Routes&lt;br/&gt;ai/*_routes.py · assistant/*routes.py]
+    C[Shared pieces&lt;br/&gt;call · policy · data_rule · record · node_policy]
+    X[Context&lt;br/&gt;ai/context]
+    A[Agent&lt;br/&gt;agents/planner · agents/one_call.py]
+    T[Tools&lt;br/&gt;tools/executor · tools/registry.py]
+    P[Providers&lt;br/&gt;ai/providers]
+    L[litellm]
+
+    UI --&gt; R
+    R --&gt; C
+    R --&gt; X
+    R --&gt; A
+    A --&gt; X
+    A --&gt; T
+    A --&gt; C
+    T -. staged change .-&gt; A
+    C --&gt; P
+    A --&gt; P
+    P --&gt; L</code></pre>
+<table>
+<thead>
+<tr>
+<th>Directory or module in <code>ai/</code></th>
+<th>Role</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>*_routes.py</code></td>
+<td>One router per feature, collected in <code>routes.py</code></td>
+</tr>
+<tr>
+<td><code>context/</code></td>
+<td>What a prompt says about the flow, the page and the catalog</td>
+</tr>
+<tr>
+<td><code>agents/planner/</code></td>
+<td>The step-by-step agent loop</td>
+</tr>
+<tr>
+<td><code>agents/one_call.py</code></td>
+<td>The one-call agent path for strong models</td>
+</tr>
+<tr>
+<td><code>tools/</code></td>
+<td>The tools the agent can call, and the executor that runs them</td>
+</tr>
+<tr>
+<td><code>providers/</code></td>
+<td>One class per provider, over litellm</td>
+</tr>
+<tr>
+<td><code>prompts/</code></td>
+<td>System prompts, in Markdown</td>
+</tr>
+<tr>
+<td><code>local_model/</code></td>
+<td>The on-device model and Simple build</td>
+</tr>
+<tr>
+<td><code>sessions.py</code>, <code>session_store.py</code></td>
+<td>Agent sessions</td>
+</tr>
+<tr>
+<td><code>diff.py</code>, <code>diff_store.py</code>, <code>diff_checks.py</code></td>
+<td>Staged changes and their checks</td>
+</tr>
+<tr>
+<td><code>streaming.py</code>, <code>scheduler.py</code>, <code>prompt_log.py</code>, <code>audit.py</code>, <code>safety.py</code></td>
+<td>Streaming, rate limits, logs and scrubbing</td>
+</tr>
+</tbody>
+</table>
+<h2 id="shared-pieces">Shared pieces</h2>
+<p>Every AI feature uses the pieces below. A new feature uses them too and adds no copy of its own. The features are the <code>KINDS</code> in <code>ai/record.py</code>.</p>
+<h3 id="the-call-aicallpy">The call: <code>ai/call.py</code></h3>
+<ul>
+<li><code>resolve(db, user_id, provider=, model=, surface=)</code> picks the provider and model. It takes the named provider, else the first configured one, else the on-device model. When nothing can answer it raises <code>AiNotSetUp</code>, a <code>409</code> with the code <code>AI_NOT_SET_UP</code>.</li>
+<li><code>ask_model</code> makes one call with a time limit, under the rate-limit scheduler. <code>ask_json</code> also parses the answer and allows one repair round. <code>stream_model</code> streams.</li>
+<li>A failed call raises <code>ModelUnavailable</code>, with one sentence for the user and a <code>reason</code>.</li>
+</ul>
+<p>A <strong>surface</strong> is the name of the task a call is for, such as <code>explain</code> or <code>agent_staged</code>. Each provider can set a model per surface.</p>
+<h3 id="the-policy-aipolicypy">The policy: <code>ai/policy.py</code></h3>
+<p>Only for multi-user servers. An administrator can offer one provider to everyone, limit the providers and models, turn personal keys or data values off, and limit AI to some groups. A refusal is a <code>403</code> with one sentence. It is never a <code>401</code>, because the browser reads that as an expired session.</p>
+<h3 id="the-data-rule-aidata_rulepy">The data rule: <code>ai/data_rule.py</code></h3>
+<p>The one place that decides whether data values go to a model, and which columns are kept back.</p>
+<ul>
+<li><code>may_send_values(request_allows, provider)</code> is true when the server allows it and the request does. The on-device model may get values without the request allowing it. Pass the provider that <code>resolve</code> returned.</li>
+<li><code>withheld_for</code> lists the columns a <a href="../users/visual-editor/catalog/semantic-models.html">semantic model</a> marks Confidential or Restricted. <code>kept_columns</code> finds them in a flow, also after a rename or a formula.</li>
+<li><code>settings_without_values</code> removes typed-in data from node settings: manual input rows, filter values, and text and numbers in formulas and code.</li>
+<li><code>error_for_model</code> sends an error in full only when values may go. Otherwise it sends only the error's class.</li>
+</ul>
+<h3 id="the-record-airecordpy">The record: <code>ai/record.py</code></h3>
+<p>One row in <code>assistant_tasks</code> per request: what was asked, which model answered, what was sent (<code>Sent</code>), the tokens (<code>Usage</code>) and the outcome. It never holds the prompt text. Write it through <code>place_record</code>: a failed write is logged and never fails the request. The response carries the row's id as <code>record_id</code>, which the thumbs and History use. A row expires after 30 days, or after a year when the user gave an answer a verdict.</p>
+<h3 id="the-node-policy-ainode_policypy">The node policy: <code>ai/node_policy.py</code></h3>
+<p>Decides what an AI may do to a node, per node type, operation (<code>add</code>, <code>update</code>, <code>delete</code>) and surface (<code>staged</code>, <code>live</code>, <code>key</code>). The answer is <code>propose</code>, <code>person</code>, <code>apply</code> or <code>refuse</code>.</p>
+<ul>
+<li>Writers are refused, with one exception: a new catalog table can be proposed.</li>
+<li>Code nodes, Run Flow, Train Model and custom nodes are always left for a person to accept.</li>
+<li>A node type without a row is refused, and a test fails when a registered type has none.</li>
+</ul>
+<h3 id="the-frame-featuresaiframe">The frame: <code>features/ai/frame/</code></h3>
+<p>Every AI result in the renderer sits in <code>AiResultFrame.vue</code>. It shows the waiting and error states, the result, what was sent, the model and the thumbs. <code>aiError.ts::aiErrorText</code> turns an error into text, and <code>AiNotSetUp.vue</code> handles the <code>409</code>.</p>
+<h2 id="providers">Providers</h2>
+<p><code>providers/base.py</code> defines the <code>Provider</code> protocol: <code>chat</code> returns a whole answer and <code>stream</code> returns chunks. <code>LiteLLMProvider</code> in <code>_litellm_base.py</code> implements both. Each provider subclass sets class fields: <code>name</code>, <code>model_prefix</code>, <code>default_model</code> and <code>surface_models</code>. <code>providers/registry.py</code> lists the classes.</p>
+<div class="admonition warning">
+<p class="admonition-title">Import litellm inside functions</p>
+<p>No module under <code>ai/</code> may import <code>litellm</code> at the top. The import is slow, and tests fail when one is added.</p>
+</div>
+<p><code>byok.get_configured_provider</code> picks the model in this order:</p>
+<ol>
+<li>The model named in the request</li>
+<li>The default model the user saved for the provider</li>
+<li>The provider's model for the surface, if it is in the user's list of models</li>
+<li>The first model in the user's list</li>
+<li>The provider's model for the surface</li>
+<li>The provider's <code>default_model</code></li>
+</ol>
+<p>Without a saved key it uses the provider's environment variable. Keys are stored as encrypted <a href="../users/visual-editor/catalog/secrets.html">secrets</a>, one row per user and provider.</p>
+<h2 id="context">Context</h2>
+<p><code>context/builder.py::render_prompt_context</code> describes the flow: each node's id, type, settings and columns, starting from the selected or mentioned nodes and cut to a token budget.</p>
+<ul>
+<li>It adds sample rows only when values may be sent, and only rows that core already holds in memory. Building a prompt never runs a step.</li>
+<li>Column names are written exactly as they are, because the model writes them back into settings.</li>
+<li><code>context/page.py</code> describes the page the user is on, and <code>context/catalog.py</code> the catalog tables. Both read as the user, so a table they cannot open is left out.</li>
+<li><code>ai/memory.py</code> adds the earlier chat, cut by size, not by number of turns.</li>
+</ul>
+<h2 id="sorting-a-chat-message">Sorting a chat message</h2>
+<p><code>POST /ai/route</code> sorts a message before the browser sends it on. A small model gets the message, the kind of page and counts, but no names, and answers one of three verdicts:</p>
+<table>
+<thead>
+<tr>
+<th>Verdict</th>
+<th>What the browser does</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>chat</code></td>
+<td>Opens <code>/ai/chat/stream</code></td>
+</tr>
+<tr>
+<td><code>agent</code></td>
+<td>Starts the agent on the open flow</td>
+</tr>
+<tr>
+<td><code>ask</code></td>
+<td>Starts a data question through <code>/ai/assistant/ask</code></td>
+</tr>
+</tbody>
+</table>
+<p>Every failure or timeout is <code>chat</code>.</p>
+<h2 id="the-agent">The agent</h2>
+<p>A run starts with <code>POST /ai/agent/start</code> and streams events. Nothing changes in the flow until the user accepts, except in Live mode.</p>
+<table>
+<thead>
+<tr>
+<th>Surface</th>
+<th>How it works</th>
+<th>Changes</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>agent_staged</code> (default)</td>
+<td>A strong model rewrites the flow in one call. Other models work step by step, with one small choice per call.</td>
+<td>Staged</td>
+</tr>
+<tr>
+<td><code>agent_complex</code></td>
+<td>The model gets all tools at once and makes several calls.</td>
+<td>Staged</td>
+</tr>
+<tr>
+<td><code>agent_live</code></td>
+<td>Step by step. Each allowed step is applied and run, and the model sees the result.</td>
+<td>Applied, except steps the node policy leaves for a person</td>
+</tr>
+</tbody>
+</table>
+<h3 id="one-call-agentsone_callpy">One call: <code>agents/one_call.py</code></h3>
+<p><code>providers/strength.py::strength_of</code> calls a model strong when its name is on a short list. Such a model gets the flow as a <a href="../users/visual-editor/notebook.html">canvas notebook</a> script and returns the whole script. Nothing in the script is executed: the notebook interpreter reads it, and the difference becomes a staged change.</p>
+<ul>
+<li>A step is removed only when the script names it on a <code># removes:</code> line.</li>
+<li>When the script does not build after one repair round, or the flow holds something this path may not touch, the step-by-step agent takes over.</li>
+</ul>
+<h3 id="step-by-step-agentsplanner">Step by step: <code>agents/planner/</code></h3>
+<p><code>run_planner_session</code> in <code>loop.py</code> is an async generator of <code>PlannerEvent</code>s. Small models are unreliable with many tools, so each round offers only the tool for the current stage:</p>
+<div class="highlight"><pre><span></span><code>plan → classify → pick_type → pick_upstream → fill_settings → classify → …
+          └→ single_stage_op (change, delete, connect, disconnect) → classify
+</code></pre></div>
+<p>A run is offered only tools that have something to work on: an empty flow offers sources only. <code>tools/availability.py</code> holds that rule, and <code>planner/catalog.py::turn_tools</code> applies it for each call.</p>
+<h3 id="sessions">Sessions</h3>
+<p><code>AgentSession</code> keeps the messages, the stage, the staged steps and a snapshot of the flow's node ids and types. Sessions are written to disk, so a run can be resumed after a restart.</p>
+<ul>
+<li><strong>Drift.</strong> Before each tool call the planner compares the flow with the snapshot. If nodes were added, removed or changed type, the session pauses and asks the user to resume or discard. Changed settings do not count.</li>
+<li><strong>Follow-up.</strong> A new message, or a rejection with a reason, continues the same session.</li>
+</ul>
+<h2 id="tools">Tools</h2>
+<p><code>tools/executor/</code> runs every tool call. The name's prefix picks the handler:</p>
+<table>
+<thead>
+<tr>
+<th>Prefix</th>
+<th>Tools</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>flowfile.graph.*</code></td>
+<td>Add, change, delete and connect nodes</td>
+</tr>
+<tr>
+<td><code>flowfile.schema.*</code></td>
+<td>Rename or retype a column, read a step's columns</td>
+</tr>
+<tr>
+<td><code>flowfile.codegen.*</code></td>
+<td>Rewrite the code of a code node</td>
+</tr>
+<tr>
+<td><code>flowfile.meta.*</code></td>
+<td>The planner's own choices, such as the node type</td>
+</tr>
+</tbody>
+</table>
+<p>In <code>stage</code> mode the executor validates the settings, predicts the output columns and returns the change without touching the flow. In <code>apply</code> mode it changes the flow. A refused call returns the reason, which the model gets as the tool's answer so it can try again.</p>
+<h2 id="staged-changes">Staged changes</h2>
+<p><code>diff.bundle_staged_results</code> turns the staged steps into one <code>GraphDiff</code>. <code>diff_checks.finish</code> adds the checks and warnings the user sees, such as a missing file or a join on a repeated key. <code>POST /ai/diff/{id}/accept</code> checks for drift and applies the whole change as one undo step. <code>reject</code> discards it.</p>
+<h2 id="the-assistant">The assistant</h2>
+<p><code>assistant/</code> answers with a card instead of a flow change:</p>
+<table>
+<thead>
+<tr>
+<th>Module</th>
+<th>Does</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>ask.py</code></td>
+<td>Answers a question over up to six files and tables. The model writes the code; Flowfile runs it.</td>
+</tr>
+<tr>
+<td><code>find_tables.py</code></td>
+<td>Finds the tables when the question names none, from names and columns only</td>
+</tr>
+<tr>
+<td><code>sandbox.py</code></td>
+<td>Builds and runs that code on a temporary flow that writes nothing</td>
+</tr>
+<tr>
+<td><code>render.py</code></td>
+<td>Writes the answer's sentence from the result rows, so every number comes from the data</td>
+</tr>
+<tr>
+<td><code>profile.py</code></td>
+<td>Describes what is in a table</td>
+</tr>
+<tr>
+<td><code>knowledge.py</code></td>
+<td>Saves facts and metrics from a good answer into the semantic model, as the user</td>
+</tr>
+<tr>
+<td><code>fix_run.py</code>, <code>paste_flow.py</code></td>
+<td>Explains and fixes a failed run; turns SQL or Python into a flow</td>
+</tr>
+</tbody>
+</table>
+<h2 id="routes">Routes</h2>
+<p>Request and response models are next to each route. With core running, <code>http://localhost:63578/docs</code> lists all of them.</p>
+<table>
+<thead>
+<tr>
+<th>Routes</th>
+<th>File in <code>ai/</code></th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>/ai/chat/stream</code>, <code>/ai/route</code></td>
+<td><code>chat_routes.py</code>, <code>intent_router_routes.py</code></td>
+</tr>
+<tr>
+<td><code>/ai/agent/start</code>, and <code>/{id}/resume</code>, <code>/followup</code>, <code>/abort</code></td>
+<td><code>agent_routes.py</code></td>
+</tr>
+<tr>
+<td><code>/ai/diff/stage</code>, <code>/ai/diff/{id}/accept</code>, <code>/reject</code></td>
+<td><code>diff_routes.py</code></td>
+</tr>
+<tr>
+<td><code>/ai/inline_action</code>, <code>/ai/command_palette</code>, <code>/ai/suggest_next_node</code>, <code>/ai/autocomplete/*</code></td>
+<td>One file each</td>
+</tr>
+<tr>
+<td><code>/ai/lineage_question</code>, <code>/ai/explain_run_failure</code>, <code>/ai/generate_documentation</code></td>
+<td><code>lineage_routes.py</code>, <code>run_failure_routes.py</code>, <code>docgen_routes.py</code></td>
+</tr>
+<tr>
+<td><code>/ai/flow_description</code></td>
+<td><code>flow_description_routes.py</code></td>
+</tr>
+<tr>
+<td><code>/ai/generate_chart</code>, <code>/ai/plan_dashboard</code>, <code>/ai/dashboard_story</code></td>
+<td><code>chart_routes.py</code>, <code>dashboard_routes.py</code></td>
+</tr>
+<tr>
+<td><code>/ai/providers</code>, <code>/ai/policy</code>, <code>/ai/records</code></td>
+<td><code>byok_routes.py</code>, <code>policy_routes.py</code>, <code>record_routes.py</code></td>
+</tr>
+<tr>
+<td><code>/ai/assistant/*</code></td>
+<td><code>assistant/routes.py</code>, <code>build_routes.py</code>, <code>knowledge_routes.py</code></td>
+</tr>
+<tr>
+<td><code>/system/feature_flags/ai</code>, <code>/system/ai_policy</code>, <code>/system/ai_activity</code></td>
+<td><code>admin_routes.py</code></td>
+</tr>
+</tbody>
+</table>
+<p>With <code>FEATURE_FLAG_AI</code> off, the AI routes answer <code>503</code>. An administrator can switch the flag while core runs, through <code>POST /system/feature_flags/ai</code>. Streams send a keepalive every 15 seconds.</p>
+<h2 id="rate-limits">Rate limits</h2>
+<p>Set <code>FLOWFILE_AI_&lt;PROVIDER&gt;_RPM</code> and <code>_RPD</code> to limit requests per minute and per day, for example <code>FLOWFILE_AI_ANTHROPIC_RPM=30</code>. After a <code>429</code>, the scheduler waits as long as the provider asks.</p>
+<h2 id="prompt-log">Prompt log</h2>
+<p>The prompt log shows exactly what a model was sent. It is off by default.</p>
+<div class="highlight"><pre><span></span><code><span class="nb">export</span><span class="w"> </span><span class="nv">FLOWFILE_AI_LOG_PROMPTS</span><span class="o">=</span><span class="nb">true</span>
+<span class="nb">export</span><span class="w"> </span><span class="nv">FLOWFILE_AI_LOG_PROMPTS_SCRUB</span><span class="o">=</span><span class="nb">true</span><span class="w">  </span><span class="c1"># optional: remove personal data from user and tool messages</span>
+</code></pre></div>
+<p>Each call is one line in <code>~/.flowfile/ai_prompts/YYYY-MM-DD.jsonl</code>; the date is UTC. Read it with:</p>
+<div class="highlight"><pre><span></span><code>python<span class="w"> </span>-m<span class="w"> </span>flowfile_core.ai.prompt_log<span class="w"> </span>tail<span class="w"> </span><span class="m">20</span>
+python<span class="w"> </span>-m<span class="w"> </span>flowfile_core.ai.prompt_log<span class="w"> </span>grep<span class="w"> </span><span class="s2">"quantity"</span><span class="w"> </span>agent_staged
+</code></pre></div>
+<h2 id="adding-a-new-surface">Adding a new surface</h2>
+<ol>
+<li>Add its kind to <code>KINDS</code> in <code>ai/record.py</code>. This needs no migration.</li>
+<li>Add a prompt under <code>ai/prompts/</code>, and a model per provider in <code>surface_models</code> if the default does not fit.</li>
+<li>Write a route whose request takes <code>provider</code>, <code>model</code> and <code>send_values</code>. In the handler:<ul>
+<li>pick the provider with <code>call.resolve</code></li>
+<li>decide what to send with <code>data_rule.may_send_values</code>, and <code>withheld_for</code> or <code>kept_columns</code></li>
+<li>open the record with <code>place_record</code>, call the model with <code>ask_model</code>, <code>ask_json</code> or <code>stream_model</code>, and close the record</li>
+<li>to change a flow, stage tool calls through <code>execute_tool_call(..., mode="stage")</code> and return the <code>diff_id</code></li>
+</ul>
+</li>
+<li>Include the router in <code>ai/routes.py</code>, which adds the feature flag and policy checks. A router under <code>assistant/</code> is mounted in <code>main.py</code>.</li>
+<li>In the renderer, show the result in <code>AiResultFrame</code>, and take the provider and model from <code>requestFor(surface)</code> in <code>ai-settings-store.ts</code>. Add the task to <code>TASK_GROUPS</code> in <code>AssistantPanel.vue</code> if users should be able to choose its model.</li>
+<li>Update <a href="../ai/index.html">AI Assistant</a>.</li>
+</ol>
+<p>Good examples to copy: <code>chat_routes.py</code> for streaming, <code>command_palette_routes.py</code> for a staged change, and <code>cron_routes.py</code> for a small helper.</p>
+
+
+
+
+
+
+
+
+
+
+
+
+                
+              </article>
+            </div>
+          
+          
+  <script>var tabs=__md_get("__tabs");if(Array.isArray(tabs))e:for(var set of document.querySelectorAll(".tabbed-set")){var labels=set.querySelector(".tabbed-labels");for(var tab of tabs)for(var label of labels.getElementsByTagName("label"))if(label.innerText.trim()===tab){var input=document.getElementById(label.htmlFor);input.checked=!0;continue e}}</script>
+
+<script>var target=document.getElementById(location.hash.slice(1));target&&target.name&&(target.checked=target.name.startsWith("__tabbed_"))</script>
+        </div>
+        
+          <button type="button" class="md-top md-icon" data-md-component="top" hidden>
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M13 20h-2V8l-5.5 5.5-1.42-1.42L12 4.16l7.92 7.92-1.42 1.42L13 8z"/></svg>
+  Back to top
+</button>
+        
+      </main>
+      
+        <footer class="md-footer">
+  
+    
+      
+      <nav class="md-footer__inner md-grid" aria-label="Footer" >
+        
+          
+          <a href="kernel-architecture.html" class="md-footer__link md-footer__link--prev" aria-label="Previous: Kernel Architecture">
+            <div class="md-footer__button md-icon">
+              
+              <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M20 11v2H8l5.5 5.5-1.42 1.42L4.16 12l7.92-7.92L13.5 5.5 8 11z"/></svg>
+            </div>
+            <div class="md-footer__title">
+              <span class="md-footer__direction">
+                Previous
+              </span>
+              <div class="md-ellipsis">
+                Kernel Architecture
+              </div>
+            </div>
+          </a>
+        
+        
+          
+          <a href="visualizations.html" class="md-footer__link md-footer__link--next" aria-label="Next: Visualizations &amp; Graphic Walker">
+            <div class="md-footer__title">
+              <span class="md-footer__direction">
+                Next
+              </span>
+              <div class="md-ellipsis">
+                Visualizations & Graphic Walker
+              </div>
+            </div>
+            <div class="md-footer__button md-icon">
+              
+              <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M4 11v2h12l-5.5 5.5 1.42 1.42L19.84 12l-7.92-7.92L10.5 5.5 16 11z"/></svg>
+            </div>
+          </a>
+        
+      </nav>
+    
+  
+  <div class="md-footer-meta md-typeset">
+    <div class="md-footer-meta__inner md-grid">
+      <div class="md-copyright">
+  
+    <div class="md-copyright__highlight">
+      Flowfile is MIT-licensed. Alteryx is a trademark of Alteryx, Inc.; KNIME is a trademark of KNIME AG. Flowfile is not affiliated with or endorsed by either.
+    </div>
+  
+  
+    Made with
+    <a href="https://squidfunk.github.io/mkdocs-material/" target="_blank" rel="noopener">
+      Material for MkDocs
+    </a>
+  
+</div>
+      
+    </div>
+  </div>
+</footer>
+      
+    </div>
+    <div class="md-dialog" data-md-component="dialog">
+      <div class="md-dialog__inner md-typeset"></div>
+    </div>
+    
+    
+    
+      
+      
+      <script id="__config" type="application/json">{"annotate": null, "base": "..", "features": ["navigation.tabs", "navigation.indexes", "navigation.prune", "navigation.tracking", "navigation.top", "navigation.footer", "toc.follow", "search.suggest", "search.highlight", "search.share", "content.code.copy", "content.tabs.link"], "search": "../assets/javascripts/workers/search.2c215733.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": null}</script>
+    
+    
+      <script src="../assets/javascripts/bundle.d7400e89.min.js"></script>
+      
+        <script src="../javascripts/formula-reference.js"></script>
+      
+    
+  </body>
+</html>

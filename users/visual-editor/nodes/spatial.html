@@ -1,0 +1,3480 @@
+
+<!doctype html>
+<html lang="en" class="no-js">
+  <head>
+    
+      <meta charset="utf-8">
+      <meta name="viewport" content="width=device-width,initial-scale=1">
+      
+        <meta name="description" content="A visual ETL tool combining drag-and-drop workflow building with Polars dataframes">
+      
+      
+      
+        <link rel="canonical" href="https://edwardvaneechoud.github.io/Flowfile/users/visual-editor/nodes/spatial.html">
+      
+      
+        <link rel="prev" href="aggregate.html">
+      
+      
+        <link rel="next" href="ml.html">
+      
+      
+        
+      
+      
+      <link rel="icon" href="../../../assets/images/logo.png">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.7.7">
+    
+    
+      
+        <title>Spatial - Flowfile</title>
+      
+    
+    
+      <link rel="stylesheet" href="../../../assets/stylesheets/main.ec1eaa64.min.css">
+      
+        
+        <link rel="stylesheet" href="../../../assets/stylesheets/palette.ab4e12ef.min.css">
+      
+      
+
+
+    
+    
+      
+    
+    
+      
+        
+        
+        <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+        <link rel="stylesheet" href="https://fonts.googleapis.com/css?family=Roboto:300,300i,400,400i,700,700i%7CSource+Code+Pro:400,400i,700,700i&display=fallback">
+        <style>:root{--md-text-font:"Roboto";--md-code-font:"Source Code Pro"}</style>
+      
+    
+    
+      <link rel="stylesheet" href="../../../assets/_mkdocstrings.css">
+    
+      <link rel="stylesheet" href="../../../stylesheets/extra.css">
+    
+      <link rel="stylesheet" href="../../../stylesheets/formula-reference.css">
+    
+    <script>__md_scope=new URL("../../..",location),__md_hash=e=>[...e].reduce(((e,_)=>(e<<5)-e+_.charCodeAt(0)),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    
+      
+
+    
+    
+  </head>
+  
+  
+    
+    
+      
+    
+    
+    
+    
+    <body dir="ltr" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="orange">
+  
+    
+    <input class="md-toggle" data-md-toggle="drawer" type="checkbox" id="__drawer" autocomplete="off">
+    <input class="md-toggle" data-md-toggle="search" type="checkbox" id="__search" autocomplete="off">
+    <label class="md-overlay" for="__drawer"></label>
+    <div data-md-component="skip">
+      
+        
+        <a href="#spatial" class="md-skip">
+          Skip to content
+        </a>
+      
+    </div>
+    <div data-md-component="announce">
+      
+    </div>
+    
+    
+      
+
+<header class="md-header" data-md-component="header">
+  <nav class="md-header__inner md-grid" aria-label="Header">
+    <a href="../../../index.html" title="Flowfile" class="md-header__button md-logo" aria-label="Flowfile" data-md-component="logo">
+      
+  <img src="../../../assets/images/logo.png" alt="logo">
+
+    </a>
+    <label class="md-header__button md-icon" for="__drawer">
+      
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M3 6h18v2H3zm0 5h18v2H3zm0 5h18v2H3z"/></svg>
+    </label>
+    <div class="md-header__title" data-md-component="header-title">
+      <div class="md-header__ellipsis">
+        <div class="md-header__topic">
+          <span class="md-ellipsis">
+            Flowfile
+          </span>
+        </div>
+        <div class="md-header__topic" data-md-component="header-topic">
+          <span class="md-ellipsis">
+            
+              Spatial
+            
+          </span>
+        </div>
+      </div>
+    </div>
+    
+      
+        <form class="md-header__option" data-md-component="palette">
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: light)" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="orange"  aria-label="Switch to dark mode"  type="radio" name="__palette" id="__palette_0">
+    
+      <label class="md-header__button md-icon" title="Switch to dark mode" for="__palette_1" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a4 4 0 0 0-4 4 4 4 0 0 0 4 4 4 4 0 0 0 4-4 4 4 0 0 0-4-4m0 10a6 6 0 0 1-6-6 6 6 0 0 1 6-6 6 6 0 0 1 6 6 6 6 0 0 1-6 6m8-9.31V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12z"/></svg>
+      </label>
+    
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: dark)" data-md-color-scheme="slate" data-md-color-primary="indigo" data-md-color-accent="orange"  aria-label="Switch to light mode"  type="radio" name="__palette" id="__palette_1">
+    
+      <label class="md-header__button md-icon" title="Switch to light mode" for="__palette_0" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 18c-.89 0-1.74-.2-2.5-.55C11.56 16.5 13 14.42 13 12s-1.44-4.5-3.5-5.45C10.26 6.2 11.11 6 12 6a6 6 0 0 1 6 6 6 6 0 0 1-6 6m8-9.31V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12z"/></svg>
+      </label>
+    
+  
+</form>
+      
+    
+    
+      <script>var palette=__md_get("__palette");if(palette&&palette.color){if("(prefers-color-scheme)"===palette.color.media){var media=matchMedia("(prefers-color-scheme: light)"),input=document.querySelector(media.matches?"[data-md-color-media='(prefers-color-scheme: light)']":"[data-md-color-media='(prefers-color-scheme: dark)']");palette.color.media=input.getAttribute("data-md-color-media"),palette.color.scheme=input.getAttribute("data-md-color-scheme"),palette.color.primary=input.getAttribute("data-md-color-primary"),palette.color.accent=input.getAttribute("data-md-color-accent")}for(var[key,value]of Object.entries(palette.color))document.body.setAttribute("data-md-color-"+key,value)}</script>
+    
+    
+    
+      
+      
+        <label class="md-header__button md-icon" for="__search">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        </label>
+        <div class="md-search" data-md-component="search" role="dialog">
+  <label class="md-search__overlay" for="__search"></label>
+  <div class="md-search__inner" role="search">
+    <form class="md-search__form" name="search">
+      <input type="text" class="md-search__input" name="query" aria-label="Search" placeholder="Search" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" data-md-component="search-query" required>
+      <label class="md-search__icon md-icon" for="__search">
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M20 11v2H8l5.5 5.5-1.42 1.42L4.16 12l7.92-7.92L13.5 5.5 8 11z"/></svg>
+      </label>
+      <nav class="md-search__options" aria-label="Search">
+        
+          <a href="javascript:void(0)" class="md-search__icon md-icon" title="Share" aria-label="Share" data-clipboard data-clipboard-text="" data-md-component="search-share" tabindex="-1">
+            
+            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M18 16.08c-.76 0-1.44.3-1.96.77L8.91 12.7c.05-.23.09-.46.09-.7s-.04-.47-.09-.7l7.05-4.11c.54.5 1.25.81 2.04.81a3 3 0 0 0 3-3 3 3 0 0 0-3-3 3 3 0 0 0-3 3c0 .24.04.47.09.7L8.04 9.81C7.5 9.31 6.79 9 6 9a3 3 0 0 0-3 3 3 3 0 0 0 3 3c.79 0 1.5-.31 2.04-.81l7.12 4.15c-.05.21-.08.43-.08.66 0 1.61 1.31 2.91 2.92 2.91s2.92-1.3 2.92-2.91A2.92 2.92 0 0 0 18 16.08"/></svg>
+          </a>
+        
+        <button type="reset" class="md-search__icon md-icon" title="Clear" aria-label="Clear" tabindex="-1">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
+        </button>
+      </nav>
+      
+        <div class="md-search__suggest" data-md-component="search-suggest"></div>
+      
+    </form>
+    <div class="md-search__output">
+      <div class="md-search__scrollwrap" tabindex="0" data-md-scrollfix>
+        <div class="md-search-result" data-md-component="search-result">
+          <div class="md-search-result__meta">
+            Initializing search
+          </div>
+          <ol class="md-search-result__list" role="presentation"></ol>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+      
+    
+    
+      <div class="md-header__source">
+        <a href="https://github.com/edwardvaneechoud/Flowfile" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    GitHub
+  </div>
+</a>
+      </div>
+    
+  </nav>
+  
+</header>
+    
+    <div class="md-container" data-md-component="container">
+      
+      
+        
+          
+            
+<nav class="md-tabs" aria-label="Tabs" data-md-component="tabs">
+  <div class="md-grid">
+    <ul class="md-tabs__list">
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../../index.html" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Home
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../../installation.html" class="md-tabs__link">
+          
+  
+  
+    
+  
+  Get Started
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+    
+  
+  
+    
+    
+      <li class="md-tabs__item md-tabs__item--active">
+        <a href="../index.html" class="md-tabs__link">
+          
+  
+  
+    
+  
+  Visual Editor
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../connect/index.html" class="md-tabs__link">
+          
+  
+  
+    
+  
+  Connect Your Data
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../catalog/index.html" class="md-tabs__link">
+          
+  
+  
+    
+  
+  Catalog & Automation
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../python-api/index.html" class="md-tabs__link">
+          
+  
+  
+    
+  
+  Python API
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../../ai/index.html" class="md-tabs__link">
+          
+  
+  
+    
+  
+  AI Assistant
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../deployment/index.html" class="md-tabs__link">
+          
+  
+  
+    
+  
+  Deploy & Operate
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../../for-developers/index.html" class="md-tabs__link">
+          
+  
+  
+    
+  
+  For Developers
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../../roadmap.html" class="md-tabs__link">
+          
+  
+  
+    
+  
+  Roadmap
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../../community.html" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Community
+
+      </a>
+    </li>
+  
+
+      
+    </ul>
+  </div>
+</nav>
+          
+        
+      
+      <main class="md-main" data-md-component="main">
+        <div class="md-main__inner md-grid">
+          
+            
+              
+              <div class="md-sidebar md-sidebar--primary" data-md-component="sidebar" data-md-type="navigation" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+
+  
+
+
+<nav class="md-nav md-nav--primary md-nav--lifted" aria-label="Navigation" data-md-level="0">
+  <label class="md-nav__title" for="__drawer">
+    <a href="../../../index.html" title="Flowfile" class="md-nav__button md-logo" aria-label="Flowfile" data-md-component="logo">
+      
+  <img src="../../../assets/images/logo.png" alt="logo">
+
+    </a>
+    Flowfile
+  </label>
+  
+    <div class="md-nav__source">
+      <a href="https://github.com/edwardvaneechoud/Flowfile" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    GitHub
+  </div>
+</a>
+    </div>
+  
+  <ul class="md-nav__list" data-md-scrollfix>
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../index.html" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Home
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+      
+        
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+      
+    
+    
+      
+        
+        
+      
+    
+    <li class="md-nav__item md-nav__item--pruned md-nav__item--nested">
+      
+        
+  
+  
+  
+    <a href="../../../installation.html" class="md-nav__link">
+      
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Get Started
+  
+
+    
+  </span>
+  
+  
+
+      
+        <span class="md-nav__icon md-icon"></span>
+      
+    </a>
+  
+
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+    
+  
+  
+  
+    
+    
+      
+        
+          
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+        
+        
+      
+      
+    
+    
+      
+    
+    <li class="md-nav__item md-nav__item--active md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_3" checked>
+        
+          
+          <div class="md-nav__link md-nav__container">
+            <a href="../index.html" class="md-nav__link ">
+              
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Visual Editor
+  
+
+    
+  </span>
+  
+  
+
+            </a>
+            
+              
+              <label class="md-nav__link " for="__nav_3" id="__nav_3_label" tabindex="">
+                <span class="md-nav__icon md-icon"></span>
+              </label>
+            
+          </div>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_3_label" aria-expanded="true">
+          <label class="md-nav__title" for="__nav_3">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Visual Editor
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../building-flows.html" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Building Flows
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../notebook.html" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Canvas Notebook
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+    
+  
+  
+  
+    
+    
+      
+        
+          
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+      
+    
+    
+      
+    
+    <li class="md-nav__item md-nav__item--active md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_3_4" checked>
+        
+          
+          <div class="md-nav__link md-nav__container">
+            <a href="index.html" class="md-nav__link ">
+              
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Data Actions
+  
+
+    
+  </span>
+  
+  
+
+            </a>
+            
+              
+              <label class="md-nav__link " for="__nav_3_4" id="__nav_3_4_label" tabindex="0">
+                <span class="md-nav__icon md-icon"></span>
+              </label>
+            
+          </div>
+        
+        <nav class="md-nav" data-md-level="2" aria-labelledby="__nav_3_4_label" aria-expanded="true">
+          <label class="md-nav__title" for="__nav_3_4">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Data Actions
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="input.html" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Input Sources
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="transform.html" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Transformations
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="combine.html" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Combine Operations
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="aggregate.html" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Aggregations
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+    
+  
+  
+  
+    <li class="md-nav__item md-nav__item--active">
+      
+      <input class="md-nav__toggle md-toggle" type="checkbox" id="__toc">
+      
+      
+        
+      
+      
+        <label class="md-nav__link md-nav__link--active" for="__toc">
+          
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Spatial
+  
+
+    
+  </span>
+  
+  
+
+          <span class="md-nav__icon md-icon"></span>
+        </label>
+      
+      <a href="spatial.html" class="md-nav__link md-nav__link--active">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Spatial
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+      
+        
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#the-pipeline-shape" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        The pipeline shape
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#geometry-columns" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Geometry columns
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#coordinate-systems" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Coordinate systems
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#units" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Units
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#create-points" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Create points
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#buffer" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Buffer
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#spatial-info" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Spatial info
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#distance" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Distance
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#spatial-match" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Spatial match
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#find-nearest" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Find nearest
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#generalize" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Generalize
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#spatial-process" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Spatial process
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#build-shapes" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Build shapes
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#make-grid" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Make grid
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#map-view" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Map view
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#shapes-stored-as-text" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Shapes stored as text
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#errors" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Errors
+      
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+      
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="ml.html" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Machine Learning
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="output.html" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Output Operations
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    
+    
+      
+        
+          
+        
+      
+        
+      
+    
+    
+    
+      
+      
+    
+    
+      
+        
+        
+      
+    
+    <li class="md-nav__item md-nav__item--pruned md-nav__item--nested">
+      
+        
+  
+  
+  
+    <a href="../../formulas/index.html" class="md-nav__link">
+      
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Formula Language
+  
+
+    
+  </span>
+  
+  
+
+      
+        <span class="md-nav__icon md-icon"></span>
+      
+    </a>
+  
+
+      
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../kernels.html" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Sandboxed Python (Kernels)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../kernel-api.html" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    The flowfile_ctx API
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    
+    
+      
+        
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+      
+    
+    
+      
+        
+        
+      
+    
+    <li class="md-nav__item md-nav__item--pruned md-nav__item--nested">
+      
+        
+  
+  
+  
+    <a href="../node-designer.html" class="md-nav__link">
+      
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Node Designer
+  
+
+    
+  </span>
+  
+  
+
+      
+        <span class="md-nav__icon md-icon"></span>
+      
+    </a>
+  
+
+      
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    
+    
+      
+        
+          
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+      
+    
+    
+      
+        
+        
+      
+    
+    <li class="md-nav__item md-nav__item--pruned md-nav__item--nested">
+      
+        
+  
+  
+  
+    <a href="../tutorials/index.html" class="md-nav__link">
+      
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Worked Examples
+  
+
+    
+  </span>
+  
+  
+
+      
+        <span class="md-nav__icon md-icon"></span>
+      
+    </a>
+  
+
+      
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../settings.html" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Settings
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+      
+        
+          
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+      
+    
+    
+      
+        
+        
+      
+    
+    <li class="md-nav__item md-nav__item--pruned md-nav__item--nested">
+      
+        
+  
+  
+  
+    <a href="../../connect/index.html" class="md-nav__link">
+      
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Connect Your Data
+  
+
+    
+  </span>
+  
+  
+
+      
+        <span class="md-nav__icon md-icon"></span>
+      
+    </a>
+  
+
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+      
+        
+          
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+      
+    
+    
+      
+        
+        
+      
+    
+    <li class="md-nav__item md-nav__item--pruned md-nav__item--nested">
+      
+        
+  
+  
+  
+    <a href="../catalog/index.html" class="md-nav__link">
+      
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Catalog & Automation
+  
+
+    
+  </span>
+  
+  
+
+      
+        <span class="md-nav__icon md-icon"></span>
+      
+    </a>
+  
+
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+      
+        
+          
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+      
+    
+    
+      
+        
+        
+      
+    
+    <li class="md-nav__item md-nav__item--pruned md-nav__item--nested">
+      
+        
+  
+  
+  
+    <a href="../../python-api/index.html" class="md-nav__link">
+      
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Python API
+  
+
+    
+  </span>
+  
+  
+
+      
+        <span class="md-nav__icon md-icon"></span>
+      
+    </a>
+  
+
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+      
+        
+          
+        
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+      
+    
+    
+      
+        
+        
+      
+    
+    <li class="md-nav__item md-nav__item--pruned md-nav__item--nested">
+      
+        
+  
+  
+  
+    <a href="../../../ai/index.html" class="md-nav__link">
+      
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    AI Assistant
+  
+
+    
+  </span>
+  
+  
+
+      
+        <span class="md-nav__icon md-icon"></span>
+      
+    </a>
+  
+
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+      
+        
+          
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+      
+    
+    
+      
+        
+        
+      
+    
+    <li class="md-nav__item md-nav__item--pruned md-nav__item--nested">
+      
+        
+  
+  
+  
+    <a href="../../deployment/index.html" class="md-nav__link">
+      
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Deploy & Operate
+  
+
+    
+  </span>
+  
+  
+
+      
+        <span class="md-nav__icon md-icon"></span>
+      
+    </a>
+  
+
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+      
+        
+          
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+      
+    
+    
+      
+        
+        
+      
+    
+    <li class="md-nav__item md-nav__item--pruned md-nav__item--nested">
+      
+        
+  
+  
+  
+    <a href="../../../for-developers/index.html" class="md-nav__link">
+      
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    For Developers
+  
+
+    
+  </span>
+  
+  
+
+      
+        <span class="md-nav__icon md-icon"></span>
+      
+    </a>
+  
+
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+      
+        
+      
+        
+      
+    
+    
+    
+      
+      
+    
+    
+      
+        
+        
+      
+    
+    <li class="md-nav__item md-nav__item--pruned md-nav__item--nested">
+      
+        
+  
+  
+  
+    <a href="../../../roadmap.html" class="md-nav__link">
+      
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Roadmap
+  
+
+    
+  </span>
+  
+  
+
+      
+        <span class="md-nav__icon md-icon"></span>
+      
+    </a>
+  
+
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../community.html" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Community
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+  </ul>
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+            
+              
+              <div class="md-sidebar md-sidebar--secondary" data-md-component="sidebar" data-md-type="toc" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#the-pipeline-shape" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        The pipeline shape
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#geometry-columns" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Geometry columns
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#coordinate-systems" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Coordinate systems
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#units" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Units
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#create-points" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Create points
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#buffer" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Buffer
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#spatial-info" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Spatial info
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#distance" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Distance
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#spatial-match" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Spatial match
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#find-nearest" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Find nearest
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#generalize" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Generalize
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#spatial-process" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Spatial process
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#build-shapes" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Build shapes
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#make-grid" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Make grid
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#map-view" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Map view
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#shapes-stored-as-text" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Shapes stored as text
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#errors" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Errors
+      
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+          
+          
+            <div class="md-content" data-md-component="content">
+              
+              <article class="md-content__inner md-typeset">
+                
+                  
+
+
+  
+  
+
+
+<h1 id="spatial">Spatial</h1>
+<p>Spatial actions work with locations and shapes. They turn coordinates into points, lines and polygons, measure and cut shapes, and combine two datasets by location instead of by key.</p>
+<table>
+<thead>
+<tr>
+<th>Action</th>
+<th>What it does</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><a href="#create-points">Create points</a></td>
+<td>Turn longitude and latitude columns into a point per row</td>
+</tr>
+<tr>
+<td><a href="#buffer">Buffer</a></td>
+<td>Draw an area around every shape at a set distance</td>
+</tr>
+<tr>
+<td><a href="#spatial-info">Spatial info</a></td>
+<td>Measure a shape: area, length, centroid, bounding box, point count</td>
+</tr>
+<tr>
+<td><a href="#distance">Distance</a></td>
+<td>Measure the distance between two shapes in the same row</td>
+</tr>
+<tr>
+<td><a href="#spatial-match">Spatial match</a></td>
+<td>Match two datasets on how their shapes relate, such as points inside areas</td>
+</tr>
+<tr>
+<td><a href="#find-nearest">Find nearest</a></td>
+<td>Find the closest rows of a second dataset for every row of the first</td>
+</tr>
+<tr>
+<td><a href="#generalize">Generalize</a></td>
+<td>Draw lines and polygons with fewer points</td>
+</tr>
+<tr>
+<td><a href="#spatial-process">Spatial process</a></td>
+<td>Combine, intersect or cut the polygons in two columns, row by row</td>
+</tr>
+<tr>
+<td><a href="#build-shapes">Build shapes</a></td>
+<td>Turn the points of several rows into a polygon or a line per group</td>
+</tr>
+<tr>
+<td><a href="#make-grid">Make grid</a></td>
+<td>Lay a grid of square cells over shapes, one row per cell</td>
+</tr>
+</tbody>
+</table>
+<div class="admonition info">
+<p class="admonition-title">Availability</p>
+<p>The desktop app and the Docker images include the Spatial nodes. A pip install needs the <code>geo</code> extra: <code>pip install "flowfile[geo]"</code>. The browser-only <a href="../../deployment/lite.html">Flowfile Lite</a> build does not include them.</p>
+</div>
+<h2 id="the-pipeline-shape">The pipeline shape</h2>
+<p>A typical spatial flow assigns locations to areas, here customers to stores:</p>
+<p><img alt="Four small maps, one per step. Create points turns coordinates into dots for stores and customers. Buffer draws an area around each store. Spatial match splits the customers into those inside an area and those outside every area. Find nearest links each customer outside to the closest store." src="../../../assets/images/concepts/spatial-nodes.svg" /></p>
+<ul>
+<li><strong>Create points</strong> turns the coordinates of the stores and of the customers into points.</li>
+<li><strong>Buffer</strong> draws a service area around each store.</li>
+<li><strong>Spatial match</strong> splits the customers into those inside a service area and those outside all of them.</li>
+<li><strong>Find nearest</strong> assigns the customers outside every area to the closest store.</li>
+</ul>
+<p>The <strong>Store Service Areas</strong> template (<strong>Help &amp; more → Templates</strong>) contains this flow with sample data, and also uses Spatial info and Distance.</p>
+<h2 id="geometry-columns">Geometry columns</h2>
+<p>Spatial nodes read and write <strong>geometry columns</strong>. A geometry column holds one shape per row: a point, a line or a polygon. The data preview shows shapes as text, with the x coordinate first: <code>POINT(4.9 52.37)</code>.</p>
+<p>Create points makes a geometry column from two number columns. Every other Spatial node needs a geometry column as input. Shapes stored as text have to be <a href="#shapes-stored-as-text">converted</a> first.</p>
+<h2 id="coordinate-systems">Coordinate systems</h2>
+<p>A geometry column records which coordinate system its numbers are in, as an EPSG code. There are two kinds:</p>
+<ul>
+<li>A <strong>geographic</strong> system stores longitude and latitude in degrees.</li>
+<li>A <strong>projected</strong> system stores positions on a flat map of one region, usually in metres.</li>
+</ul>
+<p>The settings list these systems, and any other EPSG code can be typed. <a href="https://epsg.io">epsg.io</a> lists the codes per country.</p>
+<table>
+<thead>
+<tr>
+<th>Code</th>
+<th>System</th>
+<th>Unit</th>
+<th>Use for</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>EPSG:4326</code></td>
+<td>WGS 84</td>
+<td>Degrees</td>
+<td>Longitude and latitude. The default.</td>
+</tr>
+<tr>
+<td><code>EPSG:28992</code></td>
+<td>RD New</td>
+<td>Metres</td>
+<td>The Netherlands</td>
+</tr>
+<tr>
+<td><code>EPSG:27700</code></td>
+<td>British National Grid</td>
+<td>Metres</td>
+<td>Great Britain</td>
+</tr>
+<tr>
+<td><code>EPSG:25832</code></td>
+<td>ETRS89 / UTM 32N</td>
+<td>Metres</td>
+<td>Central Europe, between 6° and 12° east</td>
+</tr>
+<tr>
+<td><code>EPSG:3857</code></td>
+<td>Web Mercator</td>
+<td>Metres</td>
+<td>Web map backgrounds. Its metres are stretched away from the equator, so a distance in <strong>Coordinate system units</strong> is not a distance over the ground.</td>
+</tr>
+</tbody>
+</table>
+<p>Nodes that compare or combine two geometry columns need both in the same coordinate system.</p>
+<h2 id="units">Units</h2>
+<p>Buffer, Spatial info, Distance, Find nearest, Generalize and Make grid have a <strong>Unit</strong> setting:</p>
+<table>
+<thead>
+<tr>
+<th>Unit</th>
+<th>How it is measured</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>Metres</strong>, <strong>Kilometres</strong>, <strong>Miles</strong>, <strong>Feet</strong></td>
+<td>Over the ground, in every coordinate system. The geometry column has to name its coordinate system.</td>
+</tr>
+<tr>
+<td><strong>Coordinate system units</strong></td>
+<td>Flat, in the unit of the geometry column's own system. In <code>EPSG:28992</code> that is metres. In a geographic system it is degrees, which only Buffer, Generalize and Make grid accept.</td>
+</tr>
+</tbody>
+</table>
+<p>An area is in the unit squared, such as square kilometres.</p>
+<p>Measurements over the ground follow the shape of the earth and ignore heights. They have these limits:</p>
+<table>
+<thead>
+<tr>
+<th>Case</th>
+<th>Accuracy</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Buffer around a point</td>
+<td>Within 0.05% of the distance, up to 100 km and latitude 65.</td>
+</tr>
+<tr>
+<td>Buffer, Generalize or Make grid on a tall shape</td>
+<td>The shape is measured at its middle latitude. At latitude 52, the distance or the side of a cell is 1% off at the north and south ends of a shape 100 km tall, and 3% off for one 300 km tall. For a country 8° tall, such as mainland France, it is up to 8% off. Buffer and Generalize measure each part of a multi-part shape at its own latitude. A grid uses one latitude for everything it covers.</td>
+</tr>
+<tr>
+<td>Distance or Find nearest to a line or polygon</td>
+<td>Within 0.02% up to 125 km and latitude 65. Longer distances come out too long: at latitude 52 by 0.5% at 1,000 km, 2% at 2,000 km and more than 10% at 3,750 km. Find nearest can then rank the wrong shape first. Between two points every distance is exact.</td>
+</tr>
+<tr>
+<td>Area of a cut polygon</td>
+<td>Spatial process and Make grid cut along straight lines in the coordinate system, and Spatial info measures along the shortest path over the ground. The parts of a polygon with long edges can add up to a slightly different area: 0.2% for a triangle with sides of 35 to 58 km.</td>
+</tr>
+<tr>
+<td>Buffer across the 180° meridian or close to a pole</td>
+<td>Not supported: the run stops with a message. Close means that the distance is more than a fifth of the way to the pole.</td>
+</tr>
+<tr>
+<td>Other nodes, for shapes across the 180° meridian or a pole</td>
+<td>Not supported. The result can be wrong without an error. The distance between two points is correct there.</td>
+</tr>
+</tbody>
+</table>
+<h2 id="create-points"><img alt="Create points" height="44" src="../../../assets/images/nodes/geo_create_points.svg" width="44" /> Create points</h2>
+<p>Adds a point column made from two number columns.</p>
+<p><strong>Settings</strong></p>
+<table>
+<thead>
+<tr>
+<th>Setting</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>X column</strong></td>
+<td>The longitude, or the easting in a projected system.</td>
+</tr>
+<tr>
+<td><strong>Y column</strong></td>
+<td>The latitude, or the northing in a projected system.</td>
+</tr>
+<tr>
+<td><strong>Coordinate system</strong></td>
+<td>The system the two columns are in. Default <code>EPSG:4326</code>. It describes the numbers and does not convert them. Without one, the other nodes can only measure in <strong>Coordinate system units</strong>.</td>
+</tr>
+<tr>
+<td><strong>Output column</strong></td>
+<td>Name of the new column. Default <code>point</code>.</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Output.</strong> The input with the point column added. A row with an empty coordinate gets an empty point.</p>
+<p><strong>Example.</strong> Three customers, with <strong>X column</strong> <code>lon</code>, <strong>Y column</strong> <code>lat</code> and <strong>Output column</strong> <code>customer_point</code>:</p>
+<table>
+<thead>
+<tr>
+<th>customer</th>
+<th style="text-align: right;">lon</th>
+<th style="text-align: right;">lat</th>
+<th>customer_point</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>C1</td>
+<td style="text-align: right;">4.9</td>
+<td style="text-align: right;">52.37</td>
+<td><code>POINT(4.9 52.37)</code></td>
+</tr>
+<tr>
+<td>C2</td>
+<td style="text-align: right;">5.12</td>
+<td style="text-align: right;">52.09</td>
+<td><code>POINT(5.12 52.09)</code></td>
+</tr>
+<tr>
+<td>C3</td>
+<td style="text-align: right;">4.48</td>
+<td style="text-align: right;">51.92</td>
+<td><code>POINT(4.48 51.92)</code></td>
+</tr>
+</tbody>
+</table>
+<p>The examples below use these customers and two stores, whose points are in <code>store_point</code>: Hilversum at <code>POINT(5.17 52.22)</code> and Delft at <code>POINT(4.36 52.01)</code>.</p>
+<h2 id="buffer"><img alt="Buffer" height="44" src="../../../assets/images/nodes/geo_buffer.svg" width="44" /> Buffer</h2>
+<p>Adds a polygon that reaches a set distance around each shape. Around a point it is a circle, such as the area a store serves.</p>
+<p><strong>Settings</strong></p>
+<table>
+<thead>
+<tr>
+<th>Setting</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>Geometry column</strong></td>
+<td>The shape to draw around.</td>
+</tr>
+<tr>
+<td><strong>Distance</strong></td>
+<td>How far the polygon reaches, in the unit below. Default <code>1</code>. A negative distance shrinks a polygon.</td>
+</tr>
+<tr>
+<td><strong>Unit</strong></td>
+<td>The <a href="#units">unit</a> of the distance. Default <strong>Metres</strong>.</td>
+</tr>
+<tr>
+<td><strong>Measure in</strong></td>
+<td>Optional, shown for <strong>Coordinate system units</strong> only. Another coordinate system to measure the distance in.</td>
+</tr>
+<tr>
+<td><strong>Output column</strong></td>
+<td>Name of the new column. Default <code>buffer</code>.</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Output.</strong> The input with the polygon column added, in the coordinate system of the geometry column. A shape that a negative distance shrinks away completely gets an empty value.</p>
+<p><strong>Example.</strong> A service area of 20 km around each store, with <strong>Geometry column</strong> <code>store_point</code>, <strong>Distance</strong> <code>20</code>, <strong>Unit</strong> <strong>Kilometres</strong> and <strong>Output column</strong> <code>service_area</code>:</p>
+<table>
+<thead>
+<tr>
+<th>store</th>
+<th>store_point</th>
+<th>service_area</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Hilversum</td>
+<td><code>POINT(5.17 52.22)</code></td>
+<td><code>POLYGON((…))</code></td>
+</tr>
+<tr>
+<td>Delft</td>
+<td><code>POINT(4.36 52.01)</code></td>
+<td><code>POLYGON((…))</code></td>
+</tr>
+</tbody>
+</table>
+<h2 id="spatial-info"><img alt="Spatial info" height="44" src="../../../assets/images/nodes/geo_spatial_info.svg" width="44" /> Spatial info</h2>
+<p>Adds measurements of a shape as new columns.</p>
+<p><strong>Settings</strong></p>
+<table>
+<thead>
+<tr>
+<th>Setting</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>Geometry column</strong></td>
+<td>The shape to measure.</td>
+</tr>
+<tr>
+<td><strong>Add a column for</strong></td>
+<td>The measurements to add. <strong>Area</strong>, <strong>Length</strong> and <strong>Centroid</strong> are on by default.</td>
+</tr>
+<tr>
+<td><strong>Unit</strong></td>
+<td>The <a href="#units">unit</a> of the length. The area is in this unit squared. Default <strong>Metres</strong>.</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Output.</strong> The input with one column per measurement, named after the geometry column:</p>
+<table>
+<thead>
+<tr>
+<th>Measurement</th>
+<th>Column</th>
+<th>Value</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>Area</strong></td>
+<td><code>&lt;geometry&gt;_area</code></td>
+<td>Surface of a polygon, <code>0</code> for points and lines.</td>
+</tr>
+<tr>
+<td><strong>Length</strong></td>
+<td><code>&lt;geometry&gt;_length</code></td>
+<td>Length of a line or of a polygon's outer edge, <code>0</code> for points.</td>
+</tr>
+<tr>
+<td><strong>Centroid</strong></td>
+<td><code>&lt;geometry&gt;_centroid</code></td>
+<td>Centre of the shape, as a point.</td>
+</tr>
+<tr>
+<td><strong>Bounding box</strong></td>
+<td><code>&lt;geometry&gt;_bounding_box</code></td>
+<td>Smallest upright rectangle around the shape, as a polygon.</td>
+</tr>
+<tr>
+<td><strong>Point count</strong></td>
+<td><code>&lt;geometry&gt;_point_count</code></td>
+<td>Number of points that make up the shape.</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Example.</strong> The service areas, with <strong>Area</strong> and <strong>Length</strong> on and <strong>Unit</strong> <strong>Kilometres</strong> (rounded):</p>
+<table>
+<thead>
+<tr>
+<th>store</th>
+<th style="text-align: right;">service_area_area</th>
+<th style="text-align: right;">service_area_length</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Hilversum</td>
+<td style="text-align: right;">1,256.6</td>
+<td style="text-align: right;">125.7</td>
+</tr>
+<tr>
+<td>Delft</td>
+<td style="text-align: right;">1,256.6</td>
+<td style="text-align: right;">125.7</td>
+</tr>
+</tbody>
+</table>
+<h2 id="distance"><img alt="Distance" height="44" src="../../../assets/images/nodes/geo_distance.svg" width="44" /> Distance</h2>
+<p>Adds the straight-line distance between two shapes in the same row. For lines and polygons this is the distance between their closest points, and <code>0</code> when they overlap.</p>
+<p><strong>Settings</strong></p>
+<table>
+<thead>
+<tr>
+<th>Setting</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>From column</strong></td>
+<td>The first geometry column.</td>
+</tr>
+<tr>
+<td><strong>To column</strong></td>
+<td>The second geometry column.</td>
+</tr>
+<tr>
+<td><strong>Unit</strong></td>
+<td>The <a href="#units">unit</a> of the distance. Default <strong>Metres</strong>.</td>
+</tr>
+<tr>
+<td><strong>Output column</strong></td>
+<td>Name of the new column. Default <code>distance</code>.</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Output.</strong> The input with the distance column added.</p>
+<p><strong>Example.</strong> Customers with their assigned store, with <strong>From column</strong> <code>customer_point</code>, <strong>To column</strong> <code>store_point</code> and <strong>Unit</strong> <strong>Kilometres</strong> (rounded):</p>
+<table>
+<thead>
+<tr>
+<th>customer</th>
+<th>customer_point</th>
+<th>store_point</th>
+<th style="text-align: right;">distance</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>C2</td>
+<td><code>POINT(5.12 52.09)</code></td>
+<td><code>POINT(5.17 52.22)</code></td>
+<td style="text-align: right;">14.9</td>
+</tr>
+<tr>
+<td>C3</td>
+<td><code>POINT(4.48 51.92)</code></td>
+<td><code>POINT(4.36 52.01)</code></td>
+<td style="text-align: right;">13.0</td>
+</tr>
+</tbody>
+</table>
+<h2 id="spatial-match"><img alt="Spatial match" height="44" src="../../../assets/images/nodes/geo_spatial_match.svg" width="44" /> Spatial match</h2>
+<p>Joins two inputs on how their shapes relate, such as customers inside a service area. The first input, <strong>Target</strong>, holds the rows to match. The second, <strong>Universe</strong>, holds the shapes to match them against.</p>
+<p><strong>Settings</strong></p>
+<table>
+<thead>
+<tr>
+<th>Setting</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>Target geometry</strong></td>
+<td>The geometry column of the first input.</td>
+</tr>
+<tr>
+<td><strong>Relation</strong></td>
+<td>How the shapes must relate. See the table below. Default <strong>intersects</strong>.</td>
+</tr>
+<tr>
+<td><strong>Universe geometry</strong></td>
+<td>The geometry column of the second input.</td>
+</tr>
+</tbody>
+</table>
+<table>
+<thead>
+<tr>
+<th>Relation</th>
+<th>Matches when</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>intersects</strong></td>
+<td>The two shapes share at least one point.</td>
+</tr>
+<tr>
+<td><strong>contains</strong></td>
+<td>The universe shape lies inside the target shape.</td>
+</tr>
+<tr>
+<td><strong>is within</strong></td>
+<td>The target shape lies inside the universe shape. A point on the border does not match.</td>
+</tr>
+<tr>
+<td><strong>touches</strong></td>
+<td>The two shapes share a border but do not overlap.</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Output.</strong> Two outputs:</p>
+<ul>
+<li><strong>matched</strong>: one row per matching pair, with the target's columns followed by the universe's. A target row that matches several universe rows appears once for each. A universe column whose name the target also has gets the suffix <code>_right</code>.</li>
+<li><strong>unmatched</strong>: the target rows without a match, including those without a shape.</li>
+</ul>
+<p><strong>Example.</strong> Customers inside a service area, with <strong>Target geometry</strong> <code>customer_point</code>, <strong>Relation</strong> <strong>is within</strong> and <strong>Universe geometry</strong> <code>service_area</code>:</p>
+<div class="tabbed-set tabbed-alternate" data-tabs="1:2"><input checked="checked" id="__tabbed_1_1" name="__tabbed_1" type="radio" /><input id="__tabbed_1_2" name="__tabbed_1" type="radio" /><div class="tabbed-labels"><label for="__tabbed_1_1">matched</label><label for="__tabbed_1_2">unmatched</label></div>
+<div class="tabbed-content">
+<div class="tabbed-block">
+<table>
+<thead>
+<tr>
+<th>customer</th>
+<th>customer_point</th>
+<th>store</th>
+<th>service_area</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>C2</td>
+<td><code>POINT(5.12 52.09)</code></td>
+<td>Hilversum</td>
+<td><code>POLYGON((…))</code></td>
+</tr>
+<tr>
+<td>C3</td>
+<td><code>POINT(4.48 51.92)</code></td>
+<td>Delft</td>
+<td><code>POLYGON((…))</code></td>
+</tr>
+</tbody>
+</table>
+</div>
+<div class="tabbed-block">
+<table>
+<thead>
+<tr>
+<th>customer</th>
+<th>customer_point</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>C1</td>
+<td><code>POINT(4.9 52.37)</code></td>
+</tr>
+</tbody>
+</table>
+</div>
+</div>
+</div>
+<h2 id="find-nearest"><img alt="Find nearest" height="44" src="../../../assets/images/nodes/geo_find_nearest.svg" width="44" /> Find nearest</h2>
+<p>Finds the closest rows of the second input, <strong>Universe</strong>, for every row of the first, <strong>Target</strong>.</p>
+<p><strong>Settings</strong></p>
+<table>
+<thead>
+<tr>
+<th>Setting</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>Target geometry</strong></td>
+<td>The geometry column of the first input.</td>
+</tr>
+<tr>
+<td><strong>Universe geometry</strong></td>
+<td>The geometry column of the second input.</td>
+</tr>
+<tr>
+<td><strong>Number of matches</strong></td>
+<td>How many universe rows to keep per target row. Default <code>1</code>.</td>
+</tr>
+<tr>
+<td><strong>Maximum distance</strong></td>
+<td>Optional. Leaves out universe rows further away than this.</td>
+</tr>
+<tr>
+<td><strong>Unit</strong></td>
+<td>The <a href="#units">unit</a> of the maximum distance and of the distance column. Default <strong>Metres</strong>.</td>
+</tr>
+<tr>
+<td><strong>Distance column</strong></td>
+<td>Name of the distance column. Default <code>distance</code>.</td>
+</tr>
+<tr>
+<td><strong>Rank column</strong></td>
+<td>Name of the rank column, where <code>1</code> is the closest. Default <code>nearest_rank</code>.</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Output.</strong> Two outputs:</p>
+<ul>
+<li><strong>matched</strong>: one row per target row and match, with the target's columns, the universe's columns, the distance and the rank. A universe column whose name the target also has gets the suffix <code>_right</code>.</li>
+<li><strong>unmatched</strong>: the target rows with no universe row within the maximum distance, and those without a shape.</li>
+</ul>
+<p>Every target row is compared with every universe row, so the node is slow on two large inputs. <strong>Maximum distance</strong> does not make it faster; <a href="transform.html#filter-data">filter</a> the inputs instead. Using both outputs can compare them twice.</p>
+<p><strong>Example.</strong> The closest store within 20 km of each customer, with <strong>Target geometry</strong> <code>customer_point</code>, <strong>Universe geometry</strong> <code>store_point</code>, <strong>Maximum distance</strong> <code>20</code> and <strong>Unit</strong> <strong>Kilometres</strong> (rounded):</p>
+<div class="tabbed-set tabbed-alternate" data-tabs="2:2"><input checked="checked" id="__tabbed_2_1" name="__tabbed_2" type="radio" /><input id="__tabbed_2_2" name="__tabbed_2" type="radio" /><div class="tabbed-labels"><label for="__tabbed_2_1">matched</label><label for="__tabbed_2_2">unmatched</label></div>
+<div class="tabbed-content">
+<div class="tabbed-block">
+<table>
+<thead>
+<tr>
+<th>customer</th>
+<th>customer_point</th>
+<th>store</th>
+<th>store_point</th>
+<th style="text-align: right;">distance</th>
+<th style="text-align: right;">nearest_rank</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>C2</td>
+<td><code>POINT(5.12 52.09)</code></td>
+<td>Hilversum</td>
+<td><code>POINT(5.17 52.22)</code></td>
+<td style="text-align: right;">14.9</td>
+<td style="text-align: right;">1</td>
+</tr>
+<tr>
+<td>C3</td>
+<td><code>POINT(4.48 51.92)</code></td>
+<td>Delft</td>
+<td><code>POINT(4.36 52.01)</code></td>
+<td style="text-align: right;">13.0</td>
+<td style="text-align: right;">1</td>
+</tr>
+</tbody>
+</table>
+</div>
+<div class="tabbed-block">
+<table>
+<thead>
+<tr>
+<th>customer</th>
+<th>customer_point</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>C1</td>
+<td><code>POINT(4.9 52.37)</code></td>
+</tr>
+</tbody>
+</table>
+</div>
+</div>
+</div>
+<p>Without a maximum distance, C1 matches Hilversum at 24.9 km.</p>
+<h2 id="generalize"><img alt="Generalize" height="44" src="../../../assets/images/nodes/geo_generalize.svg" width="44" /> Generalize</h2>
+<p>Draws lines and polygons with fewer points, so that detailed borders take less space and draw faster.</p>
+<p><strong>Settings</strong></p>
+<table>
+<thead>
+<tr>
+<th>Setting</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>Geometry column</strong></td>
+<td>The lines or polygons to draw again. Points come back unchanged.</td>
+</tr>
+<tr>
+<td><strong>Distance</strong></td>
+<td>How far the new outline may be from the points that are left out. Default <code>100</code>.</td>
+</tr>
+<tr>
+<td><strong>Unit</strong></td>
+<td>The <a href="#units">unit</a> of the distance. Default <strong>Metres</strong>.</td>
+</tr>
+<tr>
+<td><strong>Keep small parts</strong></td>
+<td>Off by default: a small polygon, part or hole disappears. That happens up to about twice the distance across.</td>
+</tr>
+<tr>
+<td><strong>Output column</strong></td>
+<td>Name of the new column. Default <code>generalized</code>.</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Output.</strong> The input with the new shape added, in the coordinate system of the geometry column. A shape that disappears completely gets an empty value.</p>
+<p>Every row is drawn by itself. Two regions that share a border can end up with a small gap or overlap between them.</p>
+<p><strong>Example.</strong> The service areas of the Buffer example, with <strong>Geometry column</strong> <code>service_area</code>, <strong>Distance</strong> <code>100</code> and <strong>Unit</strong> <strong>Metres</strong>. Spatial info counted the points and measured the areas in square kilometres (rounded):</p>
+<table>
+<thead>
+<tr>
+<th>store</th>
+<th style="text-align: right;">points before</th>
+<th style="text-align: right;">points after</th>
+<th style="text-align: right;">area before</th>
+<th style="text-align: right;">area after</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Hilversum</td>
+<td style="text-align: right;">100</td>
+<td style="text-align: right;">36</td>
+<td style="text-align: right;">1,256.6</td>
+<td style="text-align: right;">1,250.7</td>
+</tr>
+<tr>
+<td>Delft</td>
+<td style="text-align: right;">100</td>
+<td style="text-align: right;">36</td>
+<td style="text-align: right;">1,256.6</td>
+<td style="text-align: right;">1,250.7</td>
+</tr>
+</tbody>
+</table>
+<h2 id="spatial-process"><img alt="Spatial process" height="44" src="../../../assets/images/nodes/geo_spatial_process.svg" width="44" /> Spatial process</h2>
+<p>Makes one shape out of the polygons in two columns of the same row, such as the area that two stores both serve. To bring the polygons of two datasets together in a row, use <a href="#spatial-match">Spatial match</a> first.</p>
+<p><strong>Settings</strong></p>
+<table>
+<thead>
+<tr>
+<th>Setting</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>First column</strong></td>
+<td>The first polygon column.</td>
+</tr>
+<tr>
+<td><strong>Second column</strong></td>
+<td>The second polygon column, in the same coordinate system.</td>
+</tr>
+<tr>
+<td><strong>Action</strong></td>
+<td>What to make of the two. See the example below. Default <strong>Intersection</strong>.</td>
+</tr>
+<tr>
+<td><strong>Output column</strong></td>
+<td>Name of the new column. Default <code>processed</code>.</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Output.</strong> The input with the new shape added. The value is empty where no area is left.</p>
+<p>A missing polygon counts as no area: <strong>Combine</strong> then gives the other polygon, and <strong>Intersection</strong> nothing.</p>
+<p><strong>Example.</strong> One row holds a service area of 40 km around Hilversum as the first column and one around Delft as the second, each 5,026 square kilometres. The areas that each action leaves, in square kilometres (rounded):</p>
+<table>
+<thead>
+<tr>
+<th>Action</th>
+<th>Result</th>
+<th style="text-align: right;">Area</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>Combine</strong></td>
+<td>The area of both polygons together.</td>
+<td style="text-align: right;">9,338</td>
+</tr>
+<tr>
+<td><strong>Intersection</strong></td>
+<td>The area the two share.</td>
+<td style="text-align: right;">714</td>
+</tr>
+<tr>
+<td><strong>Inverse intersection</strong></td>
+<td>The area only one of the two covers.</td>
+<td style="text-align: right;">8,624</td>
+</tr>
+<tr>
+<td><strong>First without second</strong></td>
+<td>The first polygon with the second cut out of it.</td>
+<td style="text-align: right;">4,312</td>
+</tr>
+<tr>
+<td><strong>Second without first</strong></td>
+<td>The second polygon with the first cut out of it.</td>
+<td style="text-align: right;">4,312</td>
+</tr>
+</tbody>
+</table>
+<h2 id="build-shapes"><img alt="Build shapes" height="44" src="../../../assets/images/nodes/geo_build_shapes.svg" width="44" /> Build shapes</h2>
+<p>Makes one polygon or line out of the points of several rows, such as the route along a list of stops.</p>
+<p><strong>Settings</strong></p>
+<table>
+<thead>
+<tr>
+<th>Setting</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>Point column</strong></td>
+<td>The points to use. A row without a point is left out.</td>
+</tr>
+<tr>
+<td><strong>Shape</strong></td>
+<td>What to draw. See the table below. Default <strong>Convex hull</strong>.</td>
+</tr>
+<tr>
+<td><strong>Order column</strong></td>
+<td>Shown for <strong>Polygon</strong> and <strong>Line</strong>, which need it. The points are joined from its lowest value to its highest. A point without a value comes last.</td>
+</tr>
+<tr>
+<td><strong>Group columns</strong></td>
+<td>Optional. Makes one shape per combination of values. Without a group column, all rows make one shape.</td>
+</tr>
+<tr>
+<td><strong>Output column</strong></td>
+<td>Name of the new column. Default <code>shape</code>.</td>
+</tr>
+</tbody>
+</table>
+<table>
+<thead>
+<tr>
+<th>Shape</th>
+<th>What it draws</th>
+<th>Points needed</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>Convex hull</strong></td>
+<td>The smallest polygon without dents around all points.</td>
+<td>Three that are not on one line</td>
+</tr>
+<tr>
+<td><strong>Polygon</strong></td>
+<td>An outline from point to point, closed at the end.</td>
+<td>Three</td>
+</tr>
+<tr>
+<td><strong>Line</strong></td>
+<td>A line from point to point.</td>
+<td>Two</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Output.</strong> One row per group, with the group columns and the new shape only. A group with too few points gets an empty shape. The rows come in no fixed order.</p>
+<p><strong>Example.</strong> The three customers as stops on one route:</p>
+<table>
+<thead>
+<tr>
+<th>customer</th>
+<th>route</th>
+<th style="text-align: right;">stop</th>
+<th>customer_point</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>C1</td>
+<td>R1</td>
+<td style="text-align: right;">1</td>
+<td><code>POINT(4.9 52.37)</code></td>
+</tr>
+<tr>
+<td>C2</td>
+<td>R1</td>
+<td style="text-align: right;">2</td>
+<td><code>POINT(5.12 52.09)</code></td>
+</tr>
+<tr>
+<td>C3</td>
+<td>R1</td>
+<td style="text-align: right;">3</td>
+<td><code>POINT(4.48 51.92)</code></td>
+</tr>
+</tbody>
+</table>
+<p>With <strong>Point column</strong> <code>customer_point</code>, <strong>Shape</strong> <strong>Line</strong>, <strong>Order column</strong> <code>stop</code> and <strong>Group columns</strong> <code>route</code>:</p>
+<table>
+<thead>
+<tr>
+<th>route</th>
+<th>shape</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>R1</td>
+<td><code>LINESTRING(4.9 52.37, 5.12 52.09, 4.48 51.92)</code></td>
+</tr>
+</tbody>
+</table>
+<h2 id="make-grid"><img alt="Make grid" height="44" src="../../../assets/images/nodes/geo_make_grid.svg" width="44" /> Make grid</h2>
+<p>Lays a grid of square cells over shapes, with one row per cell. <a href="#spatial-match">Spatial match</a> and <a href="aggregate.html#group-by">Group by</a> can then count what lies in each cell.</p>
+<p><strong>Settings</strong></p>
+<table>
+<thead>
+<tr>
+<th>Setting</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>Geometry column</strong></td>
+<td>The shapes the grid covers.</td>
+</tr>
+<tr>
+<td><strong>Cell size</strong></td>
+<td>The length of a side of a cell. Default <code>1</code>.</td>
+</tr>
+<tr>
+<td><strong>Unit</strong></td>
+<td>The <a href="#units">unit</a> of the cell size. Default <strong>Kilometres</strong>.</td>
+</tr>
+<tr>
+<td><strong>Coverage</strong></td>
+<td><strong>One grid for all shapes</strong> fills the rectangle around all shapes together. <strong>One grid per shape</strong> gives every row a grid of its own, with only the cells that cover a part of its shape. Default <strong>One grid for all shapes</strong>.</td>
+</tr>
+<tr>
+<td><strong>Clip cells to the shape</strong></td>
+<td>Shown for <strong>One grid per shape</strong>, and for polygons only. Cuts the cells along the edge of the shape.</td>
+</tr>
+<tr>
+<td><strong>Cell name column</strong></td>
+<td>Name of the column with the cell's name. Default <code>grid_name</code>.</td>
+</tr>
+<tr>
+<td><strong>Cell column</strong></td>
+<td>Name of the column with the cell. Default <code>grid</code>.</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Output.</strong> One row per cell. A cell is named after its column and row in the grid, counted from the north-west corner: <code>Grid2_1</code> is the second cell of the top row.</p>
+<ul>
+<li><strong>One grid for all shapes</strong> gives the two new columns only.</li>
+<li><strong>One grid per shape</strong> repeats the columns of a row for each of its cells. A row without a shape is left out.</li>
+</ul>
+<p>A run makes at most 1,000,000 cells. With one grid per shape, every cell also carries a copy of its shape, so shapes with very many corner points reach a limit earlier: use <a href="#generalize">Generalize</a> on them first. Above a limit the run stops with a message. A grid ends at the 180° meridian, where its last cells are narrower. Empty shapes get no cells.</p>
+<p><strong>Example.</strong> The service areas of the Buffer example, with <strong>Geometry column</strong> <code>service_area</code>, <strong>Cell size</strong> <code>15</code> and <strong>One grid per shape</strong>. The result has nine rows per store. The first three of Hilversum:</p>
+<table>
+<thead>
+<tr>
+<th>store</th>
+<th>service_area</th>
+<th>grid_name</th>
+<th>grid</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Hilversum</td>
+<td><code>POLYGON((…))</code></td>
+<td>Grid1_1</td>
+<td><code>POLYGON((…))</code></td>
+</tr>
+<tr>
+<td>Hilversum</td>
+<td><code>POLYGON((…))</code></td>
+<td>Grid1_2</td>
+<td><code>POLYGON((…))</code></td>
+</tr>
+<tr>
+<td>Hilversum</td>
+<td><code>POLYGON((…))</code></td>
+<td>Grid1_3</td>
+<td><code>POLYGON((…))</code></td>
+</tr>
+</tbody>
+</table>
+<p>With <strong>Clip cells to the shape</strong> on, the nine cells add up to the service area of 1,256.6 square kilometres. With <strong>One grid for all shapes</strong>, the result is 35 cells over the rectangle around both areas.</p>
+<h2 id="map-view">Map view</h2>
+<p>The data preview can draw a result on a map. Run the flow in <strong>Development</strong> <a href="../building-flows.html#flow-settings">mode</a>, select a node whose result has a geometry column, and switch <strong>View</strong> from <strong>Table</strong> to <strong>Map</strong>. The map is not available in Performance mode.</p>
+<p>Each geometry column is a separate layer, which the buttons above the map show or hide. Hovering over a shape shows the other values of its row. The background map comes from OpenStreetMap and needs an internet connection.</p>
+<p>The map has these limits, and reports above the map what it left out:</p>
+<table>
+<thead>
+<tr>
+<th>Limit</th>
+<th>Behaviour</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Rows</td>
+<td>The first 1,000 rows, or fewer once the shapes hold 250,000 points together.</td>
+</tr>
+<tr>
+<td>Large shapes</td>
+<td>A shape with more than 20,000 points is drawn as its bounding box.</td>
+</tr>
+<tr>
+<td>Coordinate system</td>
+<td>Shapes are converted to longitude and latitude for display. A column that cannot be converted is not drawn.</td>
+</tr>
+<tr>
+<td>No coordinate system</td>
+<td>The numbers are read as longitude and latitude. Shapes outside that range are not drawn.</td>
+</tr>
+<tr>
+<td>Encoded shapes</td>
+<td>WKB columns, and WKT columns in a projected system, are not drawn.</td>
+</tr>
+</tbody>
+</table>
+<h2 id="shapes-stored-as-text">Shapes stored as text</h2>
+<p>Region borders and routes are often delivered as WKT, a text format: <code>POLYGON((4 52, 5 52, 5 53, 4 52))</code>. A <a href="transform.html#geometry">Polars code</a> node converts a WKT column, here <code>shape</code>, to a geometry column:</p>
+<div class="highlight"><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">add_area</span><span class="p">(</span><span class="n">regions</span><span class="p">:</span> <span class="n">pl</span><span class="o">.</span><span class="n">LazyFrame</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">pl</span><span class="o">.</span><span class="n">LazyFrame</span><span class="p">:</span>
+    <span class="k">return</span> <span class="n">regions</span><span class="o">.</span><span class="n">with_columns</span><span class="p">(</span>
+        <span class="n">area</span><span class="o">=</span><span class="n">geo</span><span class="o">.</span><span class="n">from_wkt</span><span class="p">(</span><span class="s1">'shape'</span><span class="p">,</span> <span class="n">geo</span><span class="o">.</span><span class="n">MultiPolygonXY</span><span class="p">,</span> <span class="n">crs</span><span class="o">=</span><span class="s1">'EPSG:4326'</span><span class="p">)</span>
+    <span class="p">)</span>
+</code></pre></div>
+<p>The second argument is the type of shape: <code>geo.PointXY</code>, <code>geo.LineStringXY</code>, or <code>geo.MultiPolygonXY</code> for both <code>POLYGON</code> and <code>MULTIPOLYGON</code> text. <code>crs</code> is the coordinate system the text is in.</p>
+<p><code>geo</code> is not available in Polars code on a multi-user server.</p>
+<h2 id="errors">Errors</h2>
+<table>
+<thead>
+<tr>
+<th>Message</th>
+<th>Cause</th>
+<th>Solution</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><em>No geometry column in the input</em></td>
+<td>The input has no geometry column.</td>
+<td>Add a <strong>Create points</strong> node before this one.</td>
+</tr>
+<tr>
+<td><em>"shape" holds String, not a geometry</em></td>
+<td>The column holds text or numbers.</td>
+<td>Use <strong>Create points</strong>, or <a href="#shapes-stored-as-text">convert the text</a>.</td>
+</tr>
+<tr>
+<td><em>"a" is in EPSG:4326 and "b" in EPSG:28992</em></td>
+<td>The two columns are in different coordinate systems.</td>
+<td>Convert one in a <a href="transform.html#geometry">Polars code</a> node: <code>input_df.with_columns(geo.to_crs('b', 'EPSG:4326'))</code>.</td>
+</tr>
+<tr>
+<td><em>"point" names no coordinate system</em></td>
+<td>The unit is metres, kilometres, miles or feet, or <strong>Measure in</strong> is set, but the geometry column has no coordinate system.</td>
+<td>Set <strong>Coordinate system</strong> in Create points, or measure in <strong>Coordinate system units</strong> with <strong>Measure in</strong> empty.</td>
+</tr>
+<tr>
+<td><em>"point" is in longitude and latitude, which has no unit of length</em></td>
+<td><strong>Unit</strong> is <strong>Coordinate system units</strong> on a geographic system.</td>
+<td>Choose metres, kilometres, miles or feet.</td>
+</tr>
+<tr>
+<td><em>(4.9, 95) lies outside the bounds of the CRS</em>, or <em>failed to reproject (4.9, 95)</em></td>
+<td>The numbers do not fit the coordinate system of the column, such as a latitude above 90.</td>
+<td>Set the right <strong>Coordinate system</strong> in Create points, or <a href="transform.html#filter-data">filter</a> the rows out.</td>
+</tr>
+<tr>
+<td><em>Spatial process works on polygons, and "point" holds point geometries</em>, or the same for Build shapes and points</td>
+<td>The column holds the wrong kind of shape.</td>
+<td>Choose a column with the right kind. A <a href="#buffer">Buffer</a> turns points and lines into polygons.</td>
+</tr>
+<tr>
+<td><em>Clipping a grid works on polygons</em></td>
+<td><strong>Clip cells to the shape</strong> is on for points or lines.</td>
+<td>Turn it off.</td>
+</tr>
+<tr>
+<td><em>Make grid would make 60537450 cells, more than 1000000</em></td>
+<td>The cells are too small for the area.</td>
+<td>Choose a larger <strong>Cell size</strong>, and check its <strong>Unit</strong>.</td>
+</tr>
+<tr>
+<td><em>Buffer cannot draw the zones of 2 rows</em></td>
+<td>The zones cross the 180° meridian or come too close to a pole.</td>
+<td><a href="transform.html#filter-data">Filter</a> those rows out. Or move the column to a coordinate system for that area in a <a href="transform.html#geometry">Polars code</a> node, such as <code>EPSG:3460</code> for Fiji, and set <strong>Unit</strong> to <strong>Coordinate system units</strong>.</td>
+</tr>
+<tr>
+<td><em>TopologyException: side location conflict</em>, or <em>a polygon that crosses itself has no clear area</em></td>
+<td>Spatial process or Make grid met a polygon that crosses itself, like a figure eight. It does not say which area it covers. Generalize gives no error and can leave out a part of such a polygon.</td>
+<td>Find these rows in a <a href="transform.html#geometry">Polars code</a> node, here for the column <code>area</code>: <code>input_df.filter(~geo.is_valid_ogc('area'))</code>.</td>
+</tr>
+<tr>
+<td><em>Find nearest cannot add the column "distance"</em></td>
+<td>An input already has a column with that name.</td>
+<td>Change <strong>Distance column</strong> or <strong>Rank column</strong>.</td>
+</tr>
+</tbody>
+</table>
+<hr />
+<p><a href="aggregate.html">← Aggregations</a> | <a href="ml.html">Next: Machine Learning →</a></p>
+
+
+
+
+
+
+
+
+
+
+
+
+                
+              </article>
+            </div>
+          
+          
+  <script>var tabs=__md_get("__tabs");if(Array.isArray(tabs))e:for(var set of document.querySelectorAll(".tabbed-set")){var labels=set.querySelector(".tabbed-labels");for(var tab of tabs)for(var label of labels.getElementsByTagName("label"))if(label.innerText.trim()===tab){var input=document.getElementById(label.htmlFor);input.checked=!0;continue e}}</script>
+
+<script>var target=document.getElementById(location.hash.slice(1));target&&target.name&&(target.checked=target.name.startsWith("__tabbed_"))</script>
+        </div>
+        
+          <button type="button" class="md-top md-icon" data-md-component="top" hidden>
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M13 20h-2V8l-5.5 5.5-1.42-1.42L12 4.16l7.92 7.92-1.42 1.42L13 8z"/></svg>
+  Back to top
+</button>
+        
+      </main>
+      
+        <footer class="md-footer">
+  
+    
+      
+      <nav class="md-footer__inner md-grid" aria-label="Footer" >
+        
+          
+          <a href="aggregate.html" class="md-footer__link md-footer__link--prev" aria-label="Previous: Aggregations">
+            <div class="md-footer__button md-icon">
+              
+              <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M20 11v2H8l5.5 5.5-1.42 1.42L4.16 12l7.92-7.92L13.5 5.5 8 11z"/></svg>
+            </div>
+            <div class="md-footer__title">
+              <span class="md-footer__direction">
+                Previous
+              </span>
+              <div class="md-ellipsis">
+                Aggregations
+              </div>
+            </div>
+          </a>
+        
+        
+          
+          <a href="ml.html" class="md-footer__link md-footer__link--next" aria-label="Next: Machine Learning">
+            <div class="md-footer__title">
+              <span class="md-footer__direction">
+                Next
+              </span>
+              <div class="md-ellipsis">
+                Machine Learning
+              </div>
+            </div>
+            <div class="md-footer__button md-icon">
+              
+              <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M4 11v2h12l-5.5 5.5 1.42 1.42L19.84 12l-7.92-7.92L10.5 5.5 16 11z"/></svg>
+            </div>
+          </a>
+        
+      </nav>
+    
+  
+  <div class="md-footer-meta md-typeset">
+    <div class="md-footer-meta__inner md-grid">
+      <div class="md-copyright">
+  
+    <div class="md-copyright__highlight">
+      Flowfile is MIT-licensed. Alteryx is a trademark of Alteryx, Inc.; KNIME is a trademark of KNIME AG. Flowfile is not affiliated with or endorsed by either.
+    </div>
+  
+  
+    Made with
+    <a href="https://squidfunk.github.io/mkdocs-material/" target="_blank" rel="noopener">
+      Material for MkDocs
+    </a>
+  
+</div>
+      
+    </div>
+  </div>
+</footer>
+      
+    </div>
+    <div class="md-dialog" data-md-component="dialog">
+      <div class="md-dialog__inner md-typeset"></div>
+    </div>
+    
+    
+    
+      
+      
+      <script id="__config" type="application/json">{"annotate": null, "base": "../../..", "features": ["navigation.tabs", "navigation.indexes", "navigation.prune", "navigation.tracking", "navigation.top", "navigation.footer", "toc.follow", "search.suggest", "search.highlight", "search.share", "content.code.copy", "content.tabs.link"], "search": "../../../assets/javascripts/workers/search.2c215733.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": null}</script>
+    
+    
+      <script src="../../../assets/javascripts/bundle.d7400e89.min.js"></script>
+      
+        <script src="../../../javascripts/formula-reference.js"></script>
+      
+    
+  </body>
+</html>
