@@ -688,6 +688,35 @@ export const useCatalogStore = defineStore("catalog", {
       walk(this.tree);
     },
 
+    /** Show a flow's new description wherever the flow is loaded, without replacing the tree. */
+    applyFlowDescription(flow: Pick<FlowRegistration, "id" | "description" | "summary">) {
+      const apply = (flows: FlowRegistration[]) => {
+        for (const row of flows) {
+          if (row.id !== flow.id) continue;
+          row.description = flow.description;
+          row.summary = flow.summary;
+        }
+      };
+      const walk = (nodes: NamespaceTree[]) => {
+        for (const node of nodes) {
+          apply(node.flows);
+          walk(node.children);
+        }
+      };
+      [this.allFlows, this.favorites, this.following].forEach(apply);
+      walk(this.tree);
+    },
+
+    /** A save may have copied the flow's description to its registration: read it again where it is loaded. */
+    async refreshFlowDescription(flowId: number) {
+      if (!this.allFlows.some((f) => f.id === flowId)) return;
+      try {
+        this.applyFlowDescription(await CatalogApi.getFlow(flowId));
+      } catch {
+        // The next load of the catalog brings it.
+      }
+    },
+
     async toggleTableFavorite(tableId: number) {
       const table = this.findTableInTree(tableId);
       if (!table) return;

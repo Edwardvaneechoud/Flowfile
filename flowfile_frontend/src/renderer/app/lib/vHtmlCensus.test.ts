@@ -16,6 +16,10 @@ const SINKS: Record<string, { renderer: string; via?: string }> = {
   "app/features/ai/AiAgentEvent.vue|thinkingHtml": { renderer: "renderSafeMarkdown" },
   "app/features/ai/AiDiffPreview.vue|renderedRationale": { renderer: "renderSafeMarkdown" },
   "app/features/ai/AiMessage.vue|renderedHtml": { renderer: "renderSafeMarkdown" },
+  "app/features/ai/code/CodeHelpBar.vue|saidHtml": { renderer: "renderSafeMarkdown" },
+  "app/components/flowDescription/FlowDescriptionEditor.vue|html": {
+    renderer: "renderSafeMarkdown",
+  },
   "app/components/nodes/node-types/elements/customNode/CustomNode.vue|introHtml": {
     renderer: "renderSafeMarkdown",
   },

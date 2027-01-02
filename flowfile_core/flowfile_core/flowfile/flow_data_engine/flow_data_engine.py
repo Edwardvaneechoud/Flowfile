@@ -2855,7 +2855,8 @@ class FlowDataEngine:
             return frame.slice(1) if settings.rename_mode == "first_row" else frame
 
         if settings.rename_mode == "first_row":
-            new_records = max(0, self.number_of_records - 1)
+            known = self.known_record_count()
+            new_records = -1 if known is None else max(0, known - 1)
             return FlowDataEngine(
                 renamed(self.data_frame), number_of_records=new_records, schema=_derived_schema(renamed, self)
             )

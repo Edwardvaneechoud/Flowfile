@@ -409,6 +409,30 @@ def test_a_flow_registered_from_a_json_path_stays_json(tmp_path):
         _delete_all(tag, [flow_uuid])
 
 
+def test_an_import_describes_the_registration(tmp_path):
+    """The imported file's description becomes the row's. A version that has none clears a copy of the text the
+    earlier file held, and leaves text that only the row ever held for the flow to take when it opens."""
+    tag = uuid.uuid4().hex[:6]
+    flow_uuid = _make_flow(tmp_path, f"described_{tag}", 880004)
+
+    def import_with(description):
+        data = yaml.safe_load(Path(_reg(flow_uuid).flow_path).read_text(encoding="utf-8"))
+        data["flow_uuid"] = flow_uuid
+        data["flowfile_settings"]["description"] = description
+        importer._import_flow(data, OWNER)
+        return _reg(flow_uuid).description
+
+    try:
+        with get_db_context() as db:
+            db.query(FlowRegistration).filter_by(flow_uuid=flow_uuid).one().description = "Older catalog text."
+            db.commit()
+        assert import_with(None) == "Older catalog text."
+        assert import_with("From the version.") == "From the version."
+        assert import_with(None) is None
+    finally:
+        _delete_all(tag, [flow_uuid])
+
+
 def test_an_imported_flow_renamed_and_moved_exports_its_new_name(tmp_path):
     tag = uuid.uuid4().hex[:6]
     root = tmp_path / "project"
@@ -481,6 +505,28 @@ def test_table_lineage_and_pointers_through_a_reload(tmp_path):
         assert _table_row(f"pointer_{tag}").file_path == kept_path
     finally:
         _delete_all(tag, [flow_uuid, snapshot.flow_uuid])
+
+
+def test_a_reload_never_moves_a_table_onto_another_tables_folder(tmp_path):
+    tag = uuid.uuid4().hex[:6]
+    root = tmp_path / "project"
+    common = {"owner_id": OWNER, "storage_format": "delta", "table_type": "physical"}
+    paths = {name: str(storage.catalog_tables_directory / f"{name}_{tag}") for name in ("mine", "taken", "free")}
+    _add(CatalogTable(name=f"mine_{tag}", file_path=paths["mine"], **common))
+    _add(CatalogTable(name=f"taken_{tag}", file_path=paths["taken"], **common))
+    try:
+        project_sync.init_project(str(root), "Folders", OWNER)
+        project_sync.close_project(OWNER)
+        (file,) = (root / "tables").glob(f"mine_{tag}*.table.yaml")
+        for pointed_at, expected in (("taken", "mine"), ("free", "free")):
+            entry = yaml.safe_load(file.read_text(encoding="utf-8"))
+            entry["pointer"] = {"type": "managed", "name": f"{pointed_at}_{tag}"}
+            file.write_text(yaml.safe_dump(entry), encoding="utf-8")
+            import_project(root, OWNER)
+            assert _table_row(f"mine_{tag}").file_path == paths[expected]
+            assert _table_row(f"taken_{tag}").file_path == paths["taken"]
+    finally:
+        _delete_all(tag, [])
 
 
 def test_a_notebook_follows_its_kernels_reminted_id(tmp_path):

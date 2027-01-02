@@ -1645,8 +1645,9 @@ def _delta_destination(
     """Where the worker's Delta operation writes, as its keyword arguments.
 
     A catalog table named by identity goes as ``table_id``, ``table_name`` and a ``storage_payload`` carrying the
-    catalog's ``base_uri`` beside the connection (``None`` for the worker's catalog tables directory), so no path
-    crosses and the worker resolves the table under its own root; any other write goes as its ``output_path``.
+    catalog's ``base_uri`` beside the connection (``None`` for the worker's catalog tables directory), so the worker
+    resolves the table under its own root. An existing local table's ``stored_at`` goes beside them as ``output_path``,
+    never to be written but to be compared. Any other write goes as its ``output_path``.
     ``ambient`` is ``_storage_payload``'s.
     """
     storage_payload = _storage_payload(write.connection, ambient=ambient)
@@ -1654,7 +1655,8 @@ def _delta_destination(
         return {"output_path": write.path, "storage_payload": storage_payload}
     if write.table.base_uri is not None:
         storage_payload = {"base_uri": write.table.base_uri, **(storage_payload or {})}
-    return {"table_id": write.table.table_id, "table_name": write.table.table_name, "storage_payload": storage_payload}
+    named = {"table_id": write.table.table_id, "table_name": write.table.table_name, "storage_payload": storage_payload}
+    return named if write.table.stored_at is None else {**named, "output_path": write.table.stored_at}
 
 
 _DELTA_OPS: dict[OperationKind, tuple[type, str, tuple[str, ...]]] = {

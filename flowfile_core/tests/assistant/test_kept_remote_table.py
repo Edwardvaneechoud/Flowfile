@@ -68,7 +68,8 @@ def test_a_chat_leaves_out_a_kept_table_whose_id_names_another_one_now(client, i
     sources = json.loads(response.text.split("event: done\ndata: ", 1)[1].split("\n", 1)[0])["sent"]["sources"]
     page = next(m for m in provider.seen if m.startswith("## On the page"))
     assert (f"Table {NAME}" in page) is reads and ("1 more item on the page left out" in page) is not reads
-    assert [s["name"] for s in sources if s["kind"] == "table"] == ([NAME] if reads else [])
+    named = [s["name"] for s in sources if s["kind"] == "table" and s["name"].endswith("trade.invoices")]
+    assert named == ([NAME] if reads else []), "tables other tests left in the catalog may be listed too"
     with get_db_context() as db:
         task = db.query(AssistantTask).filter_by(kind="chat").order_by(AssistantTask.id.desc()).first()
         assert json.loads(task.request_json)["page"]["refs"] == [{"kind": "table", "id": invoices}]

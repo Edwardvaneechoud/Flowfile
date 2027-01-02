@@ -1426,7 +1426,7 @@ const onConflictOverwrite = async () => {
 .ai-build-icon {
   margin-right: 4px;
   font-size: 15px;
-  color: var(--color-accent);
+  color: var(--color-ai-text);
 }
 /* Padding stacks on .catalog-detail's so the header lines up with the library page. */
 .dashboard-editor {

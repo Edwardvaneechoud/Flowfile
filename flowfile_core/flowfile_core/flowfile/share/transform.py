@@ -236,6 +236,8 @@ def build_share_envelope(flow) -> ShareTransformResult:
         warnings.append("This flow uses secondary output handles; those edges need an up-to-date browser app to load.")
     if raw["flowfile_settings"].get("parameters"):
         warnings.append("Flow parameters do not travel in the link; the browser runs the values as configured.")
+    if raw["flowfile_settings"].get("description"):
+        warnings.append("The flow's description travels in the link. Anyone with the link can read it.")
 
     envelope = {
         "v": ENVELOPE_VERSION,

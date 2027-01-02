@@ -35,9 +35,11 @@ on both sides: a rule on names, never a list of words). A table only named on a 
 full gets a source of its own from :meth:`CatalogBlock.mark_named`.
 
 The registered flows of this install the person may use are in the message too: a ``flows:`` line under each schema
-names them, within caps of their own, and up to a few that may fit the question are listed with their description,
-the tables they read and write and how their last run went (:func:`_fitting_flows`: a name holding words of the
-question first, then a flow that reads or writes a listed table, then one that reads or writes any, then the newest).
+names them, within caps of their own, and up to a few that may fit the question are listed with the summary of their
+description (its first paragraph, ``FlowRegistrationOut.summary``), the tables they read and write and how their last
+run went (:func:`_fitting_flows`: a name or summary holding words of the question first, then a flow that reads or
+writes a listed table, then one that reads or writes any, then the newest). A summary naming a kept-back column is
+neither sent nor allowed to move its flow.
 A flow's steps are not read: the catalog keeps a flow's registration, not its file. A reply names a flow by its name
 between backticks or quotes (:func:`names_flow`), which marks its source ``chosen``.
 
@@ -75,6 +77,7 @@ from flowfile_core.ai.context.page import (
     produced_views,
 )
 from flowfile_core.ai.data_rule import names_any, withheld_for
+from flowfile_core.schemas.flow_description import summary_source
 
 logger = logging.getLogger(__name__)
 
@@ -101,6 +104,8 @@ MAX_FLOW_NAME_CHARS = 1_500
 LOCAL_MAX_FLOW_NAMES_PER_SCHEMA = 6
 LOCAL_MAX_FLOW_NAME_CHARS = 400
 MIN_NAME_WORD = 3
+_ASKING_WORDS = frozenset({"flow", "workflow", "pipeline", "use", "question", "answer"})
+"""Words that ask for a flow and say nothing of its subject, folded; almost every summary holds some of them."""
 REMOTE_SECONDS = 3.0
 """How long a menu asked for from this install's own pages waits for a remote catalog's tree."""
 KEPT_BACK = "kept back from AI"
@@ -765,30 +770,42 @@ def _virtual_as_may_go(o: Offered, kept: Any) -> Offered:
     return replace(o, columns=listed, kept=o.kept + len(o.columns) - len(listed))
 
 
-def _fitting_flows(flows: list[Any], words: set[str], listed: set[int], cap: int) -> list[Any]:
-    """At most ``cap`` of ``flows`` for a question holding ``words``: a name holding its words first, the more the
-    earlier (:func:`_name_rank`), then a flow that reads or writes one of the ``listed`` tables, then one that reads
-    or writes any table, then the rest; the most recently changed first within each."""
+def _fitting_flows(
+    flows: list[Any], words: set[str], listed: set[int], cap: int, summaries: Mapping[int, str | None] | None = None
+) -> list[Any]:
+    """At most ``cap`` of ``flows`` for a question holding ``words``. The more of the words a flow's name and its
+    summary hold between them the earlier, on a tie the one whose name holds more (:func:`_name_rank`); then a flow
+    that reads or writes one of the ``listed`` tables, then one that reads or writes any table, then the rest; the
+    most recently changed first within each. ``summaries``: each summary as it may go, by flow id, so one kept from
+    AI moves nothing. The words that only ask for a flow (:data:`_ASKING_WORDS`) count when there are no others."""
+    summaries = summaries or {}
+    subject = words - _ASKING_WORDS or words
 
-    def rank(flow: Any) -> tuple[int, int, bool]:
-        named = _name_rank(flow.name, words)
-        if named[0]:
-            return (0, *named)
+    def rank(flow: Any) -> tuple[int, int, bool, int]:
+        text = f"{flow.name} {summaries.get(flow.id) or ''}"
+        held = subject.intersection(map(_folded, _NAME_BREAK.split(text)))
+        named, partly = _name_rank(flow.name, words) if held else (0, False)
         touched = {t.id for t in (*flow.tables_read, *flow.tables_produced)}
-        return (1 if touched & listed else 2 if touched else 3, 0, False)
+        return (-len(held), named, named < 0 and partly, 0 if touched & listed else 1 if touched else 2)
 
     newest = sorted(flows, key=lambda f: (f.updated_at, f.id), reverse=True)
     return sorted(newest, key=rank)[:cap]
 
 
-def _flow_lines(reader: _Reader, flow: Any, kept: Any) -> tuple[str, list[str]]:
-    """A registered flow as the catalog block lists it: its name as written, and its lines, the tables it reads and
-    writes each as the person reads them (:func:`flowfile_core.ai.context.page._named`)."""
+def _summary(flow: Any, kept: Any) -> str | None:
+    """A flow's summary as it may go. It is read as written too: the plain one has lost the underscores of a kept-back
+    ``__salary__``, taken for Markdown's."""
+    return _description(flow.summary, kept) if _description(summary_source(flow.description), kept) else None
+
+
+def _flow_lines(reader: _Reader, flow: Any, kept: Any, summary: str | None) -> tuple[str, list[str]]:
+    """A registered flow as the catalog block lists it: its name as written, and its lines, its ``summary`` and the
+    tables it reads and writes each as the person reads them (:func:`flowfile_core.ai.context.page._named`)."""
     name = one_line(_name(flow.name, kept), NAME_CHARS)
     where = reader.schema_path(flow.namespace_id)
     head = f'- "{name}"' + (f" in {where}" if where else "")
-    if description := _description(flow.description, kept):
-        head += f": {one_line(description, DESCRIPTION_CHARS)}"
+    if summary:
+        head += f": {summary}"
     return name, [
         head,
         f"  reads: {_named(reader, [t.id for t in flow.tables_read])}",
@@ -999,16 +1016,18 @@ def describe(
     whole = sum(1 for table_id in readable if withheld.whole_table(table_id))
     if whole:
         lines.append(f"{_plural(whole, 'more table')} {'is' if whole == 1 else 'are'} {KEPT_BACK} and not listed.")
-    fitting = _fitting_flows(flows, words, {o.table.id for o in offered}, LOCAL_MAX_FLOWS if local else MAX_FLOWS)
+    summaries = {flow.id: _summary(flow, overview.kept) for flow in flows}
+    most = LOCAL_MAX_FLOWS if local else MAX_FLOWS
+    fitting = _fitting_flows(flows, words, {o.table.id for o in offered}, most, summaries)
     if fitting:
         lines += [
             "",
-            f"Flows that may fit the question ({len(fitting)} of {len(flows)}: those whose name holds words of the "
-            "question first, then those that read or write the tables listed above, then the newest):",
+            f"Flows that may fit the question ({len(fitting)} of {len(flows)}: those whose name or description holds "
+            "words of the question first, then those that read or write the tables listed above, then the newest):",
         ]
     detailed_flows: set[int] = set()
     for flow in fitting:
-        name, flow_text = _flow_lines(reader, flow, overview.kept)
+        name, flow_text = _flow_lines(reader, flow, overview.kept, summaries[flow.id])
         lines += flow_text
         detailed_flows.add(flow.id)
         sources.append({**_source(name, "flow"), "offered": True, "id": flow.id})

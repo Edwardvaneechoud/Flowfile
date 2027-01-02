@@ -43,7 +43,7 @@ def test_inspect_prints_the_markdown_table(workflow: Path, capsys):
     out = capsys.readouterr().out
     assert "# Out Of Scope Tools" in out
     assert "| Tool | Key | Instances | Status | Reason | Message |" in out
-    assert "| Buffer | Buffer | 1 | out_of_scope | scope:spatial |" in out
+    assert "| Smooth | Smooth | 1 | out_of_scope | scope:spatial |" in out
     assert "| Message | Message | 1 | no_op | no_op |" in out
     assert "of the 2 tools Flowfile aims to convert, 50%" in out
     # --inspect writes nothing.
@@ -87,7 +87,7 @@ def test_a_directory_is_pooled_into_one_report(tmp_path: Path, capsys):
     out = capsys.readouterr().out
     assert "# corpus" in out
     assert "13 tools:" in out
-    assert "| Filter |" in out and "| Buffer |" in out
+    assert "| Filter |" in out and "| Smooth |" in out
 
 
 def test_without_inspect_a_flow_is_written_beside_the_source(workflow: Path, capsys):

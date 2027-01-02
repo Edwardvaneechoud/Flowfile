@@ -21,6 +21,7 @@ import yaml
 
 from flowfile_core.fileExplorer.funcs import _is_contained
 from flowfile_core.schemas.catalog_schema import NotebookCellModel
+from shared.documents import load_yaml
 from shared.storage_config import storage
 
 logger = logging.getLogger(__name__)
@@ -141,7 +142,7 @@ def read_notebook_cells(owner_id: int, notebook_uuid: str) -> list[NotebookCellM
         logger.warning("Notebook file missing for %s; returning empty cells", ctx)
         return []
     try:
-        raw = yaml.safe_load(path.read_text(encoding="utf-8"))
+        raw = load_yaml(path.read_text(encoding="utf-8"), "The notebook file")
     except (OSError, yaml.YAMLError) as exc:
         logger.warning("Failed to read notebook file for %s: %s", ctx, exc)
         return []

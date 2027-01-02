@@ -4,12 +4,13 @@
 // It also has Run, Add schedule, a schedule's Run now and Cancel; left out for it: what needs the flow's file here.
 import { defineComponent, h, inject, provide, type FunctionalComponent } from "vue";
 import { createPinia, setActivePinia } from "pinia";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { flow, ns } from "../../__fixtures__/catalogTree";
 import { element, mountIn, settle, text } from "../../__fixtures__/mount";
 import type { FlowRegistration, FlowSchedule } from "../../types";
 
 const api = vi.hoisted(() => ({
+  manages: true,
   updateSchedule: vi.fn(),
   getSchedules: vi.fn(),
   getSavePlaces: vi.fn(async () => [] as unknown[]),
@@ -20,7 +21,7 @@ vi.mock("../../services/setup.service", () => ({ default: { computes: () => true
 vi.mock("../../composables/useResourceSharing", () => ({
   useResourceSharing: () => ({
     canShare: () => true,
-    canManage: () => true,
+    canManage: () => api.manages,
     canManageGrants: () => true,
   }),
 }));
@@ -55,6 +56,19 @@ vi.mock("./components/ScheduleTable.vue", () => ({
 }));
 vi.mock("./ApiEndpointPanel.vue", () => ({
   default: { render: () => h("div", { "data-testid": "api-panel" }) },
+}));
+vi.mock("../../components/flowDescription/CatalogFlowDescription.vue", () => ({
+  default: {
+    props: ["flow", "editable"],
+    render() {
+      const self = this as any;
+      return h("div", {
+        "data-testid": "description",
+        "data-flow": self.flow.id,
+        "data-editable": String(self.editable),
+      });
+    },
+  },
 }));
 vi.mock("../../components/sharing/ShareDialog.vue", () => ({ default: { render: () => null } }));
 vi.mock("../../components/sharing/SharedBadge.vue", () => ({ default: { render: () => null } }));
@@ -157,6 +171,19 @@ describe("FlowDetailPanel", () => {
     expect(buttons(host)).toEqual(["Run Flow", "Favorite", "Share", "Delete"]);
     (host.querySelectorAll(".header-actions button")[1] as HTMLButtonElement).click();
     expect(favourited).toHaveBeenCalledWith(-201);
+  });
+
+  it("lets only a person who manages a local flow edit its description", async () => {
+    const editable = (host: HTMLElement) =>
+      host.querySelector("[data-testid='description']")?.getAttribute("data-editable");
+
+    expect(editable((await mount(flow({ id: 4 }))).host)).toBe("true");
+    expect(editable((await mount(hubFlow)).host)).toBe("false");
+    api.manages = false;
+    onTestFinished(() => {
+      api.manages = true;
+    });
+    expect(editable((await mount(flow({ id: 4 }))).host)).toBe("false");
   });
 
   it("pauses a hub flow's schedule through the schedule route a local one uses", async () => {

@@ -341,6 +341,8 @@ def test_identity_hook():
 
 BUILT_IN_A_SYNC = {
     "cross_join", "data_cleansing", "dynamic_rename", "explode_hierarchy", "filter", "flow_input", "formula", "gate",
+    "geo_buffer", "geo_build_shapes", "geo_create_points", "geo_distance", "geo_find_nearest", "geo_generalize",
+    "geo_make_grid", "geo_spatial_info", "geo_spatial_match", "geo_spatial_process",
     "graph_solver", "group_by", "join", "manual_input", "multi_field_formula", "record_count", "record_id", "sample",
     "select", "sort", "sql_query", "text_to_rows", "union", "unique", "unpivot", "wait_for", "window_functions",
 }  # fmt: skip

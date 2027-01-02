@@ -68,7 +68,7 @@ The brand gradient, declared identically in every post-redraw file that uses a g
 </linearGradient>
 ```
 
-Navy `#233588` is **ink**, not a gradient stop: titles, storage styling, dark accents. (The 4-stop cyan→navy gradient belongs to the landing page hero in `docs/index.html`; `extra.css` defines the four brand hexes as variables plus a 2-stop card-border gradient. Diagrams use the 3-stop version above.)
+Navy `#233588` is **ink**, not a gradient stop: titles, storage styling, dark accents. (The 4-stop cyan→navy gradient belonged to the old docs home, removed in 2026-12; `extra.css` defines the four brand hexes as variables plus a 2-stop card-border gradient. Diagrams use the 3-stop version above.)
 
 | Role | Values |
 |---|---|

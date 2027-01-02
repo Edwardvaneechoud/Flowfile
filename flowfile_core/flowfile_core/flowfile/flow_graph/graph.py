@@ -29,6 +29,7 @@ from flowfile_core.flowfile.flow_graph.builders.combine import CombineBuildersMi
 from flowfile_core.flowfile.flow_graph.builders.connectors import ConnectorBuildersMixin
 from flowfile_core.flowfile.flow_graph.builders.control import ControlBuildersMixin
 from flowfile_core.flowfile.flow_graph.builders.custom_nodes import CustomNodeBuildersMixin
+from flowfile_core.flowfile.flow_graph.builders.geospatial import GeospatialBuildersMixin
 from flowfile_core.flowfile.flow_graph.builders.io import (
     FileIoBuildersMixin,
 )
@@ -71,6 +72,7 @@ class FlowGraph(
     CanvasMixin,
     TransformBuildersMixin,
     CombineBuildersMixin,
+    GeospatialBuildersMixin,
     ControlBuildersMixin,
     CodeBuildersMixin,
     FileIoBuildersMixin,
@@ -204,6 +206,8 @@ class FlowGraph(
         self._session_user_id: int | None = None
         # Open merge conflicts (routes/flow_merge.py); saved with the flow, carried by the step that changed them.
         self.merge_conflicts: dict | None = None
+        # The file this flow held a description for: a None since then is an undone one (flow_description.py).
+        self._description_path: str | None = None
         self._node_observers: list[NodeObserver] = []
         # Off only on a graph `notebook_cells.seed_session` seeded, where cells re-place the seeded ports.
         self.unique_subflow_port_names = True

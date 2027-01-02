@@ -21,7 +21,7 @@ reading the file or running a read-only grep/ls; items I could not fully verify 
   `import litellm` **because all litellm imports are lazy**.
 - Package is large: ~30 route modules (`*_routes.py`: admin, agent, autocomplete, byok, chat,
   command_palette, cron, diff, docgen, generate, inline_action, intent_router, lineage,
-  local_model, node_codegen, run_failure, suggest_next_node) plus `agents/`, `providers/`,
+  local_model, code_help, run_failure, suggest_next_node) plus `agents/`, `providers/`,
   `tools/`, `context/`, `prompts/`, `local_model/`.
 
 ### Feature flag gate

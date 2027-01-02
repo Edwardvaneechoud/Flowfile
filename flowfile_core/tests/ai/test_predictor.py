@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import pytest
+
+from flowfile_core.ai.tools.classification import is_predictable_via_mirror
 from flowfile_core.ai.tools.predictor import (
     _resolve_upstream_schemas,
     collect_column_refs,
@@ -148,6 +151,115 @@ def test_mirror_isolation_does_not_mutate_real_graph() -> None:
     assert predicted is not None
     nodes_after = list(flow.nodes)
     assert [n.node_id for n in nodes_after] == [n.node_id for n in nodes_before]
+
+
+def _points_schema(name: str) -> list[FlowfileColumn]:
+    pytest.importorskip("geopolars")
+    flow = FlowGraph(flow_settings=_flow_settings(), name="points")
+    flow.add_manual_input(
+        input_schema.NodeManualInput(
+            flow_id=flow.flow_id, node_id=1, raw_data_format=input_schema.RawData.from_pylist([{"x": 4.9, "y": 52.3}])
+        )
+    )
+    flow.add_geo_create_points(
+        input_schema.NodeGeoCreatePoints(
+            flow_id=flow.flow_id,
+            node_id=2,
+            depending_on_id=1,
+            geo_create_points_input=transform_schema.GeoCreatePointsInput(
+                x_column="x", y_column="y", output_column_name=name
+            ),
+        )
+    )
+    add_connection(flow, input_schema.NodeConnection.create_from_simple_input(1, 2))
+    return flow.get_node(2).get_predicted_schema()
+
+
+_GEO_CASES = [
+    ("geo_create_points", transform_schema.GeoCreatePointsInput(x_column="x", y_column="y"), ["x", "y"], ["point"]),
+    ("geo_buffer", transform_schema.GeoBufferInput(geometry_column="p"), ["p"], ["buffer"]),
+    (
+        "geo_spatial_info",
+        transform_schema.GeoSpatialInfoInput(geometry_column="p"),
+        ["p"],
+        ["p_area", "p_length", "p_centroid"],
+    ),
+    ("geo_distance", transform_schema.GeoDistanceInput(from_column="p", to_column="p"), ["p"], ["distance"]),
+    (
+        "geo_spatial_match",
+        transform_schema.GeoSpatialMatchInput(target_column="p", universe_column="u"),
+        ["p", "u"],
+        ["x_right", "y_right", "u"],
+    ),
+    (
+        "geo_find_nearest",
+        transform_schema.GeoFindNearestInput(target_column="p", universe_column="u"),
+        ["p", "u"],
+        ["x_right", "y_right", "u", "distance", "nearest_rank"],
+    ),
+]
+
+
+@pytest.mark.parametrize(("node_type", "node_input", "refs", "added"), _GEO_CASES, ids=[c[0] for c in _GEO_CASES])
+def test_mirror_predicts_spatial_nodes(node_type, node_input, refs, added) -> None:
+    """The two-input ones predict from both upstreams, and the two-output one its first output."""
+    upstream = {1: _points_schema("p")}
+    two_inputs = "u" in refs
+    if two_inputs:
+        upstream[2] = _points_schema("u")
+    settings = schemas.NODE_TYPE_TO_SETTINGS_CLASS[node_type](flow_id=1, node_id=42, **{f"{node_type}_input": node_input})
+
+    predicted = predict_schema_via_mirror(node_type, settings, upstream, right_input_node_id=2 if two_inputs else None)
+
+    assert is_predictable_via_mirror(node_type)
+    assert [c.column_name for c in predicted] == ["x", "y", "p", *added]
+    assert collect_column_refs(node_type, settings) == refs
+
+
+_SHAPE_CASES = [
+    ("geo_generalize", transform_schema.GeoGeneralizeInput(geometry_column="z"), ["z"], "xypz", ["generalized"]),
+    (
+        "geo_spatial_process",
+        transform_schema.GeoSpatialProcessInput(first_column="z", second_column="z"),
+        ["z"],
+        "xypz",
+        ["processed"],
+    ),
+    ("geo_build_shapes", transform_schema.GeoBuildShapesInput(point_column="p"), ["p"], "", ["shape"]),
+    (
+        "geo_build_shapes",
+        transform_schema.GeoBuildShapesInput(
+            point_column="p", shape="line", group_columns=["y", "x"], order_column="rank"
+        ),
+        ["p", "y", "x", "rank"],
+        "yx",
+        ["shape"],
+    ),
+    ("geo_make_grid", transform_schema.GeoMakeGridInput(geometry_column="z"), ["z"], "", ["grid_name", "grid"]),
+    (
+        "geo_make_grid",
+        transform_schema.GeoMakeGridInput(geometry_column="z", per_shape=True, clip=True),
+        ["z"],
+        "xypz",
+        ["grid_name", "grid"],
+    ),
+]
+
+
+@pytest.mark.parametrize(("node_type", "node_input", "refs", "kept", "added"), _SHAPE_CASES)
+def test_mirror_predicts_the_spatial_nodes_that_make_shapes(node_type, node_input, refs, kept, added) -> None:
+    """Build shapes and a single grid leave most columns out; a list of columns and an optional one are both refs."""
+    zone = transform_schema.GeoBufferInput(geometry_column="p", output_column_name="z")
+    buffer = input_schema.NodeGeoBuffer(flow_id=1, node_id=41, geo_buffer_input=zone)
+    zones = predict_schema_via_mirror("geo_buffer", buffer, {1: _points_schema("p")})
+    zones = [*zones, FlowfileColumn.from_input("rank", "Int64")] if "rank" in refs else zones
+    settings = schemas.NODE_TYPE_TO_SETTINGS_CLASS[node_type](flow_id=1, node_id=42, **{f"{node_type}_input": node_input})
+
+    predicted = predict_schema_via_mirror(node_type, settings, {1: zones})
+
+    assert is_predictable_via_mirror(node_type)
+    assert [c.column_name for c in predicted] == [*kept, *added]
+    assert collect_column_refs(node_type, settings) == refs
 
 
 # tier handler #

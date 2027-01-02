@@ -51,6 +51,7 @@ from flowfile_frame.notebook import refuse
 from flowfile_frame.parameters import (
     Parameter,
     _as_parameter_string,
+    _description_text,
     _graph_of,
     _param_name,
     refuse_parameter_as_column,
@@ -343,6 +344,7 @@ def register_flow(
     name: str,
     schema: SchemaReference | None = None,
     overwrite: bool = False,
+    description: str | None = None,
 ) -> FlowRef:
     """Save a flow as a YAML file and register it in the catalog under ``name``; return its ``FlowRef``.
 
@@ -353,11 +355,15 @@ def register_flow(
     file and the catalog row when it is called. The graph is laid out first so it opens cleanly
     on the canvas, and afterwards lives at the registered file (``flow_settings.path``). Warns
     about custom node classes that are not installed.
+
+    ``description`` is set on the flow first, as ``ff.set_flow_description`` does; ``None`` leaves
+    the flow's own description alone, and a flow that never had one keeps what the catalog holds.
     """
     refuse("ff.register_flow")
     graph = _graph_of(flow_or_frame)
     if not name or not name.strip():
         raise NativeNodeError("register_flow needs a non-empty name")
+    text = None if description is None else _description_text(description)
     _warn_session_only_custom_nodes(graph, f"register_flow({name!r})")
     with get_db_context() as db:
         service = CatalogService(SQLAlchemyCatalogRepository(db))
@@ -370,6 +376,8 @@ def register_flow(
             namespace_id, _ = _resolve_namespace(schema)
         namespace_name = service.resolve_namespace_full_name(namespace_id)
         path = _registration_path(service, namespace_id, namespace_name, name, overwrite)
+    if text is not None:
+        graph.flow_settings.description = text
     graph.apply_layout()
     try:
         registration_id = register_python_editor_flow(

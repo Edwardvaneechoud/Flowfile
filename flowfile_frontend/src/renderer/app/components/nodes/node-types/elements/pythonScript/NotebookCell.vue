@@ -27,6 +27,19 @@
           <i class="fa-solid fa-play"></i>
         </button>
         <button
+          v-if="aiOffered"
+          type="button"
+          class="cell-ai-toggle"
+          :class="{ 'is-on': pres.aiOpen }"
+          :aria-pressed="pres.aiOpen"
+          title="Write, change or explain with AI"
+          aria-label="Write, change or explain with AI"
+          data-testid="nb-cell-ai"
+          @click="toggleAi"
+        >
+          <span class="material-icons" aria-hidden="true">auto_awesome</span>
+        </button>
+        <button
           :disabled="cellIndex === 0 || structuralDisabled"
           title="Move up"
           @click="emit('move-up')"
@@ -77,9 +90,20 @@
         <i class="fa-solid fa-chevron-right"></i> {{ collapsedCodeLabel }}
       </button>
 
+      <CellAiBar
+        v-if="aiOffered"
+        class="cell-ai"
+        :owner-id="ownerId"
+        :cell="cell"
+        :code-help="codeHelp!"
+        :untouched="cell.code === DEFAULT_PYTHON_SCRIPT_CODE"
+        @use="(code: string) => emit('update:code', code)"
+      />
+
       <!-- Output area: the hover-only toolbar cannot carry a badge, so it sits with the result. -->
       <CellStatusBadge class="cell-status-badge" :runtime="runtime" :has-output="!!cell.output" />
       <CellOutput v-if="cell.output" v-show="!pres.outputCollapsed" :output="cell.output" />
+      <CellAiFix v-if="aiOffered" class="cell-fix" :owner-id="ownerId" :cell="cell" />
       <button
         v-if="cell.output && pres.outputCollapsed"
         type="button"
@@ -103,6 +127,8 @@ import { Codemirror } from "vue-codemirror";
 import { EditorView } from "@codemirror/view";
 
 import CellActionMenu from "../../../../notebook/CellActionMenu.vue";
+import CellAiBar from "../../../../notebook/CellAiBar.vue";
+import CellAiFix from "../../../../notebook/CellAiFix.vue";
 import CellStatusBadge from "../../../../notebook/CellStatusBadge.vue";
 import {
   cellPresentation,
@@ -110,10 +136,13 @@ import {
   toggleOutputCollapsed,
 } from "../../../../notebook/cellPresentation";
 import { registerCellView, unregisterCellView } from "../../../../notebook/editorViews";
+import { useCellAi } from "../../../../notebook/useCellAi";
 import type { CellRuntime } from "../../../../notebook/notebookRuntimeState";
 import type { NotebookCell } from "../../../../../types/node.types";
 import { NO_LSP_CONTEXT } from "../../../../notebook/notebookExecutor";
+import type { CodeHelpContext } from "../../../../../features/ai/code/codeHelp";
 import CellOutput from "./CellOutput.vue";
+import { DEFAULT_PYTHON_SCRIPT_CODE } from "./utils";
 import type { LspContext } from "./lspCompletionSource";
 import { buildNotebookEditorExtensions } from "./notebookEditor";
 import type { UpstreamColumn } from "./useUpstreamColumns";
@@ -138,6 +167,8 @@ interface Props {
   priorCellCodes?: string[];
   /** Cells before this one with their ids, so column inference can date each assignment. */
   priorCells?: { id: string; code: string }[];
+  /** What the AI is told about this cell and the ones around it; without it the cell offers no AI. */
+  codeHelp?: () => CodeHelpContext | Promise<CodeHelpContext>;
   /** Resolved per request, so the executor's current kernel is what Jedi sees. */
   lspContext?: () => LspContext;
 }
@@ -205,6 +236,12 @@ const cellExtensions = [
     if (u.focusChanged && u.view.hasFocus) emit("focus");
   }),
 ];
+
+const { aiOffered, toggleAi } = useCellAi(() => ({
+  ownerId: props.ownerId,
+  cellId: props.cell.id,
+  offered: !!props.codeHelp,
+}));
 
 let view: EditorView | null = null;
 let viewOwnerId: string | null = null;
@@ -283,6 +320,7 @@ onBeforeUnmount(() => {
 .cell-content {
   flex: 1;
   min-width: 0;
+  padding-right: 8px;
 }
 
 .cell-toolbar {
@@ -369,6 +407,28 @@ onBeforeUnmount(() => {
 
 .cell-status-badge {
   margin: 0.15rem 0 0.15rem 0.25rem;
+}
+
+.cell-ai {
+  margin: var(--spacing-2) 0;
+}
+
+.cell-toolbar .material-icons {
+  font-size: 13px;
+}
+
+.cell-toolbar .cell-ai-toggle {
+  color: var(--color-ai-text);
+}
+
+.cell-toolbar .cell-ai-toggle.is-on,
+.cell-toolbar .cell-ai-toggle:hover:not(:disabled) {
+  background: var(--color-ai-subtle-hover);
+  color: var(--color-ai-text);
+}
+
+.cell-fix {
+  margin: 4px 0;
 }
 
 .cell-executing {

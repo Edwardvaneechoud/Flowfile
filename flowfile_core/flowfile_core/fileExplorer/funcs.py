@@ -150,7 +150,7 @@ class SecureFileExplorer:
         Args:
             start_path: Initial directory to start in
             sandbox_root: Root directory that user cannot escape from.
-                         If None, the filesystem roots bound it (``_local_filesystem_roots``).
+                         If None, the filesystem roots bound it (``local_filesystem_roots``).
             use_relative_paths: If True, FileInfo will contain relative paths;
                                if False (default), contains absolute paths
             excluded: Folders inside the sandbox that are neither listed nor entered, symlinks resolved.
@@ -170,7 +170,7 @@ class SecureFileExplorer:
 
     def _contain(self, candidate: str) -> str | None:
         """*candidate* resolved, when it lies in the sandbox, or in a filesystem root when there is none."""
-        roots = [self.sandbox_root] if self.sandbox_root is not None else _local_filesystem_roots()
+        roots = [self.sandbox_root] if self.sandbox_root is not None else local_filesystem_roots()
         for root in roots:
             contained = contained_path(root, candidate)
             if contained is not None:
@@ -458,7 +458,7 @@ def _is_contained(base: str, candidate: str) -> bool:
     return contained_path(base, candidate) is not None
 
 
-def _local_filesystem_roots() -> list[str]:
+def local_filesystem_roots() -> list[str]:
     """Return the filesystem roots a desktop (electron) user may access.
 
     POSIX: the single root ``/``. Windows: every present drive root
@@ -499,7 +499,7 @@ def validate_path_under_cwd(user_path: str) -> str:
 
     if settings.is_electron_mode():
         candidate = expanded if os.path.isabs(expanded) else os.path.join(os.getcwd(), expanded)
-        for root in _local_filesystem_roots():
+        for root in local_filesystem_roots():
             contained = contained_path(root, candidate)
             if contained is not None:
                 return contained

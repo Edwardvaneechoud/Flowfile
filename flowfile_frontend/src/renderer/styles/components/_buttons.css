@@ -151,6 +151,35 @@
   color: var(--color-danger);
 }
 
+/* AI actions: filled asks the AI or takes its work, soft offers it. */
+.btn-ai {
+  background-color: var(--color-ai);
+  color: #ffffff;
+  border-color: var(--color-ai);
+}
+
+.btn-ai:hover:not(:disabled) {
+  background-color: var(--color-ai-hover);
+  border-color: var(--color-ai-hover);
+}
+
+.btn-ai-soft {
+  background-color: var(--color-ai-subtle);
+  color: var(--color-ai-text);
+  border-color: transparent;
+  box-shadow: none;
+}
+
+.btn-ai-soft:hover:not(:disabled) {
+  background-color: var(--color-ai-subtle-hover);
+}
+
+.btn-ai:focus-visible,
+.btn-ai-soft:focus-visible {
+  outline: 2px solid var(--color-ai-text);
+  outline-offset: 1px;
+}
+
 /* Icon-only button */
 .btn-icon {
   width: 32px;

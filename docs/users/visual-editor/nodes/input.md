@@ -1,6 +1,6 @@
 # Input Sources
 
-Every flow starts here. Input actions have no incoming connection — they produce the first table, whether that comes from a file on your disk, a database, cloud storage, a streaming topic, an API, or the catalog.
+Input actions read data into a flow. They have no incoming connection.
 
 | Action | What it does | Lite |
 |---|---|:--:|
@@ -15,32 +15,29 @@ Every flow starts here. Input actions have no incoming connection — they produ
 | [Google Analytics](#google-analytics-reader) | Run a GA4 report | |
 | [Flow Input](#flow-input) | Named entry point when this flow runs inside another | |
 
-!!! info "In Flowfile Lite"
-    The browser-only [Flowfile Lite](../../deployment/lite.md) build reads local files, host-provided datasets (**External Data**, a Lite-only action), **Manual input** and **Read from Catalog**. It has no backend, so databases, cloud storage, APIs and Kafka are not available.
+● marks the actions that [Flowfile Lite](../../deployment/lite.md), the browser version, includes. Lite also has **External Data**, for datasets the host page provides.
 
 ## ![Read data](../../../assets/images/nodes/input_data.svg){ width="44" height="44" } Read data
 
-Loads a local file. Pick the file and the format-specific settings below adapt to it.
-
-**Settings**
+Reads a local file, or every file of one format in a folder.
 
 | Setting | Description |
 |---|---|
-| **Path** | The file to read. Accepts a flow parameter inside the path, e.g. `${data_dir}/file.csv`. **Browse files** opens a picker. |
-| **Read** | **Single file**, or a **directory** scan that reads every same-format file in a folder and stacks them into one table. Single file by default. |
-| **File format** | The format of the files inside a scanned folder — a bare directory has no extension to sniff. Shown for a directory scan. |
-| **File path column** | Optional name for an extra column holding each row's source file, so you can tell which file it came from. Shown for a directory scan. |
+| **Path** | The file or folder. Can contain a flow parameter: `${data_dir}/file.csv`. |
+| **Read** | **Single file** (default), or a **directory** scan that stacks the files into one table. |
+| **File format** | The format of the files in the folder. Directory scan only. |
+| **File path column** | Optional. Adds a column with the file each row came from. Directory scan only. |
 
 | Format | Extensions | Notes |
 |---|---|---|
-| CSV | `.csv`, `.txt`, `.tsv`, plus their `.gz` variants | Full parsing control, see below. Gzipped files are decompressed on the fly |
-| Excel | `.xlsx`, `.xls` | Sheet and cell-range selection, see below |
-| Parquet | `.parquet` | No extra settings; read lazily |
-| Arrow IPC / Feather | `.arrow`, `.ipc`, `.feather` | Stores schema and types natively, read lazily so large files stream without being held in memory |
-| NDJSON | `.ndjson`, `.jsonl`, plus their `.gz` variants | One JSON record per line, schema inferred, read lazily |
-| Arrow IPC stream | `.arrows` | The footer-less streaming variant of Arrow IPC (what `write_ipc_stream` and arrow-js produce). Read eagerly on the compute worker |
-| Avro | `.avro` | Row-based binary format that embeds its own schema. Read eagerly, on the compute worker rather than the core service |
-| Alteryx database | `.yxdb` | Alteryx's data file, from the classic engine or the AMP engine. No extra settings; column types come from the file. Read eagerly on the compute worker. Not available in Lite |
+| CSV | `.csv`, `.txt`, `.tsv`, and each with `.gz` | Settings below. |
+| Excel | `.xlsx`, `.xls` | Settings below. |
+| Parquet | `.parquet` | Read lazily. |
+| Arrow IPC / Feather | `.arrow`, `.ipc`, `.feather` | Read lazily. |
+| Arrow IPC stream | `.arrows` | What `write_ipc_stream` writes. |
+| NDJSON | `.ndjson`, `.jsonl`, and each with `.gz` | One JSON record per line. Read lazily. |
+| Avro | `.avro` | |
+| Alteryx database | `.yxdb` | From the classic or the AMP engine. Not in Lite. |
 
 ### CSV settings
 
@@ -49,29 +46,25 @@ Loads a local file. Pick the file and the format-specific settings below adapt t
 | **Has Headers** | `yes` treats the first row as column names; `no` assigns `Column 1`, `Column 2`, … |
 | **Delimiter** | The character separating values, such as `,`, `;` or `\t`. |
 | **Encoding** | File encoding, such as `UTF-8` or `ISO-8859-1`. |
-| **Quote Character** | Character enclosing text fields so delimiters inside them are not split on. |
+| **Quote Character** | The character around text fields, so delimiters inside them do not split the field. |
 | **New Line Delimiter** | How line ends are detected, such as `\n` or `\r\n`. |
 | **Schema Infer Length** | How many rows are scanned to infer column types. |
-| **Truncate Long Lines** | Truncate over-long lines instead of raising an error. |
-| **Ignore Errors** | Continue past rows that fail to parse. |
+| **Truncate Long Lines** | Cuts lines that are too long instead of raising an error. |
+| **Ignore Errors** | Skips rows that cannot be parsed. |
 
 ### Excel settings
 
-Type inference picks the reader. Enabled, a more permissive reader parses the sheet and assigns a data type per column; disabled, a faster reader returns values as stored. A sheet the fast reader cannot handle — blank cells or stray values outside the table — falls back to the permissive reader automatically, noted in the run log.
-
 | Setting | Description |
 |---|---|
-| **Sheet Name** | Which sheet to read. Defaults to the first. |
+| **Sheet Name** | Defaults to the first sheet. |
 | **Start Row** / **Start Column** | Zero-based index where reading begins. Default `0`. |
 | **End Row** / **End Column** | Zero-based index where reading stops. `0` means read everything. |
 | **Has Headers** | Treat the first row as column names. |
-| **Type Inference** | Infer a data type per column, or return values as stored. |
+| **Type Inference** | On, each column gets a data type. Off, values come back as stored, which is faster. A sheet the fast reader cannot handle is read the slower way, and the run log says so. |
 
 ## ![List files](../../../assets/images/nodes/list_files.svg){ width="44" height="44" } List files
 
-Turns a folder into a table — one row per file, with its path, size and timestamps. Use it to inventory a drop folder, filter down to the files you actually want, and feed their paths into whatever comes next.
-
-**Settings**
+Returns one row per file in a folder, with its path, size and dates. It does not read the files; to read a whole folder, use a directory scan in [Read data](#read-data).
 
 | Setting | Description |
 |---|---|
@@ -82,12 +75,12 @@ Turns a folder into a table — one row per file, with its path, size and timest
 | **Search subfolders** | Descend into subfolders, up to **Max depth**. |
 | **Max rows** | Cap the number of rows returned. |
 
-**Output columns** — fixed, so downstream actions know the schema before the flow runs.
+The output always has these columns:
 
 | Column | Type | Description |
 |---|---|---|
 | `file_name` | String | Name including the extension |
-| `file_path` | String | Absolute path — the column downstream readers consume |
+| `file_path` | String | Absolute path |
 | `directory` | String | Absolute path of the containing folder |
 | `relative_path` | String | Path relative to the folder you selected |
 | `file_type` | String | Extension without the dot |
@@ -96,153 +89,116 @@ Turns a folder into a table — one row per file, with its path, size and timest
 | `created_date` | Datetime | Creation time |
 | `is_directory` | Boolean | `true` for folders |
 
-!!! tip "Reading every file in a folder"
-    To *read* a folder of files rather than inventory it, [Read data](#read-data) has a **Directory** scan mode that reads them as one table. Reach for List files when you want the file metadata itself — to audit a folder, filter on size or modification date, or drive downstream logic from the file list.
-
 ## ![Manual input](../../../assets/images/nodes/manual_input.svg){ width="44" height="44" } Manual input
 
-Creates a dataset by typing it in or pasting from the clipboard. Useful for lookup tables, test fixtures, and the handful of rows you would otherwise keep in a stray spreadsheet.
-
-**Settings**
-
-The drawer is a small spreadsheet rather than a form: **Add Column** and **Add Row** grow the grid, and you type directly into the cells.
+A small table you type in or paste.
 
 | Setting | Description |
 |---|---|
-| **Column name** | Typed into the header cell. New columns arrive as `Column 1`, `Column 2`, … |
-| **Data type** | The type each column's values are cast to: String, Date, Datetime, Time, Int64, Int32, Int16, Float64, Float32 or Boolean. String by default, re-inferred when you paste. |
-| **Paste CSV/TSV** | Opens a panel for bulk-loading delimited text, with a Tab / Comma / Auto-detect choice and a **First row is headers** toggle (on by default). |
-| **Edit JSON** | Opens the same table as a JSON array of row objects, for editing or pasting wholesale. |
+| **Column name** | Typed in the header cell. |
+| **Data type** | String, Date, Datetime, Time, Int64, Int32, Int16, Float64, Float32 or Boolean. String by default, and guessed again when you paste. |
+| **Paste CSV/TSV** | Pastes delimited text. Choose the delimiter and whether the first row holds the headers. |
+| **Edit JSON** | Shows the table as a JSON array of row objects. |
 
 ## ![Read from Database](../../../assets/images/nodes/database_reader.svg){ width="44" height="44" } Read from Database { #database-reader }
 
 <div class="ff-split" markdown>
 
 <div markdown>
-Loads data from a database table or a custom SQL query. Supports PostgreSQL, MySQL, SQLite, DuckDB, SQL Server, Denodo and Snowflake (Snowflake through a saved connection only).
+Reads a table or a SQL query from PostgreSQL, MySQL, SQLite, DuckDB, SQL Server, Denodo or Snowflake.
 
-**Validate Settings** checks the connection before you run anything. [Connect to PostgreSQL](../tutorials/database-connectivity.md) is a step-by-step walkthrough.
+**Validate Settings** checks the connection. For a walkthrough, see [Connect to PostgreSQL](../tutorials/database-connectivity.md).
 </div>
 
 ![Database Reader settings](../../../assets/images/guides/nodes/database-reader-settings.png)
 
 </div>
 
-**Connection modes**
-
-| Mode | Description |
-|---|---|
-| **Reference** | Use a saved connection from the [Connection Manager](../connections.md). Recommended. |
-| **Inline** | Enter credentials directly in the node settings. |
-
-**Settings**
-
 | Setting | Description |
 |---|---|
-| **Database** | Snowflake connections only: the database to read from. Empty uses the connection's default database. With a database set, choose a schema too; the node reads `database.schema.table`. |
-| **Schema** | Database schema to query, e.g. `public`. |
-| **Table** | Table to read from. |
-| **Custom SQL** | Write a query instead of reading a whole table. |
+| **Connection mode** | **Reference** uses a saved [connection](../connections.md) and is recommended. **Inline** takes the credentials in the node. Snowflake needs a saved connection. |
+| **Database** | Snowflake only. Empty uses the connection's default. If you set it, set a schema too. |
+| **Schema** | For example `public`. |
+| **Table** | The table to read. |
+| **Custom SQL** | A query to run instead of reading a whole table. The database does the filtering and aggregation in it. |
 
 ## ![Read from cloud provider](../../../assets/images/nodes/cloud_storage_reader.svg){ width="44" height="44" } Read from cloud provider { #cloud-storage-reader }
 
 <div class="ff-split" markdown>
 
 <div markdown>
-Reads directly from cloud object storage: AWS S3 (including S3-compatible services like MinIO), Azure Data Lake Storage, and Google Cloud Storage.
+Reads from AWS S3 and S3-compatible services such as MinIO, Azure Data Lake Storage and Google Cloud Storage.
 
-Authenticate with a [saved cloud connection](../tutorials/cloud-connections.md), or with **No connection** to use the credentials of the machine running Flowfile. **No connection** ignores saved endpoints and is unavailable on a multi-user server; see [Running a node without a connection](../tutorials/cloud-connections.md#no-connection).
+Use a [saved connection](../tutorials/cloud-connections.md), or **No connection** for the credentials of the machine that runs Flowfile. [No connection](../tutorials/cloud-connections.md#no-connection) is not available on a multi-user server.
 </div>
 
 ![Screenshot of the Cloud Storage Reader configuration](../../../assets/images/ui/screenshot_cloud_reader_input.png)
 
 </div>
 
-**Settings**
-
 | Setting | Description |
 |---|---|
-| **File Path** | Full URI including the scheme, e.g. `s3://bucket/folder/file.csv`. **Browse** navigates the connection and picks one. The drawer warns while the path is empty or has no scheme, and such a node fails before reading anything: *Cloud storage reader has no source path…* or *Cloud storage path '…' is not a URI…*. |
+| **File Path** | The full path with its scheme, such as `s3://bucket/folder/file.csv`. A path without a scheme fails the node. |
 | **File Format** | CSV, Parquet, JSON or Delta Lake. |
-| **Scan Mode** | A single file, or a directory scan that reads every matching file in a folder. |
-
-CSV adds **Has Headers**, **Delimiter** (default `,`) and **Encoding** (UTF-8 or UTF-8 Lossy). Delta Lake adds a **Read** selector and an optional **Version**, which reads a past version of the table instead of the latest; the drawer lists the table's recent commits to pick from.
+| **Scan Mode** | One file, or every matching file in a folder. |
+| **Has Headers**, **Delimiter**, **Encoding** | CSV only. |
+| **Version** | Delta only. Reads an earlier version of the table. |
+| **Read** | Delta only. Reads the whole table or only its changes. |
 
 ### Reading only what changed { #cloud-reading-changes }
 
-For a Delta table, the **Read** selector reads the table's change feed instead of its rows.
+A Delta table with [change tracking](../catalog/change-tracking.md#cloud-delta-tables) on can return its changes instead of its rows. **Read** offers **Full table** (default), **Changes since version** and **Changes since time**. The changes come with `_change_type`, `_commit_version` and `_commit_timestamp` columns.
 
-| Option | Description |
-|---|---|
-| **Full table** (default) | The table as it is now, or at the picked **Version**. |
-| **Changes since version** | Everything committed after a version you pick. |
-| **Changes since time** | Everything committed at or after a timestamp. |
-
-Every change mode adds `_change_type`, `_commit_version` and `_commit_timestamp` to the table's own columns and offers **Include row values from before each update**. There is no **Changes since last run** option: a bare path has no cursor, so a flow parameter supplies the starting version or time when the window has to move from run to run.
-
-The table must have [change tracking](../catalog/change-tracking.md#cloud-delta-tables) turned on. If it does not, picking a change mode shows a warning with an **Enable change tracking** button, and a run fails with an error saying how to turn it on. Picking a **Version** puts the selector back on **Full table**, since time travel and change reads are mutually exclusive. Change reads are not available for `gs://` paths.
+- There is no "since last run" here. Use a flow parameter for the starting version or time.
+- If tracking is off, the drawer offers **Enable change tracking**, and a run fails.
+- Changes and **Version** cannot be combined. `gs://` paths do not support change reads.
 
 ## ![Read from Catalog](../../../assets/images/nodes/catalog_reader.svg){ width="44" height="44" } Read from Catalog { #catalog-reader }
 
 <div class="ff-split" markdown>
 
 <div markdown>
-Reads a table registered in the [Catalog](../catalog/index.md) — either a physical table backed by Delta or Parquet files, or a [virtual table](../catalog/virtual-tables.md) resolved on demand.
-
-Once a table is selected the node shows its row count, column count, and schema.
+Reads a table from the [Catalog](../catalog/index.md): a physical table, or a [virtual table](../catalog/virtual-tables.md) that is calculated when the flow runs.
 </div>
 
 ![Catalog Reader settings](../../../assets/images/guides/nodes/catalog-reader-settings.png)
 
 </div>
 
-**Settings**
-
 | Setting | Description |
 |---|---|
-| **Catalog / Schema** | The namespace containing the table. |
-| **Table** | The table itself. Virtual tables are marked with a bolt icon. |
+| **Catalog / Schema** | Where the table is. |
+| **Table** | The table. Virtual tables have a bolt icon. |
+| **History** | [SCD2](../catalog/slowly-changing-dimensions.md) tables only. See below. |
+| **Read** | The whole table or only its changes. See below. |
+| **SQL mode** | A query over all catalog tables by name, instead of one table. See the [SQL editor](../catalog/sql-editor.md). |
 
 ### Reading history from an SCD2 table
 
-When the selected table is tracked with [SCD2](../catalog/slowly-changing-dimensions.md), a **History** selector appears.
-
-| Option | Description |
+| History | Returns |
 |---|---|
 | **All records** (default) | Every version of every row. |
-| **Active records** | Only the current version of each row, where `valid_to` is empty. |
-| **Active at a point in time** | The version that was current at a given moment. |
+| **Active records** | The current version of each row. |
+| **Active at a point in time** | The version that was current at that moment. |
 
-The default is all records: reading an SCD2 table without setting History returns full history, not the current snapshot. Set it to **Active records** when the downstream flow expects one row per business key.
+Choose **Active records** when you want one row per business key.
 
 ### Reading only what changed
 
-The **Read** selector reads the table's [change feed](../catalog/change-tracking.md) instead of its rows.
-
-| Option | Description |
+| Read | Returns |
 |---|---|
 | **Full table** (default) | The table as it is now. |
-| **Changes since last run** | Everything committed after the version this reader last processed. Keeps a cursor, optionally named so several flows share one position. |
-| **Changes since version** | Everything committed after a version you pick. |
-| **Changes since time** | Everything committed at or after a timestamp. |
+| **Changes since last run** | What was committed after the version this reader last processed. |
+| **Changes since version** | What was committed after a version. |
+| **Changes since time** | What was committed at or after a time. |
 
-Every change mode adds `_change_type`, `_commit_version` and `_commit_timestamp` to the table's own columns. The Read selector is unavailable for virtual, SCD2 and SQL-mode readers, and while the reader is pinned to a table version. If the table is not tracked yet, the drawer offers an **Enable change tracking** button.
-
-### Reading virtual tables
-
-A virtual table resolves at run time and behaves identically to a physical one from the flow's perspective. Optimized virtual tables build the producer's lazy plan without computing anything, keeping full Polars query optimization (predicate and projection pushdown); standard virtual tables run the producer flow end to end. See [Virtual Flow Tables](../catalog/virtual-tables.md).
-
-### SQL mode
-
-The node also has a SQL mode for querying across every catalog table, physical and virtual, registered by name in a Polars SQL context — so you can join across the whole catalog. See the [SQL editor](../catalog/sql-editor.md).
+Changes come with `_change_type`, `_commit_version` and `_commit_timestamp` columns. Virtual tables, SCD2 tables, SQL mode and a pinned version do not support them. [Change tracking](../catalog/change-tracking.md) explains how to turn it on and how the position is kept.
 
 ### A table kept by another catalog
 
-When an Iceberg REST catalog is [added to Flowfile's catalog](../catalog/index.md#a-catalog-from-elsewhere), its schemas are offered beside your own under **Catalog / Schema**, and **Table** lists that schema's tables as the other catalog lists them now. Picking one shows its columns at once, before anything runs, so the next node can already use them; there is no row count. **Run** reads the table on the worker with a temporary key the other catalog hands out for that table. Nobody types a storage key and none is stored.
+An Iceberg REST catalog that is [added to Flowfile's catalog](../catalog/index.md#a-catalog-from-elsewhere) shows its schemas and tables here too. Picking a table shows its columns, but no row count. The run reads the table with a temporary key from the other catalog, and Flowfile stores no storage key.
 
-The table is read as it is now, whole, so the drawer does not offer **Read** (reading only the changes) or **Version** (reading the table at a version) for it, and **SQL mode** lists no such table; read it in Table mode instead. A reader that asks for its changes or a version anyway (one built in Python, say) fails when it runs, and the drawer shows the reason as a warning under **Read** or **Version**. A table with equality deletes is refused when the flow runs, with a sentence that says so.
-
-In Python:
+Such a table is always read whole and as it is now: **Read**, **Version** and **SQL mode** are not available for it. A table with equality deletes is refused.
 
 ```python
 orders = ff.read_catalog_table("orders", namespace_full_name="polaris.sales")
@@ -250,108 +206,64 @@ orders = ff.read_catalog_table("orders", namespace_full_name="polaris.sales")
 
 ## ![REST API](../../../assets/images/nodes/rest_api_reader.svg){ width="44" height="44" } REST API { #rest-api-reader }
 
-Fetches JSON from an HTTP endpoint. Supports `GET` and `POST`, custom headers and query parameters, several authentication schemes, and automatic pagination. JSON is the only supported response format.
-
-**Settings**
+Reads JSON from an HTTP endpoint and flattens it into a table.
 
 | Setting | Description |
 |---|---|
-| **Method** | `GET` or `POST`. Default `GET`. |
-| **URL** | The request URL. Required. |
-| **Query parameters** | Optional query-string parameters, as name/value pairs. |
-| **Headers** | Optional request headers, as name/value pairs. |
-| **JSON body** | Body sent with `POST` requests. Must be valid JSON. |
-| **Record path** | Dot-path to the array of records inside the response, e.g. `data.items`. Leave empty to use the top level. Nested objects are flattened into dotted column names. After a test request you pick it by clicking the list in the response. |
+| **Method** | `GET` (default) or `POST`. |
+| **URL** | The address to call. |
+| **Query parameters** / **Headers** | Name and value pairs. |
+| **JSON body** | The body of a `POST` request. |
+| **Record path** | Where the list of records is in the response, such as `data.items`. Empty uses the top level. |
+| **Authentication** | **None**, **API key**, **Bearer token** or **Basic**. The credential is a stored [secret](../catalog/secrets.md), used by name. |
+| **Pagination** | **None**, **Cursor (next-page token)**, **Page number** or **Offset and limit**. |
+| **Max pages** / **Max records** | Advanced. Where paging stops. 1000 pages by default, no record limit. |
+| **Timeout** / **Max retries** | Advanced. 30 seconds and 3 retries by default. |
 
-**Authentication** — the credential is never stored on the node; it references a reusable [secret](../catalog/secrets.md) by name.
+**Test request** sends one request and shows the status, the response and the columns. Click a list in the response to use it as the records. Without a test, the columns are found on the first run.
 
-| Type | Description |
-|---|---|
-| **None** | No authentication. Default. |
-| **API key** | Sends the key under a configurable **Key name** (default `X-API-Key`), in either the header or a query parameter. |
-| **Bearer token** | Sends the secret as an `Authorization: Bearer <token>` header. |
-| **Basic** | HTTP Basic authentication with a username and a secret password. |
-
-**Pagination**
-
-| Type | Description |
-|---|---|
-| **None** | A single request. Default. |
-| **Cursor (next-page token)** | Follows a cursor read from the response body (dot-path; `data.-1._id` is the `_id` of the last record) or a response header, sent back as a query parameter or, for `POST`, as a field of the JSON body. Stops at an empty page or a cursor the API already gave. See [Cursor paging](../../connect/apis.md#cursor-paging). |
-| **Page number** | Increments a page parameter (default `page`) from a configurable first page (default `1`). |
-| **Offset and limit** | Increments an offset parameter (default `offset`) by the page size, passed via a limit parameter (default `limit`, default `100`). |
-
-With **Cursor (next-page token)**, **Token location** and **Token path** say where each response holds the token, and **Send as** and **Parameter name** (**Field name** for a JSON body field) say where the next request carries it. The info icon beside a field's label shows what the field expects.
-
-![The Pagination section with Type set to Cursor (next-page token): Token location is Response body, Token path is cursor, Send as is Query parameter and Parameter name is cursor. The line below reads: sent as cursor=‹token› in the URL.](../../../assets/images/guides/nodes/rest-api-pagination.png){ width="594" }
-
-The **Advanced** section holds the limits. Paginated reads are bounded by **Max pages** (default `1000`) and an optional **Max records** cap, with an optional wait between pages. **Timeout** defaults to 30 seconds and **Max retries** to `3`. With a next-page token, **Initial token** starts the read at a token you already hold; empty sends the first request without one.
-
-![The Advanced section unfolded: Max pages 1000, Max records unlimited, Wait between pages 0, Timeout 30 seconds, Max retries 3, and an empty Initial token.](../../../assets/images/guides/nodes/rest-api-advanced.png){ width="594" }
-
-**Test request** sends one request and shows what came back: the status, the response as a tree, and the columns. Click a list in the tree to read its items as rows. On a node's first test the list of records is picked for you when the record path is empty, and when the response holds a next-page token the node offers **Read all pages**. **Show request** shows the request exactly as it was sent, with the secret replaced by its name, and **Copy as cURL** copies it as a command. Skip the test and the columns are found on the first run instead.
-
-The **Columns** list groups the flattened columns by the parts of their names: `post.author.handle` and `post.author.did` sit under `post`, then `author`. A group starts folded and shows how many columns it holds; click it to open it, or use **Unfold all** and **Fold all** for every group at once. Folding changes the list only, never the columns the node outputs.
-
-![The Columns list of 537 columns with the group post unfolded to uri, cid and the group author, which is unfolded to did, handle, displayName and avatar; folded groups such as associated show their number of columns.](../../../assets/images/guides/nodes/rest-api-columns.png){ width="594" }
-
-A run writes one line per page to the flow's log (the request, the status, the time it took and the records it held) and then why it stopped. A request that fails names the request, the status and the API's own answer. See [Debugging a request](../../connect/apis.md#debugging-a-request).
+[REST APIs](../../connect/apis.md#rest-apis) covers authentication, [paging with a cursor](../../connect/apis.md#cursor-paging) and [debugging a request](../../connect/apis.md#debugging-a-request).
 
 ## ![Kafka Source](../../../assets/images/nodes/kafka_source.svg){ width="44" height="44" } Kafka Source
 
-Consumes messages from a Kafka or Redpanda topic using a saved [Kafka connection](../connections.md#kafka-connections). Message values are parsed as JSON, the only supported value format.
-
-**Settings**
+Reads JSON messages from a Kafka or Redpanda topic.
 
 | Setting | Description |
 |---|---|
-| **Kafka Connection** | A saved connection holding bootstrap servers and security settings. |
-| **Topic Name** | The topic to consume. **Fetch Topics** lists what the broker has, or type the name. |
-| **Start Offset** | Where to begin when no tracked offset exists: `latest` (default) or `earliest`. |
-| **Max Messages** | Most messages to read in one run. Default `100,000`. |
-| **Poll Timeout (seconds)** | How long to poll the broker. Default `30`. |
-| **Sync Name** | Optional. A unique key tracking consumer offsets between runs, so each run continues where the last stopped. |
+| **Kafka Connection** | A saved [Kafka connection](../connections.md#kafka-connections). |
+| **Topic Name** | The topic. **Fetch Topics** lists what the broker has. |
+| **Start Offset** | Where to begin when no position is stored: `latest` (default) or `earliest`. |
+| **Max Messages** | The most messages to read in one run. Default `100,000`. |
+| **Poll Timeout (seconds)** | Default `30`. |
+| **Sync Name** | Optional. Stores the position under this name, so each run reads only new messages. |
 
-**Infer Schema** previews the columns parsed from sample messages.
-
-!!! tip "Incremental reads and resetting offsets"
-    With a **Sync Name** set, Flowfile tracks the consumer group's offsets so each run only reads new messages. **Reset Offsets** clears the tracked position, and the next run re-reads from the configured **Start Offset**.
+**Infer Schema** previews the columns from sample messages. **Reset Offsets** clears the stored position, and the next run starts at **Start Offset** again. See [Kafka](../../connect/kafka.md).
 
 ## ![Google Analytics](../../../assets/images/nodes/google_analytics.svg){ width="44" height="44" } Google Analytics { #google-analytics-reader }
 
-Runs a Google Analytics 4 report using a saved connection, authenticated with a service-account key or via OAuth.
-
-**Settings**
+Runs a Google Analytics 4 report.
 
 | Setting | Description |
 |---|---|
-| **Google Analytics Connection** | A saved GA connection, holding its credentials and an optional default property. |
-| **GA4 Property ID** | The numeric property to query, e.g. `123456789`. Prefilled from the connection's default when set. |
-| **Start Date** / **End Date** | The report range. Accepts GA4 relative tokens (`7daysAgo`, `yesterday`, `today`) or absolute `YYYY-MM-DD` dates. Defaults `7daysAgo` → `yesterday`, and a **Quick Range** dropdown fills common windows. |
-| **Metrics** | One or more GA4 metrics, e.g. `sessions`, `totalUsers`. At least one is required. |
-| **Dimensions** | Optional breakdowns, e.g. `date`, `pagePath`, `eventName`. |
-| **Row Limit** | Optional cap. Leave blank to fetch every row GA returns, paginated in 100k-row chunks. |
+| **Google Analytics Connection** | A saved [connection](../../connect/apis.md#google-analytics), with a service-account key or OAuth. |
+| **GA4 Property ID** | The property number, such as `123456789`. Filled from the connection when it has a default. |
+| **Start Date** / **End Date** | `YYYY-MM-DD`, or `today`, `yesterday` or `7daysAgo`. Default `7daysAgo` to `yesterday`. |
+| **Metrics** | At least one, such as `sessions` or `totalUsers`. |
+| **Dimensions** | Optional, such as `date` or `pagePath`. |
+| **Filters** | Conditions on the selected metrics and dimensions, combined with AND. Text matching ignores case unless `Aa` is on. |
+| **Sort By** | Applied in the order listed. |
+| **Row Limit** | Optional. Empty reads every row. |
 
-**Filters** apply to any selected metric or dimension, and Flowfile routes each to GA4's dimension or metric filter automatically. Multiple filters of the same kind combine with AND.
-
-- Dimension (string) operators: `equals`, `not_equals`, `contains`, `begins_with`, `ends_with`, `regex`, `in_list`, `not_in_list`. Matching is case-insensitive unless the `Aa` toggle is on.
-- Metric (numeric) operators: `equals`, `not_equals`, `less_than`, `less_equal`, `greater_than`, `greater_equal`, `between`.
-
-**Sort By** takes one or more entries on a selected metric or dimension, ascending or descending. GA4 applies them in list order — combine with **Row Limit** for top-N reports.
-
-!!! tip "Cache slow reports"
-    Fetching from Google Analytics can be slow. Enable **Cache Results** on the node, or write the result to the [catalog](../catalog/index.md), for faster iteration.
+Turn on **Cache Results** while you build, since reports can be slow.
 
 ## ![Flow Input](../../../assets/images/nodes/flow_input.svg){ width="44" height="44" } Flow Input
 
-A named entry point for a [subflow](../subflows.md) — a flow called from another flow. It has no upstream connection: when the flow runs on its own it serves the sample data in its settings, and when a parent calls it through a [Run Flow](combine.md#run-flow) node, the parent's dataset replaces that sample.
-
-**Settings**
+The entry point of a [subflow](../subflows.md). When another flow calls this one through [Run Flow](combine.md#run-flow), its data comes in here. When the flow runs on its own, the sample data is used.
 
 | Setting | Description |
 |---|---|
-| **Input name** | The port name the parent binds data to. Default `input`. |
-| **Sample data** | The dataset served when the flow runs standalone. |
+| **Input name** | The name the calling flow connects to. Default `input`. |
+| **Sample data** | The table used when the flow runs on its own. |
 
 ---
 

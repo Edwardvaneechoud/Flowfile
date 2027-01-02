@@ -8,12 +8,11 @@ from __future__ import annotations
 
 import json
 
-import yaml
-
 from flowfile_core.catalog.constants import is_seeded_namespace
 from flowfile_core.project import importer, projection
 from flowfile_core.project.kinds import Entry, ExportContext, Kind, register
 from flowfile_core.project.normalize import dump_yaml
+from shared.documents import load_yaml
 
 
 def _flows(ctx: ExportContext) -> dict[str, projection.FlowFile]:
@@ -43,7 +42,7 @@ def _manifest(path: str, build):
 
 
 def _load(text: str):
-    return yaml.load(text, Loader=projection.YAML_LOADER)
+    return load_yaml(text)
 
 
 def _canonical(value) -> str:

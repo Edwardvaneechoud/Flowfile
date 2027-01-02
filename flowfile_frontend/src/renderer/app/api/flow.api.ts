@@ -126,6 +126,16 @@ export class FlowApi {
     return response.data;
   }
 
+  /** Set the open flow's description, as one undo step; nothing is saved. An empty text clears it. */
+  static async setFlowDescription(flowId: number, description: string): Promise<FlowSettings> {
+    const response = await axios.post<FlowSettings>(
+      "/editor/flow_description/",
+      { flow_id: flowId, description },
+      { headers: { accept: "application/json" } },
+    );
+    return response.data;
+  }
+
   /**
    * Close a flow
    */

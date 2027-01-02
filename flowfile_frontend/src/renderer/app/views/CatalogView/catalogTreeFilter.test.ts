@@ -72,6 +72,17 @@ describe("subtreeMatches", () => {
     expect(subtreeMatches(schema, filter("sales"))).toBe(true);
   });
 
+  it("matches a flow by the summary of its description, never by the rest of it", () => {
+    const described = {
+      ...flow("orders"),
+      summary: "Weekly revenue per region.",
+      description: "Weekly revenue per region.\n\nReads the archive.",
+    };
+    const schema = node({ id: 2, name: "default", level: 1, flows: [described, flow("other")] });
+    expect(visibleFlows(schema, filter("revenue")).map((f) => f.name)).toEqual(["orders"]);
+    expect(visibleFlows(schema, filter("archive"))).toEqual([]);
+  });
+
   it("matches a catalog through its child schema", () => {
     const schema = node({ id: 2, name: "default", level: 1, flows: [flow("Q3 Sales")] });
     const catalog = node({ id: 1, name: "General", level: 0, children: [schema] });
