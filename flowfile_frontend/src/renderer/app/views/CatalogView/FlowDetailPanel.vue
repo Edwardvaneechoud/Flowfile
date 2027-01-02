@@ -25,7 +25,6 @@
             <SharedBadge :access="flow.access" />
           </template>
         </div>
-        <p v-if="flow.description" class="description">{{ flow.description }}</p>
       </div>
       <div class="header-actions">
         <button
@@ -121,6 +120,12 @@
       :resource-id="flow.id"
       :resource-name="flow.name"
       :can-manage-grants="canManageGrants(flow)"
+    />
+
+    <CatalogFlowDescription
+      class="flow-description"
+      :flow="flow"
+      :editable="!remote && canManage(flow)"
     />
 
     <!-- File missing banner -->
@@ -410,6 +415,7 @@ import { RUN_OUTCOME_LABEL, RUN_OUTCOME_TEXT, runOutcome } from "./runStatus";
 import { CollapsibleSection, EmptyState } from "../../components/common";
 import ScheduleTable from "./components/ScheduleTable.vue";
 import ApiEndpointPanel from "./ApiEndpointPanel.vue";
+import CatalogFlowDescription from "../../components/flowDescription/CatalogFlowDescription.vue";
 import ShareDialog from "../../components/sharing/ShareDialog.vue";
 import SharedBadge from "../../components/sharing/SharedBadge.vue";
 import { useResourceSharing } from "../../composables/useResourceSharing";
@@ -694,10 +700,9 @@ async function handleDeleteSchedule(id: number) {
   color: var(--color-text-primary);
 }
 
-.description {
-  margin: var(--spacing-1) 0 0;
-  color: var(--color-text-secondary);
-  font-size: var(--font-size-sm);
+.flow-description {
+  max-width: 860px;
+  margin-bottom: var(--spacing-5);
 }
 
 .header-actions {

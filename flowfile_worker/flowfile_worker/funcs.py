@@ -122,10 +122,12 @@ def _storage(storage_payload: models.DeltaStoragePayload | dict | None) -> model
 def _delta_target(
     output_path: str | None, table_name: str | None, storage_payload: models.DeltaStoragePayload | dict | None
 ) -> str:
-    """The table a Delta operation writes: *output_path* as given, or the catalog table *table_name*.
+    """The table a Delta operation writes: *output_path*, or the catalog table *table_name* when one is named.
 
     *table_name* is a bare directory name, joined unresolved onto the payload's ``base_uri`` or onto this worker's
-    catalog tables directory. A name with a path separator or ``..`` raises ``ValueError``.
+    catalog tables directory. A name with a path separator or ``..`` raises ``ValueError``. So does an *output_path*
+    beside a name on this disk, where the table's record puts it, that is another place than the resolved one: a
+    folder of that name here is then not that table's.
     """
     if table_name is None:
         return output_path
@@ -134,7 +136,13 @@ def _delta_target(
     if base_uri is not None:
         return _resolve_catalog_target(table_name, base_uri)
     _validate_catalog_path(table_name)
-    return str(storage.catalog_tables_directory / table_name)
+    target = storage.catalog_tables_directory / table_name
+    if output_path is not None and Path(output_path).resolve() != target.resolve():
+        raise ValueError(
+            f"The catalog table is stored at {output_path}, but this compute keeps catalog tables in "
+            f"{target.parent.absolute()}, which is another location; nothing is written and every table keeps its data."
+        )
+    return str(target)
 
 
 def _resolve_storage_options(storage_payload: models.DeltaStoragePayload | dict | None) -> dict | None:

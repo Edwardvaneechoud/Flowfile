@@ -735,7 +735,7 @@
     {
       "name": "register_flow",
       "kind": "function",
-      "signature": "(flow_or_frame, *, name, schema=None, overwrite=False)",
+      "signature": "(flow_or_frame, *, name, schema=None, overwrite=False, description=None)",
       "doc_first_line": "Save a flow as a YAML file and register it in the catalog under ``name``; return its ``FlowRef``."
     },
     {
@@ -773,6 +773,12 @@
       "kind": "function",
       "signature": "(source, *, flow_graph=None, connection_name=None, scan_mode=None, description=None, output_field_config=None)",
       "doc_first_line": ""
+    },
+    {
+      "name": "set_flow_description",
+      "kind": "function",
+      "signature": "(flow, text)",
+      "doc_first_line": "Set the flow's description, saved in its file and shown in the catalog."
     },
     {
       "name": "set_flow_parameter",
@@ -1079,8 +1085,14 @@
     {
       "name": "geo_buffer",
       "kind": "method",
-      "signature": "(geometry, distance, *, calculation_crs=None, output_column='buffer', description=None)",
+      "signature": "(geometry, distance, *, unit='meters', calculation_crs=None, output_column='buffer', description=None)",
       "doc_first_line": "Draw a polygon around every geometry, ``distance`` away from it."
+    },
+    {
+      "name": "geo_build_shapes",
+      "kind": "method",
+      "signature": "(point, shape, *, group_by=None, order_by=None, output_column='shape', description=None)",
+      "doc_first_line": "Make one polygon or line out of the points of several rows, per group."
     },
     {
       "name": "geo_create_points",
@@ -1091,19 +1103,31 @@
     {
       "name": "geo_distance",
       "kind": "method",
-      "signature": "(from_geometry, to_geometry, *, output_column='distance', description=None)",
+      "signature": "(from_geometry, to_geometry, *, unit='meters', output_column='distance', description=None)",
       "doc_first_line": "Measure the distance between two geometry columns, row by row."
     },
     {
       "name": "geo_find_nearest",
       "kind": "method",
-      "signature": "(universe, target_geometry, universe_geometry, *, number_of_matches=1, max_distance=None, distance_column='distance', rank_column='nearest_rank', description=None)",
+      "signature": "(universe, target_geometry, universe_geometry, *, number_of_matches=1, unit='meters', max_distance=None, distance_column='distance', rank_column='nearest_rank', description=None)",
       "doc_first_line": "Find the nearest rows of ``universe`` for every row of this frame (the target)."
+    },
+    {
+      "name": "geo_generalize",
+      "kind": "method",
+      "signature": "(geometry, distance, *, unit='meters', keep_small_parts=False, output_column='generalized', description=None)",
+      "doc_first_line": "Draw lines and polygons with fewer points."
+    },
+    {
+      "name": "geo_make_grid",
+      "kind": "method",
+      "signature": "(geometry, cell_size, *, unit='kilometers', per_shape=False, clip=False, name_column='grid_name', output_column='grid', description=None)",
+      "doc_first_line": "Lay a grid of square cells over shapes, one row per cell."
     },
     {
       "name": "geo_spatial_info",
       "kind": "method",
-      "signature": "(geometry, measures=('area', 'length', 'centroid'), *, description=None)",
+      "signature": "(geometry, measures=('area', 'length', 'centroid'), *, unit='meters', description=None)",
       "doc_first_line": "Measure a geometry column: one new column per measure, named ``<geometry>_<measure>``."
     },
     {
@@ -1111,6 +1135,12 @@
       "kind": "method",
       "signature": "(universe, target_geometry, universe_geometry, *, relation='intersects', description=None)",
       "doc_first_line": "Match this frame (the target) to ``universe`` on how their geometries relate."
+    },
+    {
+      "name": "geo_spatial_process",
+      "kind": "method",
+      "signature": "(first_geometry, second_geometry, action, *, output_column='processed', description=None)",
+      "doc_first_line": "Make one shape out of the polygons in two columns, row by row."
     },
     {
       "name": "get_node_settings",

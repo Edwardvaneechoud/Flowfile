@@ -51,6 +51,7 @@ from flowfile_core.project.manifest import (
     write_manifest,
 )
 from flowfile_core.project.models import ActiveProject, NoActiveProjectError, SetupResult
+from shared.documents import load_yaml
 from shared.flow_merge.diff import diff as flow_diff
 from shared.flow_merge.render import review_items
 from shared.flow_merge.yaml_io import dump_yaml
@@ -178,7 +179,7 @@ def _plan_changes(root: Path, owner_id: int, sha: str | None) -> list[kinds.Chan
     else:
         target = git_ops.read_tree_at(root, sha)
         manifest_text = target.get(MANIFEST_NAME)
-    data = (yaml.safe_load(manifest_text) or {}) if manifest_text is not None else {}
+    data = (load_yaml(manifest_text, MANIFEST_NAME) or {}) if manifest_text is not None else {}
     wanted = parse_manifest(data, root.name)
     listed = wanted.kinds
     if "kinds" not in data:
@@ -281,7 +282,7 @@ def _with_step_changes(root: Path, sha: str, rows: list[dict]) -> list[dict]:
         if before is None or after is None:
             continue
         try:
-            row["steps"] = review_items(flow_diff(yaml.safe_load(before) or {}, yaml.safe_load(after) or {}))
+            row["steps"] = review_items(flow_diff(load_yaml(before) or {}, load_yaml(after) or {}))
         except (yaml.YAMLError, AttributeError, TypeError) as exc:
             logger.warning("No step changes for %s at %s: %s", row["path"], sha, exc)
     return rows

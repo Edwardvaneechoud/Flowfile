@@ -711,8 +711,12 @@ _GEO_COLUMN_FIELDS: dict[str, tuple[str, ...]] = {
     "geo_distance": ("from_column", "to_column"),
     "geo_spatial_match": ("target_column", "universe_column"),
     "geo_find_nearest": ("target_column", "universe_column"),
+    "geo_generalize": ("geometry_column",),
+    "geo_spatial_process": ("first_column", "second_column"),
+    "geo_build_shapes": ("point_column", "group_columns", "order_column"),
+    "geo_make_grid": ("geometry_column",),
 }
-"""The settings of each spatial node that name an input column."""
+"""The settings of each spatial node that name one input column, or a list of them."""
 
 
 def with_steps_below(
@@ -873,7 +877,9 @@ def collect_column_refs(node_type: str, settings: BaseModel) -> list[str]:
     elif node_type in _GEO_COLUMN_FIELDS:
         geo = getattr(settings, f"{node_type}_input", None)
         if geo is not None:
-            refs.extend(col for field in _GEO_COLUMN_FIELDS[node_type] if (col := getattr(geo, field)))
+            for field in _GEO_COLUMN_FIELDS[node_type]:
+                named = getattr(geo, field)
+                refs.extend(col for col in (named if isinstance(named, list) else [named]) if col)
 
     # Dedupe order-preserving so the refusal message is stable.
     seen: set[str] = set()

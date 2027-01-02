@@ -3772,7 +3772,7 @@ def test_explorer_without_a_sandbox_is_bounded_by_the_filesystem_roots(monkeypat
     root = tmp_path / "root"
     (root / "inside").mkdir(parents=True)
     (tmp_path / "outside").mkdir()
-    monkeypatch.setattr(funcs, "_local_filesystem_roots", lambda: [str(root)])
+    monkeypatch.setattr(funcs, "local_filesystem_roots", lambda: [str(root)])
 
     explorer = funcs.SecureFileExplorer(root / "inside")
     assert explorer.current_path == Path(os.path.realpath(root / "inside"))

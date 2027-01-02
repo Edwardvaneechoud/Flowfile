@@ -180,6 +180,7 @@ from flowfile_core.schemas.catalog_schema import (
 from flowfile_core.schemas.delta_write import MERGE_MODES
 from flowfile_scheduler.engine import STALE_THRESHOLD
 from shared import server_extension
+from shared.documents import UnreadableDocument, load_json, load_yaml
 from shared.path_utils import below, take_from_folder
 from shared.storage_config import is_server_mode, require_flow_in_storage, storage
 
@@ -888,10 +889,15 @@ def open_run_snapshot(
 
     # A new flow_id, so the snapshot opens in its own tab instead of over the open flow with its id.
     try:
-        parsed = json.loads(snapshot_data)
+        parsed = load_json(snapshot_data, "The flow as this run kept it")
         suffix = ".json"
+    except UnreadableDocument as e:
+        raise HTTPException(422, str(e)) from e
     except (json.JSONDecodeError, TypeError):
-        parsed = yaml.safe_load(snapshot_data)
+        try:
+            parsed = load_yaml(snapshot_data, "The flow as this run kept it")
+        except UnreadableDocument as e:
+            raise HTTPException(422, str(e)) from e
         suffix = ".yaml"
 
     parsed["flowfile_id"] = create_unique_id()
@@ -2166,11 +2172,15 @@ def _scheduler_status(db: Session) -> SchedulerStatusOut:
     )
 
 
+_stopped_by_hand = False
+
+
 def _own_scheduler(db: Session, user_id: int) -> SchedulerStatusOut:
     """This install's scheduler; while it is not running, with where schedules made here run instead."""
     status = _scheduler_status(db)
     if not status.active:
         status.note = _schedules_note(user_id)
+        status.stopped_by_hand = _stopped_by_hand
     return status
 
 
@@ -2258,9 +2268,11 @@ async def scheduler_start(current_user=Depends(_require_scheduler_admin)):
     if scheduler is not None:
         return {"message": "Scheduler already running"}
 
+    global _stopped_by_hand
     scheduler = FlowScheduler()
     await scheduler.start()
     set_scheduler(scheduler)
+    _stopped_by_hand = False
     return {"message": "Scheduler started"}
 
 
@@ -2271,6 +2283,8 @@ async def scheduler_stop(current_user=Depends(_require_scheduler_admin)):
     if scheduler is None:
         return {"message": "Scheduler not running"}
 
+    global _stopped_by_hand
     await scheduler.stop()
     set_scheduler(None)
+    _stopped_by_hand = True
     return {"message": "Scheduler stopped"}

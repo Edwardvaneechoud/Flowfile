@@ -2,6 +2,7 @@
 import type { HistoryStep } from "../../../views/DesignerView/historyStep";
 import type { DesignerState } from "../../../pages/nodeDesigner/designerState";
 import type { AiSettingsTabKey } from "../../../views/AiSettingsView/aiSettingsTabs";
+import type { ExecutionMode } from "../../../types/flow.types";
 
 /** A route's query as vue-router keeps it. */
 export type AssistantQuery = Record<string, string | null | (string | null)[]>;
@@ -96,6 +97,11 @@ export type AssistantCommand =
   /** Takes back the last change of `flowId` while it is the open flow; rejects with `NOTHING_TO_UNDO`
    * when there is none, and with another sentence when it failed. */
   | { type: "undoLastChange"; flowId: number }
+  /** Starts a run of `flowId` as the toolbar's Run does, while it is the Designer's flow; resolves once
+   * core took the run, and rejects with a sentence when it is running already or did not start. */
+  | { type: "runFlow"; flowId: number }
+  /** Sets the execution mode of `flowId` while it is the Designer's flow and not running. */
+  | { type: "setExecutionMode"; flowId: number; mode: ExecutionMode }
   /** Writes a node's description on `flowId`, whichever flow the window shows by then. */
   | { type: "setNodeDescription"; flowId: number; nodeId: number; description: string }
   | { type: "openAiSettings"; tab: AiSettingsTabKey }

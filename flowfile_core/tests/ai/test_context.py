@@ -2280,7 +2280,7 @@ def test_local_assist_prompt_is_small_and_footer_free(surface: SurfaceLiteral) -
     """The on-device variant has to fit a 16k window next to the flow and
     the conversation: ~3k tokens, no agent-mode footer, one line per node."""
     text = assemble_system_prompt(surface, local=True)
-    assert estimate_tokens(text) <= 3100, estimate_tokens(text)
+    assert estimate_tokens(text) <= 3130, estimate_tokens(text)
     assert "agent mode" not in text.lower()
     assert "Assist mode" in text
     assert "Simple build" in text

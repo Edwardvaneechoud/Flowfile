@@ -29,7 +29,7 @@ Flowfile shows "AI is not set up yet" when it has no model to use. Add a provide
 
 | Feature | Where to find it | What it does | Changes your flow? |
 |---|---|---|---|
-| **Ask a question** | Assistant | Answers from the open flow, the catalog, or the data in a table or file | Only if you press **Add calculation to flow** |
+| **Ask a question** | Assistant | Answers from the open flow, the catalog, or the data in a table or file, and [finds the flow you need](assistant.md#find-the-right-flow) | Only if you press **Add calculation to flow** |
 | **Build or change a flow** | Assistant | Adds, changes and removes nodes from your description | After you accept |
 | **What's in this table?** | Assistant, with one table or file added | Counts the values in every column and points out what looks off | No |
 | **Paste SQL or Python** | Assistant | Turns a query or script into nodes | After you accept |
@@ -38,6 +38,7 @@ Flowfile shows "AI is not set up yet" when it has no model to use. Add a provide
 | **Explain**, **Add description**, **Regenerate code** | The ✨ button in a node's settings | Explains the node, writes its description, or shows new code to copy | Only **Add description**, at once |
 | **Suggest next node** | Right-click a node | Proposes the node that could follow | When you pick one |
 | **Generate documentation**, **Ask about lineage** | Right-click the canvas | Documents the flow, or answers questions about its recent runs | No |
+| **Draft with AI** | A flow's [description](../users/visual-editor/building-flows.md#describe-a-flow) | Writes a first description from the flow's steps | When you apply it |
 | **Suggest keys** | Join settings | Fills in the columns to join on | When you save the settings |
 | **Ask AI** | [Code editors](#help-in-the-code-editors) | Writes, changes, fixes and explains code | When you use the code and save |
 | **Charts** | Above the [chart builder](../users/visual-editor/catalog/visualizations.md#describe-a-chart) | Builds a chart from a description | No |

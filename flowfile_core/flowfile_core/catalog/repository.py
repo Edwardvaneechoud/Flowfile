@@ -130,6 +130,8 @@ class CatalogRepository(Protocol):
 
     def update_flow(self, reg: FlowRegistration) -> FlowRegistration: ...
 
+    def list_flows_by_path(self, flow_path: str) -> list[FlowRegistration]: ...
+
     def delete_flow(self, registration_id: int) -> None: ...
 
     def count_flows_in_namespace(self, namespace_id: int) -> int: ...
@@ -570,6 +572,15 @@ class SQLAlchemyCatalogRepository:
             .filter(FlowRegistration.flow_path.in_(flow_path_spellings(flow_path)))
             .order_by(FlowRegistration.id)
             .first()
+        )
+
+    def list_flows_by_path(self, flow_path: str) -> list[FlowRegistration]:
+        """Every registration at ``flow_path``, lowest id first, under any spelling a server may have stored it."""
+        return (
+            self._db.query(FlowRegistration)
+            .filter(FlowRegistration.flow_path.in_(flow_path_spellings(flow_path)))
+            .order_by(FlowRegistration.id)
+            .all()
         )
 
     def count_flows_by_path(self, flow_path: str) -> int:

@@ -1,6 +1,5 @@
 // @vitest-environment happy-dom
-// The buttons under a message that send its words as a build, or take a change back; and the mark on
-// the Ask AI button while a proposal waits.
+// The buttons under a message that send its words as a build, or take a change back.
 import { reactive } from "vue";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { mountIn, settle, text } from "../../__fixtures__/mount";
@@ -10,7 +9,6 @@ const mocks = vi.hoisted(() => ({
   ai: {} as Record<string, unknown>,
   diff: { currentDiff: null as { flow_id: number; diff_id?: string } | null },
   context: { designerFlowId: 1 as number | null },
-  poppedOut: false,
   sameFlow: true,
 }));
 
@@ -36,19 +34,6 @@ vi.mock("./frame/AiResultFrame.vue", async () => {
     },
   };
 });
-vi.mock("../../composables/useAssistantEntry", async () => {
-  const { computed } = await import("vue");
-  return {
-    useAssistantEntry: () => ({
-      poppedOut: computed(() => mocks.poppedOut),
-      isOn: computed(() => false),
-      tooltip: computed(() => "Ask AI"),
-      activate: () => undefined,
-    }),
-  };
-});
-
-import AiAssistantTrigger from "./AiAssistantTrigger.vue";
 import AiMessage from "./AiMessage.vue";
 
 const reply = (over: Partial<ChatMessage>): ChatMessage => ({
@@ -73,7 +58,6 @@ beforeEach(() => {
     chatSources: { files: [], table_ids: [] },
   };
   mocks.diff = reactive({ currentDiff: null });
-  mocks.poppedOut = false;
   mocks.sameFlow = true;
 });
 
@@ -129,15 +113,29 @@ describe("AiMessage", () => {
   });
 });
 
-describe("AiAssistantTrigger", () => {
-  it("shows a mark while a proposal waits in the open flow", async () => {
-    const el = await mountIn(AiAssistantTrigger);
-    expect(find(el, "ai-trigger-waiting")).toBeNull();
-    mocks.diff.currentDiff = { flow_id: 2 };
+describe("the question whether a flow may be run", () => {
+  it("offers its three answers until one was given, on its own flow only", async () => {
+    const message = reactive(reply({ typedReply: false, runOffer: true, runFlowId: 1 }));
+    const pressed = vi.fn();
+    const el = await mountIn(AiMessage, { props: { message, onAnswerRun: pressed } });
+    expect(
+      ["chat-run-deny", "chat-run-once", "chat-run-flow"].map((id) => text(find(el, id))),
+    ).toEqual(["Deny", "Allow once", "Always allow in this flow"]);
+    find(el, "chat-run-deny")!.click();
+    find(el, "chat-run-once")!.click();
+    find(el, "chat-run-flow")!.click();
+    expect(pressed.mock.calls).toEqual([
+      [3, "deny"],
+      [3, "once"],
+      [3, "flow"],
+    ]);
+
+    message.runFlowId = 2;
     await settle();
-    expect(find(el, "ai-trigger-waiting")).toBeNull();
-    mocks.diff.currentDiff = { flow_id: 1 };
+    expect(find(el, "chat-run-once")).toBeNull();
+
+    Object.assign(message, { runFlowId: 1, runOfferDone: true });
     await settle();
-    expect(find(el, "ai-trigger-waiting")).not.toBeNull();
+    expect(find(el, "chat-run-once")).toBeNull();
   });
 });

@@ -36,6 +36,7 @@ class OpenRouterProvider(LiteLLMProvider):
         # via ``model=``.
         "agent_staged": "qwen/qwen3.6-35b-a3b",
         "docgen": "anthropic/claude-sonnet-5.5",
+        "flow_description": "anthropic/claude-sonnet-5.5",
         "settings_autocomplete": "anthropic/claude-haiku-4.5",
         "lineage": "anthropic/claude-sonnet-5.5",
         "intent_classifier": "anthropic/claude-haiku-4.5",

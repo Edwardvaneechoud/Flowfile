@@ -550,6 +550,18 @@ def _add_points(graph: FlowGraph, node_id: int, source_id: int, name: str) -> No
             x_column="x", y_column="y", output_column_name=name)))
 
 
+def _add_zones(graph: FlowGraph, node_id: int, source_id: int, names: tuple[str, str]) -> int:
+    """Zones z and w around the two points of *names*, by the nodes *node_id* and *node_id* + 1."""
+    for number, (name, zone) in enumerate(zip(names, ("z", "w"), strict=True)):
+        add_promise(graph, "geo_buffer", node_id + number)
+        connect(graph, source_id if number == 0 else node_id, node_id + number)
+        graph.add_geo_buffer(input_schema.NodeGeoBuffer(
+            flow_id=graph.flow_id, node_id=node_id + number,
+            geo_buffer_input=transform_schema.GeoBufferInput(
+                geometry_column=name, distance=20, unit="kilometers", output_column_name=zone)))
+    return node_id + 1
+
+
 def _geo_oracle_graph(node_type: str, field: str, dropped: str | None, settings) -> FlowGraph:
     """Two inputs holding points p and q, each -> select (renaming `dropped` away) -> the spatial node, 9."""
     graph = create_graph()
@@ -557,9 +569,12 @@ def _geo_oracle_graph(node_type: str, field: str, dropped: str | None, settings)
         add_manual_input(graph, [{"x": 4.9, "y": 52.3}, {"x": 5.1, "y": 52.1}], node_id=source)
         _add_points(graph, source + 1, source, names[0])
         _add_points(graph, source + 2, source + 1, names[1])
+        above, columns = source + 2, names
+        if node_type in ("geo_generalize", "geo_spatial_process", "geo_make_grid"):
+            above, columns = _add_zones(graph, source + 9, above, names), (*names, "z", "w")
         add_promise(graph, "select", source + 3)
-        connect(graph, source + 2, source + 3)
-        add_select(graph, source + 3, [(c, f"{c}_gone" if c == dropped else c) for c in ("x", "y", *names)])
+        connect(graph, above, source + 3)
+        add_select(graph, source + 3, [(c, f"{c}_gone" if c == dropped else c) for c in ("x", "y", *columns)])
     two_inputs = node_type in ("geo_spatial_match", "geo_find_nearest")
     add_promise(graph, node_type, 9)
     connect(graph, 4, 9)
@@ -583,6 +598,14 @@ def _geo_oracle_graph(node_type: str, field: str, dropped: str | None, settings)
     ("geo_spatial_match", "u", "right", transform_schema.GeoSpatialMatchInput(target_column="p", universe_column="u")),
     ("geo_find_nearest", "p", "left", transform_schema.GeoFindNearestInput(target_column="p", universe_column="u")),
     ("geo_find_nearest", "u", "right", transform_schema.GeoFindNearestInput(target_column="p", universe_column="u")),
+    ("geo_generalize", "z", "main", transform_schema.GeoGeneralizeInput(geometry_column="z")),
+    ("geo_spatial_process", "z", "main", transform_schema.GeoSpatialProcessInput(first_column="z", second_column="w")),
+    ("geo_spatial_process", "w", "main", transform_schema.GeoSpatialProcessInput(first_column="z", second_column="w")),
+    ("geo_build_shapes", "p", "main", transform_schema.GeoBuildShapesInput(point_column="p")),
+    ("geo_build_shapes", "x", "main", transform_schema.GeoBuildShapesInput(point_column="p", group_columns=["x"])),
+    ("geo_build_shapes", "y", "main",
+     transform_schema.GeoBuildShapesInput(point_column="p", shape="line", order_column="y")),
+    ("geo_make_grid", "z", "main", transform_schema.GeoMakeGridInput(geometry_column="z", cell_size=10)),
 ])
 def test_spatial_node_warning_matches_runtime_behaviour(node_type, dropped, handle, settings):
     """A spatial node fails without a column it names, and the warning names the input that lost it."""
@@ -596,6 +619,14 @@ def test_spatial_node_warning_matches_runtime_behaviour(node_type, dropped, hand
     issues = issues_by_node(validate_flow_settings(graph))[9]
     assert [(issue.input_handle, issue.missing_columns) for issue in issues] == [(handle, [dropped])]
     assert not _node_produces_data(graph, 9)
+
+
+def test_a_convex_hull_runs_without_its_order_column_and_gets_no_warning():
+    pytest.importorskip("geopolars")
+    settings = transform_schema.GeoBuildShapesInput(point_column="p", order_column="y")
+    graph = _geo_oracle_graph("geo_build_shapes", "geo_build_shapes_input", "y", settings)
+    assert 9 not in issues_by_node(validate_flow_settings(graph))
+    assert _node_produces_data(graph, 9)
 
 
 def _single_input_node_cases():

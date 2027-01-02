@@ -246,6 +246,30 @@ def _geo_find_nearest(settings: input_schema.NodeGeoFindNearest) -> ColumnRefere
     return ColumnReferences(left=[g.target_column], right=[g.universe_column])
 
 
+@_extractor("geo_generalize")
+def _geo_generalize(settings: input_schema.NodeGeoGeneralize) -> ColumnReferences:
+    return ColumnReferences(main=[settings.geo_generalize_input.geometry_column])
+
+
+@_extractor("geo_spatial_process")
+def _geo_spatial_process(settings: input_schema.NodeGeoSpatialProcess) -> ColumnReferences:
+    g = settings.geo_spatial_process_input
+    return ColumnReferences(main=[g.first_column, g.second_column])
+
+
+@_extractor("geo_build_shapes")
+def _geo_build_shapes(settings: input_schema.NodeGeoBuildShapes) -> ColumnReferences:
+    # A convex hull does not read the order column, so it runs without it.
+    g = settings.geo_build_shapes_input
+    order = [g.order_column] if g.order_column and g.shape != "convex_hull" else []
+    return ColumnReferences(main=[g.point_column, *g.group_columns, *order])
+
+
+@_extractor("geo_make_grid")
+def _geo_make_grid(settings: input_schema.NodeGeoMakeGrid) -> ColumnReferences:
+    return ColumnReferences(main=[settings.geo_make_grid_input.geometry_column])
+
+
 @_extractor("pivot")
 def _pivot(settings: input_schema.NodePivot) -> ColumnReferences | None:
     p = settings.pivot_input

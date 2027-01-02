@@ -18,10 +18,12 @@ The **Send data values** switch is under **Settings → AI → Assistant**, in *
 
 Email addresses, phone numbers and card numbers in sample rows are masked. This works by pattern, so do not rely on it to hide personal data.
 
-Two things do not follow the switch:
+Four things do not follow the switch:
 
 - **The on-device model** always gets values, because they stay on your computer.
 - **Approved facts from a semantic model**, such as descriptions and metric definitions, are always sent. A fact that names a column kept back from AI is not.
+- **A flow's description** can be sent when you ask about the catalog or the flow's page, so do not write values in it that a model may not see. One that names a column kept back from AI is not sent.
+- **Draft with AI** for a flow's description is always treated as if the switch is off, for every model.
 
 An administrator can turn data values off for everyone with `FLOWFILE_AI_SEND_DATA=0`, which also covers the on-device model.
 
