@@ -11,10 +11,9 @@ is replaced with the actual local template data directory.
 import logging
 from pathlib import Path
 
-import yaml
-
 from flowfile_core.schemas.schemas import FlowfileData
 from flowfile_core.templates.models import FlowTemplateMeta
+from shared.documents import load_yaml
 
 logger = logging.getLogger(__name__)
 
@@ -42,8 +41,7 @@ _FLOW_YAML_FILENAMES = [
 
 def _load_template_yaml(yaml_path: Path) -> tuple[FlowTemplateMeta, list[str], dict]:
     """Load a template YAML file and extract metadata, required files, and flow data."""
-    with open(yaml_path, encoding="utf-8") as f:
-        data = yaml.safe_load(f)
+    data = load_yaml(yaml_path.read_text(encoding="utf-8"), f"The template {yaml_path.name}")
 
     if "_template_meta" not in data:
         raise ValueError(f"Missing '_template_meta' in {yaml_path.name}")

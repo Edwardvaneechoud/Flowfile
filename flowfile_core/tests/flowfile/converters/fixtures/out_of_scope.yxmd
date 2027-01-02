@@ -20,7 +20,7 @@
       </Properties>
     </Node>
     <Node ToolID="2">
-      <GuiSettings Plugin="AlteryxSpatialPluginsGui.Buffer.Buffer">
+      <GuiSettings Plugin="AlteryxSpatialPluginsGui.Smooth.Smooth">
         <Position x="198" y="54" />
       </GuiSettings>
       <Properties>

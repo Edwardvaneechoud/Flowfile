@@ -9,6 +9,7 @@ import {
   COMMAND_PLACE,
   COMMAND_TIMEOUT_MS,
   createRemoteAssistantHost,
+  RUN_FLOW_TIMEOUT_MS,
   START_NEW_TIMEOUT_MS,
 } from "./remoteHost";
 import type { AssistantCommand, AssistantContext } from "./types";
@@ -211,6 +212,18 @@ describe("the remote host's commands", () => {
     vi.advanceTimersByTime(COMMAND_TIMEOUT_MS);
     await failed;
     ack("c1", true);
+  });
+
+  it("waits longer for a run to start than for other commands", async () => {
+    const started = remote.host.run({ type: "runFlow", flowId: 3 });
+    vi.advanceTimersByTime(COMMAND_TIMEOUT_MS * 3);
+    ack("c1", true);
+    await expect(started).resolves.toBeUndefined();
+
+    const lost = remote.host.run({ type: "runFlow", flowId: 3 });
+    const failed = expect(lost).rejects.toThrow("The app window did not answer.");
+    vi.advanceTimersByTime(RUN_FLOW_TIMEOUT_MS);
+    await failed;
   });
 
   it("rejects at once when the post fails", async () => {

@@ -1,10 +1,10 @@
 # Coming from Excel
 
-Spreadsheet work — filters and VLOOKUPs, month-end reconciliation, member lists and reports, a "database" that is a very large sheet — maps onto Flowfile almost concept for concept. What changes is the form: every step becomes a visible, repeatable node instead of something buried in cell references, and re-running last month's work on this month's file means pointing the flow at it and pressing Run.
+This guide translates spreadsheet work to Flowfile: filters, formulas, VLOOKUP and pivot tables. In Flowfile each step is a node on a canvas. To repeat the work on next month's file, change the file and run the flow again.
 
 ## 1. Sheets become flows
 
-An Excel workflow usually lives in one sheet: raw data on the left, helper columns in the middle, a pivot table somewhere else — and the *order of operations* isn't written down anywhere. In Flowfile that same work is a **flow**: a left-to-right chain of steps on a canvas, where each step shows its output data underneath. The logic isn't hidden in cells; it *is* the picture.
+A sheet often mixes raw data, helper columns and a pivot table, and does not show the order of the steps. A **flow** is a chain of steps from left to right, and you can look at the data after each one.
 
 ![On the left, one spreadsheet crams raw columns, helper-formula columns, and a pivot together with tangled arrows — the order of steps lives in your head. On the right, the same work is a left-to-right flow (read → formula → dedupe → group by) where every node shows its output data.](../assets/images/concepts/sheet-vs-flow.svg)
 
@@ -22,7 +22,7 @@ An Excel workflow usually lives in one sheet: raw data on the left, helper colum
 
 ## 2. Your formulas still work
 
-This is the part that transfers almost verbatim. Flowfile's [formula language](formulas/index.md) reads like the formula bar: reference columns by name in square brackets instead of by cell, and write conditions as `if … then … else … endif`:
+Flowfile's [formula language](formulas/index.md) is close to Excel's. You refer to columns by name in square brackets instead of to cells, and write conditions as `if … then … else … endif`:
 
 | Excel | Flowfile formula |
 |---|---|
@@ -33,40 +33,40 @@ This is the part that transfers almost verbatim. Flowfile's [formula language](f
 | `=TODAY()` | `today()` |
 | `=DATEDIF(A2,TODAY(),"d")` | `date_diff_days(today(), [hire_date])` |
 
-Two differences: a formula applies to a **whole column at once**, so there is no dragging down — and boolean logic is written `and` / `or` rather than `AND()` / `OR()`. Past the translations, the [formula language guide](formulas/index.md) covers the language, the [function reference](formulas/functions.md) is the full catalog, and the [interactive playground](https://edwardvaneechoud.github.io/polars_expr_transformer/) lets you type formulas against sample data in the browser and watch results update live.
+A formula applies to the **whole column**, so there is nothing to drag down. Write `and` and `or` between conditions instead of `AND()` and `OR()`. The [function reference](formulas/functions.md) lists every function, and the [playground](https://edwardvaneechoud.github.io/polars_expr_transformer/) runs formulas on sample data in the browser.
 
 ## 3. VLOOKUP is a Join
 
-A VLOOKUP pulls columns from another sheet by matching a key. In Flowfile, that's a **Join** node with two inputs — your main table and the lookup table — matched on a key column. The generic flow, whatever your data:
+A VLOOKUP takes columns from another sheet by matching a key. In Flowfile that is a **Join** node with two inputs:
 
 1. Two Read data nodes — the main table and the lookup sheet.
 2. A Join node, both connected, key column picked on each side.
-3. Join type **left**: every main-table row kept, matching columns attached, non-matches empty instead of `#N/A`. (**Inner** keeps only matches — like deleting the `#N/A` rows afterwards.)
+3. Join type **left** keeps every row of the main table, with empty values instead of `#N/A` where there is no match. **Inner** keeps only the rows that match.
 
-Where Excel needed the key in the first column and returned one column per formula, a Join matches on any column and brings the whole row. And for the case Excel can't do at all — "Acme Corp" vs "ACME Corporation" — the [Fuzzy Match node](visual-editor/nodes/combine.md#fuzzy-match) joins on *almost*-equal keys.
+A Join matches on any column and returns as many columns as you want. To match names that are almost equal, such as "Acme Corp" and "ACME Corporation", use [Fuzzy match](visual-editor/nodes/combine.md#fuzzy-match).
 
 ![A side-by-side translation: on the left an Excel =VLOOKUP(A2,Sheet2!A:C,3,FALSE) against a lookup sheet; on the right the same two tables as Read data nodes feeding a Join, with the matched key column highlighted on both sides — the same operation, two ways.](../assets/images/concepts/vlookup-to-join.svg)
 
 
 ## 4. Pivot tables are two nodes
 
-Excel's pivot table does two jobs at once; Flowfile separates them into two nodes:
+An Excel pivot table does two things, which are two nodes in Flowfile:
 
 - **Group By** makes summary rows — one row per group with sums, means, medians, counts. "Total sales per city" is a Group By.
-- **Pivot** spreads a category's values across the header — the "Columns" area of a pivot table — when a wide layout is genuinely the goal. [Unpivot](visual-editor/nodes/aggregate.md#unpivot-data) reverses it, turning wide month-columns back into tidy rows.
+- **Pivot** turns the values of a column into columns, like the "Columns" area of a pivot table. [Unpivot](visual-editor/nodes/aggregate.md#unpivot-data) does the reverse, for example for a sheet with a column per month.
 
-## 5. Where the spreadsheet runs out
+## 5. What you gain
 
-Excel stops at 1,048,576 rows and gets painful well before that; Flowfile runs on [Polars](https://pola.rs) and doesn't have that ceiling. But the practical wins are about *work*, not just size:
 
-- **Repeatability** — point the flow at next month's file and press Run. No redoing steps, no stale pivot caches, no "which cells did I fix by hand?"
-- **Transparency** — every transformation is a labeled node a colleague can read, not a formula tucked into a helper column.
-- **A way out of files entirely** — results can land in the [catalog](visual-editor/catalog/index.md), where they're queried, charted, and [refreshed on a schedule](visual-editor/catalog/schedules.md). The [analyst route](analyze-your-data.md) continues there.
+- **Size.** Excel stops at 1,048,576 rows. Flowfile runs on [Polars](https://pola.rs) and has no such limit.
+- **Repeating.** Run the same steps on a new file.
+- **Reading along.** A colleague can see each step and its data.
+- **Sharing without files.** Save the result in the [catalog](visual-editor/catalog/index.md), chart it, and [refresh it on a schedule](visual-editor/catalog/schedules.md). See [Analyze your data](analyze-your-data.md).
 
 ## 6. Your first flow, in Excel terms
 
-The [Quickstart](../quickstart.md#your-first-flow-visually) is a classic spreadsheet job done as a flow — and maps one-to-one onto what you'd have done in Excel: open the file (Read data), Remove Duplicates (Drop duplicates), filter to `quantity > 7` (Filter with the formula `[quantity] > 7`), then a "pivot" of income per city (Group By with Sum and Median).
+The [Quickstart](../quickstart.md#your-first-flow-visually) does a typical spreadsheet job: open a file (Read data), Remove Duplicates (Drop duplicates), filter on quantity (Filter data with `[quantity] > 7`), and total the income per city (Group by).
 
 ---
 
-**Start here:** [open the finished sales pipeline in your browser](../assets/try-sales-pipeline.html) — the whole Excel job as a flow, nothing to install — then rebuild it yourself with the [Quickstart](../quickstart.md).
+**Start here:** [open the finished sales pipeline in your browser](../assets/try-sales-pipeline.html), then build it yourself with the [Quickstart](../quickstart.md).

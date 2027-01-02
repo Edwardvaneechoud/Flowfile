@@ -1,11 +1,14 @@
 import { NodePolarsCode, PolarsCodeInput } from "../../../baseNode/nodeInput";
 
-export const createPolarsCodeNode = (flowId: number, nodeId: number): NodePolarsCode => {
-  const polarsCodeInput: PolarsCodeInput = {
-    polars_code: `# Each connected input arrives as one parameter (a Polars LazyFrame), in connection order.
+/** What a new step's editor holds. */
+export const DEFAULT_POLARS_CODE = `# Each connected input arrives as one parameter (a Polars LazyFrame), in connection order.
 # Return the result. \`pl\` is available; imports are not allowed.
 def transform(input_df: pl.LazyFrame) -> pl.LazyFrame:
-    return input_df`,
+    return input_df`;
+
+export const createPolarsCodeNode = (flowId: number, nodeId: number): NodePolarsCode => {
+  const polarsCodeInput: PolarsCodeInput = {
+    polars_code: DEFAULT_POLARS_CODE,
   };
 
   const nodePolarsCode: NodePolarsCode = {

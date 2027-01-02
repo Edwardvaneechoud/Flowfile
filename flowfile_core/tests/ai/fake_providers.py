@@ -20,6 +20,11 @@ from flowfile_core.ai.providers.base import ChatResponse, StreamChunk, ToolCall,
 Reply = str | tuple[str | None, list[ToolCall]] | None
 
 
+def _sent(calls: list[list[Any]]) -> str:
+    """Every message of every call but the fixed system prompts (their examples hold made-up values)."""
+    return "\n".join(str(m.content) for call in calls for m in call if m.role != "system")
+
+
 class ScriptedProvider:
     """A chat provider answering each call with the next scripted reply; it keeps the messages, tools and surface
     of each call. A reply is its text or ``(text, tool calls)``; once the script runs out every call gets ``then``, by default
@@ -67,6 +72,11 @@ class ScriptedProvider:
         """Every message of the last call."""
         return "\n".join(m.content or "" for m in self.calls[-1]) if self.calls else ""
 
+    @property
+    def sent(self) -> str:
+        """Every message of every call but the system prompts."""
+        return _sent(self.calls)
+
 
 class RecordingProvider:
     """A provider that answers each call with ``answer(messages)`` and keeps every prompt it was sent."""
@@ -85,8 +95,8 @@ class RecordingProvider:
 
     @property
     def sent(self) -> str:
-        """Every message of every call but the fixed system prompts (their examples hold made-up values)."""
-        return "\n".join(str(m.content) for call in self.calls for m in call if m.role != "system")
+        """Every message of every call but the system prompts."""
+        return _sent(self.calls)
 
 
 class LitellmRecorder:

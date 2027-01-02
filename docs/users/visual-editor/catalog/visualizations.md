@@ -48,6 +48,10 @@ There are two starting points.
 
 The chart will re-execute the SQL each time it's opened, so it always reflects the latest data in the referenced tables.
 
+### Describe a chart
+
+With [AI set up](../../../ai/providers.md), a box above the chart builder makes a chart of a catalog table from a description. Type what you want to see and press **Generate**. With a chart open, describe the change instead.
+
 ---
 
 ## The Visualizations library
@@ -73,6 +77,22 @@ A chart made from inside a dashboard, with **New visualization** in the editor's
 - Other dashboards do not offer it in their chart pickers. Keep it as a chart first to use it on a second dashboard.
 
 A chart made in the library or from a table, and added to a dashboard afterwards, stays a chart of its own.
+
+---
+
+## Build a dashboard page with AI
+
+**Build with AI**, beside **New dashboard** and in the dashboard editor, makes a page that answers a question.
+
+1. Select up to six catalog tables or saved queries. Each chart reads one of them, so save a query first to chart a join.
+2. Type your question. Mention a filter if you want one, such as "per month".
+3. Press **Build page**.
+
+You can also select tables in the catalog tree, right-click one and choose **Build dashboard with AI**.
+
+The page has up to four KPIs, eight charts and three filters, with a summary at the top. The numbers in the summary come from queries Flowfile runs on your tables. With **Send data values** off, the text describes the charts and draws no conclusions.
+
+The page fills an empty dashboard, or becomes a new tab on one that has charts. One undo removes it. Afterwards the dialog lists the charts it left off and the ones it could not build, with the reason.
 
 ---
 

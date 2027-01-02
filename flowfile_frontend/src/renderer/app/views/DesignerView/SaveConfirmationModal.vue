@@ -13,6 +13,7 @@
       Do you want to save changes to "{{ currentFlowName }}" before closing?
     </span>
     <span v-else>Do you want to save changes to this flow before closing?</span>
+    <p v-if="note" class="dialog-note">{{ note }}</p>
     <template #footer>
       <div class="dialog-footer">
         <el-button @click="handleDontSave">No</el-button>
@@ -30,11 +31,13 @@ const emit = defineEmits(["save", "dont-save", "cancelled"]);
 const isOpen = ref(false);
 const currentFlowId = ref<number | null>(null);
 const currentFlowName = ref<string | null>(null);
+const note = ref<string | null>(null);
 const pendingAction = ref<"save" | "dont-save" | null>(null);
 
-const open = (flowId: number, flowName: string | null = null) => {
+const open = (flowId: number, flowName: string | null = null, more: string | null = null) => {
   currentFlowId.value = flowId;
   currentFlowName.value = flowName;
+  note.value = more;
   pendingAction.value = null;
   isOpen.value = true;
   return flowId;
@@ -81,6 +84,11 @@ defineExpose({
 </script>
 
 <style scoped>
+.dialog-note {
+  margin: var(--spacing-2) 0 0;
+  color: var(--color-text-secondary);
+}
+
 .dialog-footer {
   display: flex;
   justify-content: flex-end;

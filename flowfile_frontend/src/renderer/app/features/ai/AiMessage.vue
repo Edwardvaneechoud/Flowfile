@@ -48,6 +48,7 @@ const emit = defineEmits<{
   (e: "hand-to-new-flow", messageId: number): void;
   (e: "build-instead", messageId: number): void;
   (e: "take-back", messageId: number): void;
+  (e: "answer-run", messageId: number, answer: "deny" | "once" | "flow"): void;
 }>();
 
 const aiStore = useAiStore();
@@ -114,6 +115,13 @@ const canTakeBack = computed(() => {
   if (undoFlowId !== aiStore.designerFlowId) return false;
   if (undoOffer === "undo") return true;
   return undoDiffId !== undefined && diffStore.currentDiff?.diff_id === undoDiffId;
+});
+
+// The app's question whether it may run a flow, while that flow is the one on screen.
+const asksToRun = computed(() => {
+  const { runOffer, runOfferDone, runFlowId } = props.message;
+  if (!runOffer || runOfferDone || props.answering) return false;
+  return runFlowId === aiStore.designerFlowId;
 });
 
 // "Do this in the flow": under the last reply the chat wrote for a typed message, while nothing runs.
@@ -278,7 +286,7 @@ const timeTooltip = computed<string>(() => {
     :data-testid="isAsk ? 'chat-answer' : undefined"
   >
     <!-- Assistant header: gradient avatar + sentence-case "AI" label + timestamp.
-         Hidden for user messages — right-alignment + soft purple already signals identity. -->
+         Hidden for user messages — right-alignment + soft tint already signals identity. -->
     <div v-if="isAssistant" class="ai-message__header">
       <AiAvatar size="md" />
       <span class="ai-message__role">AI</span>
@@ -435,6 +443,40 @@ const timeTooltip = computed<string>(() => {
           <span>{{ message.undoOffer === "reject" ? "Reject" : "Undo" }}</span>
         </button>
       </div>
+      <div v-if="asksToRun" class="ai-message__hand ai-message__hand--row">
+        <button
+          type="button"
+          class="ai-message__hand-btn"
+          :disabled="aiStore.startingRun"
+          data-testid="chat-run-deny"
+          @click="emit('answer-run', message.id, 'deny')"
+        >
+          <i class="fa-solid fa-xmark" aria-hidden="true"></i>
+          <span>Deny</span>
+        </button>
+        <button
+          type="button"
+          class="ai-message__hand-btn"
+          :disabled="aiStore.startingRun"
+          title="Runs the flow now and asks again next time"
+          data-testid="chat-run-once"
+          @click="emit('answer-run', message.id, 'once')"
+        >
+          <i class="fa-solid fa-play" aria-hidden="true"></i>
+          <span>Allow once</span>
+        </button>
+        <button
+          type="button"
+          class="ai-message__hand-btn"
+          :disabled="aiStore.startingRun"
+          title="Runs the flow now, and a run you ask for in this flow starts without this question until you close this window or sign out"
+          data-testid="chat-run-flow"
+          @click="emit('answer-run', message.id, 'flow')"
+        >
+          <i class="fa-solid fa-check-double" aria-hidden="true"></i>
+          <span>Always allow in this flow</span>
+        </button>
+      </div>
       <div v-if="canBuildDashboard" class="ai-message__hand">
         <button
           type="button"
@@ -533,7 +575,7 @@ const timeTooltip = computed<string>(() => {
   margin-bottom: 8px;
 }
 
-/* User: right-aligned bubble, max 85% width, soft purple, asymmetric
+/* User: right-aligned bubble, max 85% width, soft tint, asymmetric
    corners (sharper bottom-right toward "you"), no border. The right
    alignment + tint signals identity, so the role label is dropped. */
 .ai-message.is-user {
@@ -542,7 +584,7 @@ const timeTooltip = computed<string>(() => {
   margin-left: auto;
   padding: 8px 12px;
   border-radius: 10px 10px 4px 10px;
-  background-color: var(--color-focus-ring-purple-light, #ece7ff);
+  background-color: var(--color-ai-subtle-hover);
   gap: 2px;
 }
 
@@ -718,7 +760,7 @@ const timeTooltip = computed<string>(() => {
 }
 
 .ai-message__hand-btn:hover {
-  background-color: var(--color-focus-ring-purple-light, #ece7ff);
+  background-color: var(--color-ai-subtle);
 }
 
 .ai-message__tables {
@@ -780,7 +822,7 @@ const timeTooltip = computed<string>(() => {
 }
 
 .ai-message__table-btn:hover:enabled {
-  background-color: var(--color-focus-ring-purple-light, #ece7ff);
+  background-color: var(--color-ai-subtle);
 }
 
 .ai-message__table-btn:disabled {

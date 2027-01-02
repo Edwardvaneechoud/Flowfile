@@ -58,6 +58,7 @@ from flowfile_core.flowfile.database_connection_manager.db_connections import (
     update_cloud_connection,
     update_database_connection,
 )
+from flowfile_core.flowfile.flow_description import document_description, file_description
 from flowfile_core.flowfile.manage.ephemeral_graph import ephemeral_flow_graph
 from flowfile_core.project import kinds, manifest, projection, repository
 from flowfile_core.project.manifest_entries import CloudConnectionEntry, DatabaseConnectionEntry, SchemaColumn
@@ -74,6 +75,7 @@ from flowfile_core.secret_manager.secret_manager import (
     get_encrypted_secret,
     store_secret,
 )
+from shared.documents import UnreadableDocument, load_yaml
 from shared.flow_merge.conflict import is_conflicted
 from shared.storage_config import flow_path_spellings, registered_flow_path, storage
 
@@ -283,7 +285,8 @@ _MAX_YAML_BYTES = 5 * 1024 * 1024
 _MAX_SCHEDULES_PER_FLOW = 50
 
 
-def _read_yaml(path: Path) -> dict:
+def _read_yaml(path: Path, rel: str | None = None) -> dict:
+    """A file of the folder as a mapping, empty without one; ``rel`` is what a refusal calls it."""
     if not path.exists():
         return {}
     size = path.stat().st_size
@@ -292,7 +295,7 @@ def _read_yaml(path: Path) -> dict:
             f"Project import: manifest file {path.name!r} is {size} bytes, "
             f"which exceeds the {_MAX_YAML_BYTES}-byte cap. Import aborted."
         )
-    return yaml.load(path.read_text(encoding="utf-8"), Loader=projection.YAML_LOADER) or {}
+    return _load_project_file(rel or path.name, path.read_text(encoding="utf-8")) or {}
 
 
 def _resolve_secret_value(name: str, owner_id: int, dotenv: dict, result: SetupResult) -> str:
@@ -1112,6 +1115,7 @@ def _import_flow(data: dict, owner_id: int) -> str | None:
                     # On a multi-user server the import never writes outside the flow folders; the flow is skipped.
                     logger.warning("Project import: flow %s not written — %s", flow_uuid, exc)
                     return None
+        earlier_description = file_description(str(runtime_path))
         _stage_file(runtime_path, _runtime_flow_text(runtime_path, data), f"write the flow file of {catalog_name!r}")
         # Load (with owner_id so cloud connections resolve) but don't open an editor session: project
         # import must not auto-open flows on the canvas. The user opens a flow explicitly via /import_flow/.
@@ -1141,13 +1145,19 @@ def _import_flow(data: dict, owner_id: int) -> str | None:
                 .first()
             )
             if reg:
+                # A file that says nothing clears a copy of the earlier file's text, never text only the row holds.
+                description = document_description(data)
+                if description is None and earlier_description is None:
+                    description = reg.description
                 changed = (
                     reg.flow_uuid != flow_uuid
+                    or (reg.description or None) != (description or None)
                     or reg.name != catalog_name
                     or (target_ns_id is not None and reg.namespace_id != target_ns_id)
                 )
                 reg.flow_uuid = flow_uuid
                 reg.name = catalog_name
+                reg.description = description or None
                 if target_ns_id is not None:
                     reg.namespace_id = target_ns_id
                 if changed:
@@ -1562,7 +1572,7 @@ def preflight_import_caps(root: Path, sha: str) -> None:
 
     def _blob_yaml(path: str) -> dict:
         text = git_ops.read_blob(root, sha, path)
-        return (yaml.load(text, Loader=projection.YAML_LOADER) or {}) if text else {}
+        return (_load_project_file(path, text) or {}) if text else {}
 
     files = _by_kind(sizes)
     _assert_kind_caps(files, _blob_yaml)
@@ -1586,9 +1596,9 @@ def preflight_import_caps_worktree(root: Path) -> None:
                 f"which exceeds the {_MAX_YAML_BYTES}-byte cap. Import aborted."
             )
     files = _by_kind(kinds.owned_paths(root))
-    _assert_kind_caps(files, lambda rel: _read_yaml(root / rel))
+    _assert_kind_caps(files, lambda rel: _read_yaml(root / rel, rel))
     for rel in files.get("schedule", []):
-        schedules = _read_yaml(root / rel).get("schedules", []) or []
+        schedules = _read_yaml(root / rel, rel).get("schedules", []) or []
         if len(schedules) > _MAX_SCHEDULES_PER_FLOW:
             raise ImportTooLargeError(
                 f"Project import: schedule file {rel.split('/')[-1]!r} has {len(schedules)} entries, "
@@ -1635,13 +1645,19 @@ def _check_file(rel: str, ok: bool, problem: str) -> None:
         raise ProjectFileError(f"Project file {rel!r} {problem}. Nothing was changed.")
 
 
-def _parse_project_file(rel: str, text: str) -> dict:
+def _load_project_file(rel: str, text: str):
     try:
-        data = yaml.load(text, Loader=projection.YAML_LOADER)
+        return load_yaml(text, f"Project file {rel!r}")
+    except UnreadableDocument as e:
+        raise ProjectFileError(f"{e} Nothing was changed.") from None
     except yaml.YAMLError as e:
         raise ProjectFileError(
             f"Project file {rel!r} is not valid YAML: {_yaml_problem(e)}. Nothing was changed."
         ) from None
+
+
+def _parse_project_file(rel: str, text: str) -> dict:
+    data = _load_project_file(rel, text)
     if data is None:
         return {}
     _check_file(rel, isinstance(data, dict), f"must hold a mapping at the top level, not a {type(data).__name__}")

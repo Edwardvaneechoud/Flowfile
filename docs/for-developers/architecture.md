@@ -25,6 +25,19 @@ The [canvas notebook](../users/visual-editor/notebook.md) adds no process. Core 
 
 The **scheduler is not a separate service** — it's a loop inside the Core process. The separate OS processes are the Frontend, Core, Worker (plus its compute children), the kernel containers, and each spawned headless run.
 
+## What the platform handles
+
+![System boundary: your transformation logic sits in the center, surrounded by the platform-provided services you no longer build — a secret store (Fernet, per-user keys), kernel containers (resource caps, pinned deps), a connection layer (named references), a scheduler (cron and table triggers), catalog storage (Delta, versioned), and run history and lineage.](../assets/images/concepts/system-boundary.svg)
+
+| Concern | How it works |
+|---|---|
+| Secrets | Encrypted with Fernet under a key derived per user, and referenced by name from flows and code. A flow file never holds a secret. |
+| Python environments | [Kernels](kernel-architecture.md) are Docker containers with CPU and memory limits and a fixed set of packages. |
+| Keeping data current | Cron schedules and table triggers are stored in the catalog. Which flow follows which comes from the triggers, so there is no separate DAG definition. |
+| Storage | Catalog tables are Delta tables with version history, readable by any tool that reads Delta. |
+| Lineage | Each table records the flow that wrote it and the flows that read it. Each run records its result per node and a snapshot of the flow. |
+| Leaving Flowfile | Flows are `.yaml` files and [export as Python](../users/visual-editor/tutorials/code-generator.md). A flow of transformations only exports as Polars code without a `flowfile` import. |
+
 ## Core Components
 
 ### Three-Service Architecture
@@ -108,7 +121,7 @@ Each `FlowNode` in the graph encapsulates its dependencies, transformation logic
 
 The **Flow settings** button (the sliders icon) in the top toolbar opens **Flow Settings**, where **Execution Mode** sets how the flow runs the next time you run it.
 
-![Flow Settings modal: Execution Mode, Execution location Auto (default worker), Show details during execution, Parallel workers, and the Display and Parameters sections](../assets/images/guides/building-flows/flow-settings-modal.png){ width="480px" }
+![Flow Settings modal: Description, Execution Mode, Execution location Auto (default worker), Show details during execution, Parallel workers, and the Display and Parameters sections](../assets/images/guides/building-flows/flow-settings-modal.png){ width="480px" }
 
 Flowfile offers two execution modes tailored for different needs:
 

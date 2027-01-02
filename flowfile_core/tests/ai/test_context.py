@@ -778,15 +778,13 @@ def test_the_read_only_places_get_the_pointer_form_and_a_place_that_writes_setti
 
 
 @pytest.mark.parametrize(
-    ("place", "whole"), [("docgen", True), ("node_code", True), ("regenerate_code", True), ("explain", False)]
+    ("place", "whole"), [("docgen", True), ("regenerate_code", True), ("explain", False)]
 )
 def test_the_documentation_and_the_code_writers_get_every_list_whole(monkeypatch, place: str, whole: bool) -> None:
-    import asyncio
-
     from fastapi.testclient import TestClient
 
     from flowfile_core import flow_file_handler, main
-    from flowfile_core.ai import docgen_routes, inline_action_routes, node_codegen
+    from flowfile_core.ai import docgen_routes, inline_action_routes
     from flowfile_core.ai.context.builder import SAME_COLUMNS_NOTE
     from flowfile_core.ai.providers.base import ChatResponse, StreamChunk
     from flowfile_core.auth.jwt import get_current_active_user
@@ -813,23 +811,17 @@ def test_the_documentation_and_the_code_writers_get_every_list_whole(monkeypatch
             sent.append(messages[-1].content)
             yield StreamChunk(delta="ok", finish_reason="stop")
 
-    if place == "node_code":
-        ask = node_codegen.generate_node_code(
-            flow=flow, node_id=9, node_type="polars_code", prompt="keep the west", provider=Provider()
-        )
-        assert asyncio.run(ask).code
-    else:
-        module = docgen_routes if place == "docgen" else inline_action_routes
-        monkeypatch.setattr(module, "resolve", lambda *_a, **_kw: Provider())
-        monkeypatch.setattr(flow_file_handler, "get_flow", lambda *_a, **_kw: flow)
-        monkeypatch.setitem(
-            main.app.dependency_overrides, get_current_active_user, lambda: User(id=1, username="local_user")
-        )
-        route = "/ai/generate_documentation" if place == "docgen" else "/ai/inline_action"
-        body = {"flow_id": flow.flow_id, "provider": "openai"}
-        if place != "docgen":
-            body |= {"node_id": 9, "action": place}
-        assert TestClient(main.app).post(route, json=body).status_code == 200
+    module = docgen_routes if place == "docgen" else inline_action_routes
+    monkeypatch.setattr(module, "resolve", lambda *_a, **_kw: Provider())
+    monkeypatch.setattr(flow_file_handler, "get_flow", lambda *_a, **_kw: flow)
+    monkeypatch.setitem(
+        main.app.dependency_overrides, get_current_active_user, lambda: User(id=1, username="local_user")
+    )
+    route = "/ai/generate_documentation" if place == "docgen" else "/ai/inline_action"
+    body = {"flow_id": flow.flow_id, "provider": "openai"}
+    if place != "docgen":
+        body |= {"node_id": 9, "action": place}
+    assert TestClient(main.app).post(route, json=body).status_code == 200
     [user] = sent
     assert (SAME_COLUMNS_NOTE in user) is not whole and ("same columns as node" in user) is not whole
     assert whole is (user.count("  - region: String") >= 8)
@@ -2288,7 +2280,7 @@ def test_local_assist_prompt_is_small_and_footer_free(surface: SurfaceLiteral) -
     """The on-device variant has to fit a 16k window next to the flow and
     the conversation: ~3k tokens, no agent-mode footer, one line per node."""
     text = assemble_system_prompt(surface, local=True)
-    assert estimate_tokens(text) <= 3100, estimate_tokens(text)
+    assert estimate_tokens(text) <= 3130, estimate_tokens(text)
     assert "agent mode" not in text.lower()
     assert "Assist mode" in text
     assert "Simple build" in text

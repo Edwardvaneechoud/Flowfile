@@ -787,9 +787,14 @@ export interface GeoCreatePointsInput {
   output_column_name: string;
 }
 
+/** A named unit is measured over the ground; "crs" is flat, in the coordinate system's own units. */
+export type SpatialUnit = "meters" | "kilometers" | "miles" | "feet" | "crs";
+
 export interface GeoBufferInput {
   geometry_column: string;
   distance: number;
+  unit: SpatialUnit;
+  /** Only with unit "crs". */
   calculation_crs: string | null;
   output_column_name: string;
 }
@@ -799,11 +804,13 @@ export type SpatialMeasure = "area" | "length" | "centroid" | "bounding_box" | "
 export interface GeoSpatialInfoInput {
   geometry_column: string;
   measures: SpatialMeasure[];
+  unit: SpatialUnit;
 }
 
 export interface GeoDistanceInput {
   from_column: string;
   to_column: string;
+  unit: SpatialUnit;
   output_column_name: string;
 }
 
@@ -820,8 +827,53 @@ export interface GeoFindNearestInput {
   universe_column: string;
   number_of_matches: number;
   max_distance: number | null;
+  unit: SpatialUnit;
   distance_column_name: string;
   rank_column_name: string;
+}
+
+export interface GeoGeneralizeInput {
+  geometry_column: string;
+  distance: number;
+  unit: SpatialUnit;
+  keep_small_parts: boolean;
+  output_column_name: string;
+}
+
+export type SpatialAction =
+  | "combine"
+  | "intersection"
+  | "inverse_intersection"
+  | "first_minus_second"
+  | "second_minus_first";
+
+export interface GeoSpatialProcessInput {
+  first_column: string;
+  second_column: string;
+  action: SpatialAction;
+  output_column_name: string;
+}
+
+export type BuiltShape = "convex_hull" | "polygon" | "line";
+
+export interface GeoBuildShapesInput {
+  point_column: string;
+  shape: BuiltShape;
+  group_columns: string[];
+  /** Required for a polygon or a line, unused for a convex hull. */
+  order_column: string | null;
+  output_column_name: string;
+}
+
+export interface GeoMakeGridInput {
+  geometry_column: string;
+  cell_size: number;
+  unit: SpatialUnit;
+  per_shape: boolean;
+  /** Only with per_shape. */
+  clip: boolean;
+  name_column_name: string;
+  output_column_name: string;
 }
 
 // Graph Solver Types
@@ -1367,6 +1419,22 @@ export interface NodeGeoSpatialMatch extends NodeMultiInput {
 
 export interface NodeGeoFindNearest extends NodeMultiInput {
   geo_find_nearest_input: GeoFindNearestInput;
+}
+
+export interface NodeGeoGeneralize extends NodeSingleInput {
+  geo_generalize_input: GeoGeneralizeInput;
+}
+
+export interface NodeGeoSpatialProcess extends NodeSingleInput {
+  geo_spatial_process_input: GeoSpatialProcessInput;
+}
+
+export interface NodeGeoBuildShapes extends NodeSingleInput {
+  geo_build_shapes_input: GeoBuildShapesInput;
+}
+
+export interface NodeGeoMakeGrid extends NodeSingleInput {
+  geo_make_grid_input: GeoMakeGridInput;
 }
 
 export interface NodeUserDefined extends NodeMultiInput {

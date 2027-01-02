@@ -443,7 +443,7 @@ const shows = computed<boolean>(
   font-size: 12px;
   color: var(--color-text-primary, #24292e);
   background-color: var(--color-background-secondary, #f8f9fa);
-  border-left-color: var(--color-accent-purple, #667eea);
+  border-left-color: var(--color-ai-text);
   padding: 8px 12px;
 }
 
@@ -537,7 +537,7 @@ const shows = computed<boolean>(
   font-style: normal;
   color: var(--color-text-primary, #24292e);
   background-color: var(--color-background-secondary, #f8f9fa);
-  border-left: 2px solid var(--color-accent-purple, #667eea);
+  border-left: 2px solid var(--color-ai-text);
   padding: 8px 12px;
 }
 
@@ -547,7 +547,7 @@ const shows = computed<boolean>(
   font-style: normal;
   color: var(--color-text-primary, #24292e);
   background-color: var(--color-background-secondary, #f8f9fa);
-  border-left-color: var(--color-accent-purple, #667eea);
+  border-left-color: var(--color-ai-text);
   padding: 8px 12px;
 }
 
@@ -559,18 +559,13 @@ const shows = computed<boolean>(
   flex-wrap: wrap;
 }
 
-/* Modern pill: rounded-full with a subtle purple gradient — the same
-   signature gradient used on the AI avatar and Send button. */
+/* Rounded pill with the AI avatar's gradient. */
 .ai-agent-event__plan-label {
   display: inline-flex;
   align-items: center;
   padding: 2px 8px;
   border-radius: 9999px;
-  background: linear-gradient(
-    135deg,
-    var(--color-gradient-purple-start, #667eea) 0%,
-    var(--color-gradient-purple-end, #764ba2) 100%
-  );
+  background: var(--color-ai-gradient);
   color: #ffffff;
   font-size: 9px;
   font-weight: 700;

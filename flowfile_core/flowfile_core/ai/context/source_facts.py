@@ -336,7 +336,7 @@ def _plain(value: str, dtype: pl.DataType) -> str:
     return _NO_FRACTION.sub("", _MIDNIGHT.sub("", value)) if isinstance(dtype, pl.Datetime) else value
 
 
-def _masked(values: Iterable[Any], dtype: pl.DataType) -> tuple[str, ...]:
+def masked_values(values: Iterable[Any], dtype: pl.DataType) -> tuple[str, ...]:
     """Values as a prompt may show them: masked as every sample is, one short line each, text in quotes so a space or
     a comma in it shows."""
     from flowfile_core.ai.safety import scrub_value_regex
@@ -401,7 +401,7 @@ def _measure(
             dtype=dtype_text(dtype.base_type() if not dtype.is_nested() else dtype),
             missing=row.get(f"missing_{i}") or 0,
             different=row.get(f"different_{i}") or 0,
-            values=_masked(row.get(f"values_{i}") or [], dtype),
+            values=masked_values(row.get(f"values_{i}") or [], dtype),
             low=ranges[i][0],
             high=ranges[i][1],
         )

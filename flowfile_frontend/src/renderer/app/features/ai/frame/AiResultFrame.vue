@@ -96,7 +96,7 @@ const hasThumbs = computed(() => Boolean(props.recordId || props.change));
     </p>
     <slot />
     <footer
-      v-if="shown === 'done' && ($slots.meta || modelText || sent || hasThumbs)"
+      v-if="shown === 'done' && ($slots.meta || $slots.actions || modelText || sent || hasThumbs)"
       class="ai-frame__footer"
       :class="{ 'ai-frame__footer--compact': compact }"
       data-testid="ai-frame-footer"
@@ -136,6 +136,7 @@ const hasThumbs = computed(() => Boolean(props.recordId || props.change));
         :testid="testid"
         @judged="(v, n) => emit('judged', v, n)"
       />
+      <slot name="actions" />
     </footer>
     <slot name="after" />
   </div>

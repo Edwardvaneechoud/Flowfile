@@ -26,6 +26,7 @@ class OpenAIProvider(LiteLLMProvider):
         "agent_complex": "gpt-6-luna",
         "agent_staged": "gpt-6-luna",
         "docgen": "gpt-6-luna",
+        "flow_description": "gpt-6-luna",
         "settings_autocomplete": "gpt-6-luna",
         "lineage": "gpt-6-luna",
         "intent_classifier": "gpt-6-luna",
