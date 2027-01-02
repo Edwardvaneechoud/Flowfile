@@ -44,6 +44,12 @@ HANDSHAKE_METADATA_PACKAGES = (
 # Drivers from pip extras, as (module, distribution, extra): bundled with their extensions and data when installed.
 OPTIONAL_DRIVERS = (("snowflake.connector", "snowflake-connector-python", "snowflake"),)
 
+# polars._plr names the 32-bit runtime as its last fallback; the desktop runs the 64-bit one.
+UNUSED_MODULES = ("_polars_runtime_32",)
+
+# Only core calls a model, so the worker leaves these out.
+LLM_PACKAGES = ("litellm", "tokenizers", "tiktoken", "tiktoken_ext")
+
 
 def installed_optional_drivers() -> list[tuple[str, str]]:
     """Return ``(module, distribution)`` for each ``OPTIONAL_DRIVERS`` entry importable here.
@@ -63,13 +69,16 @@ def installed_optional_drivers() -> list[tuple[str, str]]:
     return found
 
 
-def create_spec_file(directory, script_name, output_name, hidden_imports, collected_packages=(), optional_drivers=()):
+def create_spec_file(
+    directory, script_name, output_name, hidden_imports, collected_packages=(), optional_drivers=(), with_llm=True
+):
     """Create an optimized spec file for faster startup.
 
     ``collected_packages`` are expanded with ``collect_submodules`` at spec time and added to the hiddenimports.
     ``optional_drivers`` are ``(module, distribution)`` pairs collected whole: submodules, data files, compiled
-    libraries and distribution metadata.
+    libraries and distribution metadata. ``with_llm=False`` leaves ``LLM_PACKAGES`` out.
     """
+    excluded_modules = [*UNUSED_MODULES, *(() if with_llm else LLM_PACKAGES)]
     spec_content = f'''
 import sys
 import os
@@ -309,14 +318,17 @@ polars_hiddenimports = [m for m in collect_submodules("polars") if not m.startsw
 # importlib.resources.files("litellm"). collect_data_files grabs them;
 # collect_submodules covers litellm's dynamic provider imports; copy_metadata
 # satisfies importlib.metadata.version("litellm") lookups.
+with_llm = {with_llm!r}
 litellm_hiddenimports = []
 litellm_datas = []
-try:
-    litellm_hiddenimports += collect_submodules('litellm')
-    litellm_datas += collect_data_files('litellm')
-    litellm_datas += copy_metadata('litellm')
-except Exception as _e:
-    print(f"WARN: could not collect litellm: {{_e}}")
+if with_llm:
+    try:
+        litellm_hiddenimports += collect_submodules('litellm')
+        # Only the web UI and API docs of litellm's own server. Its modules stay: failed calls import some of them.
+        litellm_datas += collect_data_files('litellm', excludes=['proxy/**'])
+        litellm_datas += copy_metadata('litellm')
+    except Exception as _e:
+        print(f"WARN: could not collect litellm: {{_e}}")
 
 # tokenizers (Rust extension litellm imports at load) + tiktoken and its
 # tiktoken_ext PEP 420 namespace plugins. Same pattern as the polars plugins
@@ -325,19 +337,20 @@ except Exception as _e:
 ai_hiddenimports = []
 ai_datas = []
 ai_binaries = []
-for _pkg in ('tokenizers', 'tiktoken', 'tiktoken_ext'):
+for _pkg in ('tokenizers', 'tiktoken', 'tiktoken_ext') if with_llm else ():
     try:
         ai_hiddenimports += collect_submodules(_pkg)
         ai_datas += collect_data_files(_pkg)
         ai_binaries += collect_dynamic_libs(_pkg)
     except Exception as _e:
         print(f"WARN: could not collect {{_pkg}}: {{_e}}")
-for _pkg in ('tokenizers', 'tiktoken'):
+for _pkg in ('tokenizers', 'tiktoken') if with_llm else ():
     try:
         ai_datas += copy_metadata(_pkg)
     except Exception as _e:
         print(f"WARN: could not copy metadata {{_pkg}}: {{_e}}")
-ai_hiddenimports += ['tiktoken_ext', 'tiktoken_ext.openai_public']
+if with_llm:
+    ai_hiddenimports += ['tiktoken_ext', 'tiktoken_ext.openai_public']
 
 # glosslayer ships the Ossie JSON schema as package data and is imported lazily by the catalog.
 gloss_hiddenimports = []
@@ -385,7 +398,7 @@ a = Analysis(
         'fastexcel',
         'importlib.metadata',
     ],
-    excludes=[
+    excludes={excluded_modules!r} + [
         # Standard library bloat we never use.
         'tkinter',
         'PIL',
@@ -476,10 +489,18 @@ coll = COLLECT(
     return spec_path
 
 
-def build_backend(directory, script_name, output_name, hidden_imports=None, collected_packages=(), optional_drivers=()):
+def build_backend(
+    directory,
+    script_name,
+    output_name,
+    hidden_imports=None,
+    collected_packages=(),
+    optional_drivers=(),
+    with_llm=True,
+):
     try:
         spec_path = create_spec_file(
-            directory, script_name, output_name, hidden_imports, collected_packages, optional_drivers
+            directory, script_name, output_name, hidden_imports, collected_packages, optional_drivers, with_llm
         )
 
         env = os.environ.copy()
@@ -613,6 +634,7 @@ def main():
         output_name="flowfile_worker",
         hidden_imports=common_imports,
         optional_drivers=optional_drivers,
+        with_llm=False,
     ):
         builds_successful = False
 
