@@ -38,18 +38,7 @@ OUT_OF_SCOPE: dict[str, str] = {
     "Legend_Splitter.yxmc": "reporting",
     "VisualLayout": "reporting",
     "WordCloud_1_0": "reporting",
-    "TradeArea": "spatial",
-    "SpatialProcess": "spatial",
-    "Distance": "spatial",
-    "SpatialInfo": "spatial",
-    "FindNearest": "spatial",
-    "MakeGrid": "spatial",
-    "SpatialMatch": "spatial",
-    "Buffer": "spatial",
     "HeatMap.yxmc": "spatial",
-    "CreatePoints": "spatial",
-    "Generalize": "spatial",
-    "PolyBuild": "spatial",
     "PolySplit": "spatial",
     "Smooth": "spatial",
     "ImageInput_1_0": "computer_vision",
@@ -94,8 +83,8 @@ PASSES_THROUGH = "the node is a pass-through so the rest of the flow still impor
 BUCKETS: dict[str, str] = {
     "reporting": "Flowfile builds data pipelines, not rendered documents, so this tool's page layout"
     f" has no Flowfile equivalent; {PASSES_THROUGH}",
-    "spatial": "Spatial tools are not converted yet, so rebuild this step with Flowfile's Spatial nodes where"
-    f" one matches; {PASSES_THROUGH}",
+    "spatial": "Flowfile's Spatial nodes have no equivalent for this tool, so its output cannot be"
+    f" reproduced; {PASSES_THROUGH}",
     "computer_vision": "Flowfile does not read or process images and PDFs, so this tool's output"
     f" cannot be reproduced; {PASSES_THROUGH}",
     "text_mining": "This tool runs a language model Alteryx bundles and Flowfile does not ship, so"

@@ -347,11 +347,11 @@ interface OperationTarget {
 const currentOwner = (target: OperationTarget): OperationTarget =>
   target.transferredTo ? currentOwner(target.transferredTo) : target;
 
-const startOnce = async (key: string, start: () => Promise<void>): Promise<void> => {
-  if (startsInProgress.has(key)) return;
+const startOnce = async <T>(key: string, start: () => Promise<T>): Promise<T | undefined> => {
+  if (startsInProgress.has(key)) return undefined;
   startsInProgress.add(key);
   try {
-    await start();
+    return await start();
   } finally {
     startsInProgress.delete(key);
   }
@@ -437,10 +437,13 @@ export function useFlowExecution(
     return target;
   };
 
-  const withTarget = async (action: (target: OperationTarget) => Promise<void>, suffix = "") => {
+  const withTarget = async <T>(
+    action: (target: OperationTarget) => Promise<T>,
+    suffix = "",
+  ): Promise<T> => {
     const target = captureTarget(getFlowId(), suffix);
     try {
-      await action(target);
+      return await action(target);
     } finally {
       if (!target.polling) target.stop();
     }
@@ -773,16 +776,17 @@ export function useFlowExecution(
     return false;
   };
 
+  /** Whether core took the run; undefined while another start of this flow is on its way. */
   const runFlow = () => startOnce(getPollingKey(), () => withTarget(startFlowRun));
 
-  const startFlowRun = async (target: OperationTarget) => {
+  const startFlowRun = async (target: OperationTarget): Promise<boolean> => {
     if (editorStore.isRunning) {
       showNotification("Flow not started", "Flow is already running", "error");
-      return;
+      return false;
     }
-    if (!(await saveOpenDrawer("Flow not started")) || !isSelectedFlow(target.id)) return;
+    if (!(await saveOpenDrawer("Flow not started")) || !isSelectedFlow(target.id)) return false;
     const flowSettings: FlowSettings | null = await FlowApi.getFlowSettings(target.id);
-    if (!isSelectedFlow(target.id)) return;
+    if (!isSelectedFlow(target.id)) return false;
     if (!flowSettings) {
       throw new Error("Failed to retrieve flow settings");
     }
@@ -805,7 +809,7 @@ export function useFlowExecution(
         params: { flow_id: target.id },
         headers: { accept: "application/json" },
       });
-      if (target.stopped) return;
+      if (target.stopped) return true;
       state.setStarting(target.id, false);
       // Core claimed the run before answering: the log viewer opens its stream on this flag.
       if (isSelectedFlow(target.id) && !state.isTerminal(target.id)) {
@@ -815,20 +819,22 @@ export function useFlowExecution(
         nodeStore.showLogViewer();
       }
       startStatusPolling(target);
+      return true;
     } catch (error: any) {
-      if (target.stopped) return;
+      // Stopped by its own ending: core had the run.
+      if (target.stopped) return true;
       state.setStarting(target.id, false);
       // Settings (or Cancel) already confirmed this operation exists on the server.
       if (target.confirmedRunning || target.polling) {
         if (!target.polling) target.startPolling?.();
         if (isSelectedFlow(target.id)) freezeFlow();
-        return;
+        return true;
       }
       console.error("Error starting run:", error);
       resultsStore.clearRunStarted(target.id);
       // No run covers the change after all.
       if (settingsChanged) resultsStore.settingsChanged[target.id] = true;
-      if (!isSelectedFlow(target.id)) return;
+      if (!isSelectedFlow(target.id)) return false;
       unFreezeFlow();
       isExecuting.value = false;
 
@@ -854,6 +860,7 @@ export function useFlowExecution(
           "error",
         );
       }
+      return false;
     }
   };
 

@@ -27,6 +27,7 @@ from flowfile_core.ai.dashboard_routes import router as dashboard_router
 from flowfile_core.ai.diff_routes import router as diff_router
 from flowfile_core.ai.docgen_routes import router as docgen_router
 from flowfile_core.ai.feature_flag import require_ai_enabled, send_data_allowed
+from flowfile_core.ai.flow_description_routes import router as flow_description_router
 from flowfile_core.ai.generate_routes import router as generate_router
 from flowfile_core.ai.inline_action_routes import router as inline_action_router
 from flowfile_core.ai.intent_router_routes import router as intent_router
@@ -49,6 +50,7 @@ _places.include_router(run_failure_router)
 _places.include_router(autocomplete_router)
 _places.include_router(cron_router)
 _places.include_router(docgen_router)
+_places.include_router(flow_description_router)
 _places.include_router(diff_router)
 _places.include_router(suggest_next_node_router)
 _places.include_router(inline_action_router)

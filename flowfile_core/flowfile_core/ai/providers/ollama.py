@@ -30,6 +30,7 @@ class OllamaProvider(LiteLLMProvider):
         "chart": "qwen3.5:9b",
         "agent_complex": "qwen3.6:35b-a3b",
         "docgen": "qwen3.5:9b",
+        "flow_description": "qwen3.5:9b",
         "settings_autocomplete": "qwen3.5:9b",
         "lineage": "qwen3.5:9b",
         "intent_classifier": "qwen3.5:9b",

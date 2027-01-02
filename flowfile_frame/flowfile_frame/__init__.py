@@ -139,7 +139,12 @@ from flowfile_frame.kafka import read_kafka  # noqa: F401
 from flowfile_frame.kernels import kernels  # noqa: F401
 from flowfile_frame.lazy import fold  # noqa: F401
 from flowfile_frame.native import NativeNodeError, Node, explore  # noqa: F401
-from flowfile_frame.parameters import Parameter, add_flow_parameter, set_flow_parameter  # noqa: F401
+from flowfile_frame.parameters import (  # noqa: F401
+    Parameter,
+    add_flow_parameter,
+    set_flow_description,
+    set_flow_parameter,
+)
 from flowfile_frame.polars_code_node import polars_code  # noqa: F401
 from flowfile_frame.python_script import PythonScript, python_script  # noqa: F401
 from flowfile_frame.rest_api import read_api  # noqa: F401

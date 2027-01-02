@@ -12,6 +12,8 @@ from typing import Any, Literal
 
 import yaml
 
+from shared.documents import UnreadableDocument, load_yaml
+
 
 class ProjectDumper(yaml.Dumper):
     """PyYAML's dumper with the list style of flow and project files, so their bytes do not depend on what
@@ -41,8 +43,11 @@ def dump(data: Any, style: Literal["flow", "project"] = "flow") -> str:
 
 
 def load(text: str) -> Any:
-    """A YAML or JSON document as plain data; JSON is YAML. Text that does not parse is a ``ValueError``."""
+    """A YAML or JSON document as plain data; JSON is YAML. Text that does not parse, or that stands for too much
+    (``shared.documents``), is a ``ValueError``."""
     try:
-        return yaml.safe_load(text)
+        return load_yaml(text)
+    except UnreadableDocument:
+        raise
     except yaml.YAMLError as e:
         raise ValueError(f"not YAML: {e}") from None

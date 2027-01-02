@@ -2,6 +2,7 @@
 
 import datetime
 import json
+import os
 from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NamedTuple
@@ -312,7 +313,8 @@ def _catalog_table_identity(table_name: str, existing, dest_path: str, base_uri:
 
     *base_uri* is the object-storage root, ``None`` for the catalog tables directory; *existing* is the table's
     record, ``None`` for a new table. A *dest_path* that is not that root joined with a directory name raises
-    ``ValueError``, since a write by identity would put the table somewhere other than its record says.
+    ``ValueError``, since a write by identity would put the table somewhere other than its record says. An existing
+    table on local disk carries *dest_path* along, for a compute whose catalog directory is another one to refuse it.
     """
     dir_name = _catalog_table_dir_name(dest_path)
     root = base_uri if base_uri is not None else str(storage.catalog_tables_directory)
@@ -323,7 +325,10 @@ def _catalog_table_identity(table_name: str, existing, dest_path: str, base_uri:
             "identity, which cannot name that location."
         )
     return CatalogTableIdentity(
-        table_id=existing.id if existing is not None else None, table_name=dir_name, base_uri=base_uri
+        table_id=existing.id if existing is not None else None,
+        table_name=dir_name,
+        base_uri=base_uri,
+        stored_at=os.path.abspath(dest_path) if existing is not None and base_uri is None else None,
     )
 
 
@@ -995,7 +1000,8 @@ def _answered_location(table_name: str, dest: PhysicalDestination, report: dict[
     """Where the table written to *dest* now is, from its operation's report.
 
     By identity a new table is where compute answered; an existing one stays where its record resolved, and an answer
-    naming another location raises ``ValueError``, so nothing is registered.
+    naming another location raises ``ValueError``, so nothing is registered. The compute refuses such a write itself
+    before it writes (``CatalogTableIdentity.stored_at``); this holds for one that does not.
     """
     answered = report.get("table_path") if dest.by_identity else None
     if answered and dest.existing is None:
@@ -1003,7 +1009,7 @@ def _answered_location(table_name: str, dest: PhysicalDestination, report: dict[
     if answered and not _same_location(answered, dest.path):
         raise ValueError(
             f"Catalog table '{table_name}' is stored at {dest.path}, but the compute answered {answered}, "
-            "which is another location; the write is not registered and the table keeps its data."
+            "which is another location; the write is not registered."
         )
     return dest.path
 

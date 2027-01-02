@@ -52,6 +52,7 @@ CODEGEN_TESTS = (
     "test_multi_field_formula_replace_all_round_trip",
     "test_multiple_output_formats",
     "test_node_reference_in_join",
+    "test_nodes_that_make_shapes_flowframe_export_calls_the_native_methods",
     "test_parquet_read",
     "test_pivot_operation",
     "test_random_split_per_handle_downstream",

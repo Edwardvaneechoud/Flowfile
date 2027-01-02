@@ -27,11 +27,9 @@
 
       <div class="listbox-wrapper">
         <div class="listbox-subtitle">Output</div>
-        <geo-field
-          id="geo-distance-output"
-          label="Output column"
-          hint="Metres on longitude/latitude, else the units of the coordinate system."
-        >
+        <geo-unit-field id="geo-distance-unit" v-model="settings.unit" />
+
+        <geo-field id="geo-distance-output" label="Output column">
           <el-input id="geo-distance-output" v-model="settings.output_column_name" size="small" />
         </geo-field>
       </div>
@@ -49,7 +47,9 @@ import { useNodeSettings } from "../../../../../composables/useNodeSettings";
 import GenericNodeSettings from "../../../baseNode/genericNodeSettings.vue";
 import type { GeoDistanceInput, NodeData, NodeGeoDistance } from "../../../../../types/node.types";
 import GeoField from "../geoShared/GeoField.vue";
+import GeoUnitField from "../geoShared/GeoUnitField.vue";
 import {
+  DEFAULT_UNIT,
   NO_GEOMETRY_HINT,
   createNodeBase,
   geometryOptions,
@@ -60,6 +60,7 @@ import {
 const createSettings = (): GeoDistanceInput => ({
   from_column: "",
   to_column: "",
+  unit: DEFAULT_UNIT,
   output_column_name: "distance",
 });
 

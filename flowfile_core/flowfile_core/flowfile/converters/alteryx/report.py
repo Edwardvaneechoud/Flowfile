@@ -72,7 +72,7 @@ class CoverageSummary(BaseModel):
     counting comments is what let the first version of this report claim 74% coverage on
     a corpus where 45% of the tools were mapped. ``in_scope`` leaves out the tools Flowfile
     has decided not to convert, so the percentage a reader judges the importer by is not
-    diluted by spatial and reporting tools that are never coming.
+    diluted by reporting and image tools that are never coming.
     """
 
     tools: int

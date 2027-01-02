@@ -1550,6 +1550,18 @@ class TableService:
             if table_id != except_table_id
         )
 
+    def _refuse_anothers_location(self, table: CatalogTable, location: str) -> None:
+        """Refuse a write of *table* to *location* that would change another table's data (``TableLocationTakenError``).
+
+        Of several records naming one location the first registered holds it, so that table is still written. A
+        location that *table*'s own record does not name is refused when any other record names it.
+        """
+        wanted = _location_key(location)
+        own = wanted == _location_key(table.file_path)
+        for table_id, path in self.repo.list_table_locations():
+            if table_id != table.id and (table_id < table.id or not own) and _location_key(path) == wanted:
+                raise TableLocationTakenError(not_written=table.name)
+
     def require_reported_location(self, table_id: int, table_path: str, user_id: int) -> None:
         """Refuse *table_path* as the location a caller reports for *table_id* after writing it.
 
@@ -1580,6 +1592,9 @@ class TableService:
         only chooses where a new table is created. An SCD2 table overwritten as a plain one gets a fresh
         directory instead, as it is partitioned on its is-current column and a Delta overwrite cannot drop a
         partition column. The record moves there at registration; the old local directory is removed after.
+
+        Raises:
+            TableLocationTakenError: The table's location is another table's (``_refuse_anothers_location``).
         """
         existing = self.repo.get_table_by_name(table_name, namespace_id)
 
@@ -1588,6 +1603,8 @@ class TableService:
                 raise TableExistsError(name=table_name, namespace_id=namespace_id)
             if is_server_mode():
                 plain_table_folder(existing.file_path)
+            if existing.file_path:
+                self._refuse_anothers_location(existing, existing.file_path)
 
             if write_mode == "overwrite" and getattr(existing, "scd2_config", None):
                 dir_name = f"{table_name}_{uuid4().hex[:8]}"
@@ -1603,6 +1620,7 @@ class TableService:
                 return existing, str(old_path_p), write_mode
 
             new_dir = old_path_p.parent / old_path_p.stem
+            self._refuse_anothers_location(existing, str(new_dir))
             return existing, str(new_dir), write_mode
 
         dir_name = f"{table_name}_{uuid4().hex[:8]}"

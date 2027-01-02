@@ -1,12 +1,15 @@
 import { describe, expect, it } from "vitest";
 import type { FileColumn, TableExample } from "../../../../../types/node.types";
 import {
+  ACTION_OPTIONS,
   columnOptions,
   geometryOptions,
   measureColumns,
   missingSettingsError,
   normalizeCrs,
   onlyGeometryColumn,
+  optionHint,
+  valueOptions,
 } from "./geo";
 
 const POINT = `Extension('geoarrow.point', Struct({'x': Float64, 'y': Float64}), '{"crs":"EPSG:4326"}')`;
@@ -40,8 +43,15 @@ describe("column options", () => {
     expect(geometryOptions(input).map((o) => o.value)).toEqual(["shop"]);
   });
 
+  it("keeps only the plain columns to group or order by", () => {
+    const input = table(column("city"), column("shop", true));
+    expect(valueOptions(input).map((o) => o.value)).toEqual(["city"]);
+    expect(valueOptions({ ...table(), columns: ["x"] }).map((o) => o.value)).toEqual(["x"]);
+  });
+
   it("is empty without an input", () => {
     expect(columnOptions(null)).toEqual([]);
+    expect(valueOptions(null)).toEqual([]);
     expect(geometryOptions(undefined)).toEqual([]);
   });
 });
@@ -52,6 +62,13 @@ describe("onlyGeometryColumn", () => {
     expect(onlyGeometryColumn(table(column("a", true), column("b", true)))).toBe("");
     expect(onlyGeometryColumn(table(column("city")))).toBe("");
     expect(onlyGeometryColumn(null)).toBe("");
+  });
+});
+
+describe("optionHint", () => {
+  it("describes the chosen option as a sentence, and nothing for an unknown one", () => {
+    expect(optionHint(ACTION_OPTIONS, "intersection")).toBe("The area the two share.");
+    expect(optionHint(ACTION_OPTIONS, "")).toBe("");
   });
 });
 

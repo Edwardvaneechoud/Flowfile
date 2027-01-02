@@ -18,11 +18,7 @@
 
       <div class="listbox-wrapper">
         <div class="listbox-subtitle">Measures</div>
-        <geo-field
-          id="geo-spatial-info-measures"
-          label="Add a column for"
-          hint="Area and length are in metres (square metres for area) on longitude/latitude, else in the units of the coordinate system."
-        >
+        <geo-field id="geo-spatial-info-measures" label="Add a column for">
           <el-checkbox-group
             id="geo-spatial-info-measures"
             v-model="settings.measures"
@@ -43,6 +39,12 @@
             </li>
           </ul>
         </geo-field>
+
+        <geo-unit-field
+          id="geo-spatial-info-unit"
+          v-model="settings.unit"
+          note="For length, and squared for area."
+        />
       </div>
     </generic-node-settings>
   </div>
@@ -62,7 +64,9 @@ import type {
   NodeGeoSpatialInfo,
 } from "../../../../../types/node.types";
 import GeoField from "../geoShared/GeoField.vue";
+import GeoUnitField from "../geoShared/GeoUnitField.vue";
 import {
+  DEFAULT_UNIT,
   MEASURE_OPTIONS,
   NO_GEOMETRY_HINT,
   createNodeBase,
@@ -75,6 +79,7 @@ import {
 const createSettings = (): GeoSpatialInfoInput => ({
   geometry_column: "",
   measures: ["area", "length", "centroid"],
+  unit: DEFAULT_UNIT,
 });
 
 const nodeStore = useNodeStore();

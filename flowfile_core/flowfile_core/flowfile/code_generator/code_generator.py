@@ -27,7 +27,7 @@ from flowfile_core.flowfile.code_generator.expression_helpers import (
 )
 from flowfile_core.flowfile.code_generator.join_handlers import JoinHandlersMixin
 from flowfile_core.flowfile.code_generator.literals import python_literal
-from flowfile_core.flowfile.code_generator.native_handlers import FLOW_VAR, NativeHandlersMixin, literal_lines
+from flowfile_core.flowfile.code_generator.native_handlers import FLOW_VAR, NativeHandlersMixin, call, literal_lines
 from flowfile_core.flowfile.code_generator.param_codegen import (
     SENTINEL_PREFIX,
     apply_param_sentinels,
@@ -39,13 +39,13 @@ from flowfile_core.flowfile.code_generator.param_codegen import (
     restore_sentinels_to_refs,
 )
 from flowfile_core.flowfile.code_generator.spatial_handlers import (
-    SPATIAL_MATCH_OUTPUTS,
     SpatialFlowFrameHandlersMixin,
     SpatialHandlersMixin,
 )
 from flowfile_core.flowfile.code_generator.transform_handlers import TransformHandlersMixin
 from flowfile_core.flowfile.flow_data_engine.flow_file_column.main import FlowfileColumn
 from flowfile_core.flowfile.flow_data_engine.flow_file_column.utils import cast_str_to_polars_type
+from flowfile_core.flowfile.flow_data_engine.geospatial import MATCH_OUTPUTS
 from flowfile_core.flowfile.flow_data_engine.hierarchy import (
     HIERARCHY_OUTPUT_ALIAS,
     INTEGER_NODE_ID_BITS,
@@ -512,6 +512,10 @@ NODE_TYPE_VAR_LABEL: dict[str, str] = {
     "geo_distance": "with_distance",
     "geo_spatial_match": "spatial_match",
     "geo_find_nearest": "nearest",
+    "geo_generalize": "generalized",
+    "geo_spatial_process": "processed",
+    "geo_build_shapes": "shapes",
+    "geo_make_grid": "grid",
     "window_functions": "windowed",
     "train_model": "trained",
     "apply_model": "scored",
@@ -2238,6 +2242,7 @@ class FlowGraphCodeConverter(
         lines.append(self._function_def_line())
         lines.append('    """')
         lines.append(f"    ETL Pipeline: {self.flow_graph.__name__}")
+        lines.extend(self._docstring_description())
         lines.append("    Generated from Flowfile")
         lines.append('    """')
         lines.append("    ")
@@ -2252,6 +2257,10 @@ class FlowGraphCodeConverter(
         self._append_module_epilogue(lines)
 
         return "\n".join(lines)
+
+    def _docstring_description(self) -> list[str]:
+        """The flow's description as indented docstring lines; only the Polars export writes it there."""
+        return []
 
     def _function_def_line(self) -> str:
         if not self._codegen_params:
@@ -2283,6 +2292,13 @@ class FlowGraphToPolarsConverter(FlowGraphCodeConverter):
     def __init__(self, flow_graph: FlowGraph):
         super().__init__(flow_graph)
         self.imports.add("import polars as pl")
+
+    def _docstring_description(self) -> list[str]:
+        description = self.flow_graph.flow_settings.description
+        if not description:
+            return []
+        text = description.replace("\\", "\\\\").replace('"""', '\\"\\"\\"')
+        return ["", *(f"    {line}" if line else "" for line in text.split("\n")), ""]
 
     def _handle_random_split(
         self, settings: input_schema.NodeRandomSplit, var_name: str, input_vars: dict[str, str]
@@ -2483,8 +2499,25 @@ class FlowGraphToFlowFrameConverter(SpatialFlowFrameHandlersMixin, NativeHandler
         if declarations:
             body = [*declarations, "", *body]
         if any(f"flow_graph={FLOW_VAR}" in line for line in body):
-            return [f"{FLOW_VAR} = ff.create_flow_graph()", "", *body]
-        return body
+            body = [f"{FLOW_VAR} = ff.create_flow_graph()", "", *body]
+        return body + self._description_lines(body)
+
+    def _description_lines(self, body: list[str]) -> list[str]:
+        """``ff.set_flow_description`` on what the pipeline returns, when the flow has a description.
+
+        It comes last, since frames of separate graphs are only one flow once ``body`` has joined them.
+        A variable ``body`` sets to ``None`` (a subflow without outputs, in a project) has no flow to describe.
+        """
+        description = self.flow_graph.flow_settings.description
+        frames = sorted(self._return_referenced_vars())
+        frames = [var for var in frames if not any(line.startswith(f"{var} = None") for line in body)]
+        if not description or not frames:
+            return []
+        text = "\n    ".join(literal_lines(description))
+        if len(frames) == 1:
+            return ["", *call("ff.set_flow_description", [frames[0], text]).split("\n")]
+        lines = call("ff.set_flow_description", ["_frame", text]).split("\n")
+        return ["", f"for _frame in ({', '.join(frames)}):", *(f"    {line}" for line in lines)]
 
     def _declared_group_ids(self) -> list[int]:
         """Every group a tagged node is in, with its ancestors, parents before children (then by id)."""
@@ -2542,8 +2575,8 @@ class FlowGraphToFlowFrameConverter(SpatialFlowFrameHandlersMixin, NativeHandler
             suffixes = [split.name for split in getattr(self._settings_for(node), "splits", None) or []]
             if self._is_filter_split(node):
                 rename[f"_filter_{em.node_id}_pred"], suffixes = f"{label}_pred", ["pass", "fail"]
-            if node.node_type == "geo_spatial_match":
-                suffixes = list(SPATIAL_MATCH_OUTPUTS)
+            if node.node_type in ("geo_spatial_match", "geo_find_nearest"):
+                suffixes = list(MATCH_OUTPUTS)
             for name in [em.var_name, *(f"{prefix}_{suffix}" for suffix in suffixes)]:
                 if name == prefix or name.startswith(f"{prefix}_"):
                     rename[name] = label + name[len(prefix) :]

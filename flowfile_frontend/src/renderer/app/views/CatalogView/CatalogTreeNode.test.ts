@@ -56,13 +56,14 @@ const hub = ns({
 
 let host: HTMLElement;
 
-const mount = async (node: NamespaceTree) => {
+const mount = async (node: NamespaceTree, searchQuery = "") => {
   host = await mountIn(CatalogTreeNode, {
     props: {
       node,
       selectedFlowId: null,
       selectedArtifactId: null,
       selectedTableId: null,
+      searchQuery,
     },
     pinia: createPinia(),
     stubs,
@@ -355,5 +356,39 @@ describe("a catalog kept elsewhere", () => {
     expect(host.querySelector("[data-testid='external-refresh']")).toBeNull();
     expect(host.querySelector("[data-testid='external-listed']")).toBeNull();
     expect(host.querySelector("[data-testid='external-tables-refresh']")).toBeNull();
+  });
+});
+
+describe("a flow's summary in the tree", () => {
+  const schema = ns({
+    id: 80,
+    name: "default",
+    level: 1,
+    flows: [
+      flow({ id: 81, name: "orders", summary: "Weekly revenue per region." }),
+      flow({ id: 82, name: "revenue-check", summary: null }),
+      flow({ id: 83, name: "stock", summary: "Counts what is left." }),
+    ],
+  });
+  const summaries = () =>
+    Array.from(host.querySelectorAll("[data-testid='tree-flow-summary']")).map((el) => text(el));
+
+  it("shows only while filtering, under the flows that matched", async () => {
+    await mount(schema);
+    expect(host.querySelectorAll(".tree-flow")).toHaveLength(3);
+    expect(summaries()).toEqual([]);
+
+    await mount(schema, "Revenue");
+    expect(Array.from(host.querySelectorAll(".flow-name")).map((el) => text(el))).toEqual([
+      "orders",
+      "revenue-check",
+    ]);
+    expect(summaries()).toEqual(["Weekly revenue per region."]);
+  });
+
+  it("stays off a flow that shows only because its schema's name matched", async () => {
+    await mount(schema, "default");
+    expect(host.querySelectorAll(".tree-flow")).toHaveLength(3);
+    expect(summaries()).toEqual([]);
   });
 });

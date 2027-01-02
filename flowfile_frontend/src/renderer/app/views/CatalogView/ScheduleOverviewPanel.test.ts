@@ -5,12 +5,17 @@ import { h, type FunctionalComponent } from "vue";
 import { createPinia, setActivePinia } from "pinia";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ns } from "../../__fixtures__/catalogTree";
-import { element, mountIn, text } from "../../__fixtures__/mount";
+import { element, mountIn, settle, text } from "../../__fixtures__/mount";
 import { useCatalogStore } from "../../stores/catalog-store";
 import type { FlowSchedule, SchedulerStatus } from "../../types/catalog.types";
 
 vi.mock("../../services/axios.config", () => ({ default: {} }));
-vi.mock("../../api/catalog.api", () => ({ CatalogApi: {} }));
+const api = vi.hoisted(() => ({
+  getSchedulers: vi.fn(),
+  startScheduler: vi.fn(),
+  stopScheduler: vi.fn(),
+}));
+vi.mock("../../api/catalog.api", () => ({ CatalogApi: api }));
 vi.mock("../../services/auth.service", () => ({
   authService: { isInDesktopMode: () => true },
 }));
@@ -106,6 +111,29 @@ describe("ScheduleOverviewPanel", () => {
     expect(bars()[0].querySelector("button")).toBeNull();
     expect(bars()[0].classList).not.toContain("scheduler-inactive");
     expect(host.querySelector(".scheduler-warning")).toBeNull();
+  });
+
+  it("offers Start beside the server's words to undo a Stop", async () => {
+    const note = "Schedules made here run on team-1 after a publish.";
+    await mount({
+      schedules: [schedule(3, "local")],
+      schedulers: [{ active: true }],
+      ownOffered: true,
+    });
+    const press = async (status: SchedulerStatus) => {
+      api.getSchedulers.mockResolvedValue([status]);
+      bars()[0].querySelector("button")!.click();
+      await settle();
+    };
+
+    await press({ active: false, note, stopped_by_hand: true });
+    expect(api.stopScheduler).toHaveBeenCalledOnce();
+    expect(text(bars()[0])).toContain(note);
+    expect(text(bars()[0].querySelector("button"))).toBe("Start");
+
+    await press({ active: true });
+    expect(api.startScheduler).toHaveBeenCalledOnce();
+    expect(text(bars()[0].querySelector("button"))).toBe("Stop");
   });
 
   const pending = () => host.querySelector('[data-testid="schedules-pending"]');

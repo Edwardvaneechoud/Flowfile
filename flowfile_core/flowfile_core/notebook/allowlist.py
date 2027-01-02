@@ -77,6 +77,7 @@ FL_VERDICTS: dict[str, tuple[str, str]] = {
     "transform_schema": (REFUSE, "is a module"),
     **{name: (REFUSE, "writes or reads stored connections") for name in _CONNECTION_HELPERS},
     "register_flow": (REFUSE, "writes a flow file and a catalog row"),
+    "set_flow_description": (REFUSE, "sets the flow's description, which a sync does not push to the canvas"),
     **{
         name: (REFUSE, "navigates the catalog, and can create namespaces")
         for name in ("CatalogReference", "SchemaReference", "get_catalog", "list_catalogs", "default_schema")
@@ -110,9 +111,10 @@ _FORMULA_DT = (
 _FRAME_METHODS = (
     "add_to_group", "apply_model", "data_cleansing", "drop", "dynamic_rename", "evaluate_model",
     "explode_hierarchy", "filter",
-    "filter_split", "fuzzy_join", "geo_buffer", "geo_create_points", "geo_distance", "geo_find_nearest",
-    "geo_spatial_info", "geo_spatial_match", "group_by", "head", "join", "multi_field_formula", "pivot", "polars_code",
-    "random_split", "rename", "sample", "select", "solve_graph", "sort", "text_to_rows", "to_flow_output",
+    "filter_split", "fuzzy_join", "geo_buffer", "geo_build_shapes", "geo_create_points", "geo_distance",
+    "geo_find_nearest", "geo_generalize", "geo_make_grid", "geo_spatial_info", "geo_spatial_match",
+    "geo_spatial_process", "group_by", "head", "join", "multi_field_formula", "pivot", "polars_code", "random_split",
+    "rename", "sample", "select", "solve_graph", "sort", "text_to_rows", "to_flow_output",
     "train_model", "unique", "unpivot", "wait_for", "with_columns", "with_row_index", "write_csv", "write_excel",
     "write_parquet",
 )  # fmt: skip

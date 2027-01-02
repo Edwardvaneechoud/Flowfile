@@ -73,6 +73,10 @@ export const NODE_DOC_PAGES: Readonly<Record<string, string>> = {
   geo_distance: "spatial.html#distance",
   geo_spatial_match: "spatial.html#spatial-match",
   geo_find_nearest: "spatial.html#find-nearest",
+  geo_generalize: "spatial.html#generalize",
+  geo_spatial_process: "spatial.html#spatial-process",
+  geo_build_shapes: "spatial.html#build-shapes",
+  geo_make_grid: "spatial.html#make-grid",
 
   // ml.html
   random_split: "ml.html#random-split",

@@ -1,6 +1,33 @@
 <template>
   <div ref="designerRoot" class="designer-view">
     <div v-if="initialLoadComplete" class="header">
+      <div class="actions-section">
+        <pop-over v-if="hasOpenFlow" content="About this flow" placement="bottom">
+          <button
+            type="button"
+            class="header-btn header-btn--icon"
+            :class="{ 'is-on': descriptions.panelOpen }"
+            aria-label="About this flow"
+            :aria-pressed="descriptions.panelOpen"
+            data-testid="about-flow-toggle"
+            @click="descriptions.panelOpen = !descriptions.panelOpen"
+          >
+            <span class="material-icons" aria-hidden="true">info</span>
+          </button>
+        </pop-over>
+        <header-buttons
+          ref="headerButtons"
+          @open-flow="openFlow"
+          @refresh-flow="refreshFlow"
+          @flow-saved="handleFlowSaved"
+        />
+        <template v-if="hasOpenFlow">
+          <undo-redo-controls ref="undoRedoControls" />
+          <span class="header-sep" aria-hidden="true" />
+          <flow-action-cluster ref="flowCluster" @open-settings="headerButtons?.openSettings()" />
+          <span class="header-sep" aria-hidden="true" />
+        </template>
+      </div>
       <div class="tabs-section">
         <flow-selector
           ref="flowSelector"
@@ -14,19 +41,6 @@
           @create-at-location="headerButtons?.openCreateDialog()"
           @import-alteryx="headerButtons?.openAlteryxDialog()"
         />
-      </div>
-      <div class="actions-section">
-        <header-buttons
-          ref="headerButtons"
-          @open-flow="openFlow"
-          @refresh-flow="refreshFlow"
-          @flow-saved="handleFlowSaved"
-        />
-        <template v-if="hasOpenFlow">
-          <undo-redo-controls ref="undoRedoControls" />
-          <span class="header-sep" aria-hidden="true" />
-          <right-action-cluster ref="rightCluster" @open-settings="headerButtons?.openSettings()" />
-        </template>
       </div>
     </div>
     <!-- Initial-boot loading state: shown only until the first setup completes.
@@ -47,7 +61,7 @@
         @undo="undoRedoControls?.handleUndo()"
         @redo="undoRedoControls?.handleRedo()"
         @save="headerButtons?.openSaveModal()"
-        @run="rightCluster?.runFlow()"
+        @run="flowCluster?.runFlow()"
         @new="headerButtons?.handleQuickCreate()"
         @open="headerButtons?.openOpenDialog()"
         @open-settings="headerButtons?.openSettings()"
@@ -100,17 +114,19 @@ import {
   defineAsyncComponent,
 } from "vue";
 import HeaderButtons from "../../components/layout/Header/HeaderButtons.vue";
-import RightActionCluster from "../../components/layout/Header/RightActionCluster.vue";
+import FlowActionCluster from "../../components/layout/Header/FlowActionCluster.vue";
 import CanvasFlow from "./Canvas.vue";
 import FlowSelector from "../FlowSelectorView/FlowSelectorView.vue";
 import UndoRedoControls from "./UndoRedoControls.vue";
 import DesignerEmptyState from "./DesignerEmptyState.vue";
+import PopOver from "../../features/designer/editor/PopOver.vue";
 import MergeConflictsBar from "../../features/designer/components/MergeConflictsBar.vue";
 import { FlowApi } from "../../api";
 import { fetchNodes } from "../../features/designer/utils";
 import type { NodeTemplate, FlowSettings } from "../../types";
 import { useNodeStore } from "../../stores/column-store";
 import { useEditorStore } from "../../stores/editor-store";
+import { useFlowDescriptionStore } from "../../stores/flow-description-store";
 import { useFlowOpener } from "../../composables/useFlowOpener";
 import type { RecentFlow } from "../../composables/useRecentFlows";
 import { resolveBootFlowId, resolveNextFlowAfterClose } from "./flowSessionState";
@@ -134,7 +150,7 @@ const isLoading = ref(true);
 const isSwitching = ref(false);
 const canvasFlow = ref<InstanceType<typeof CanvasFlow>>();
 const headerButtons = ref<InstanceType<typeof HeaderButtons>>();
-const rightCluster = ref<InstanceType<typeof RightActionCluster>>();
+const flowCluster = ref<InstanceType<typeof FlowActionCluster>>();
 const undoRedoControls = ref<InstanceType<typeof UndoRedoControls>>();
 const flowSelector = ref<InstanceType<typeof FlowSelector>>();
 const nodeOptions = ref<NodeTemplate[]>([]);
@@ -142,6 +158,7 @@ const initialLoadComplete = ref(false);
 
 const nodeStore = useNodeStore();
 const editorStore = useEditorStore();
+const descriptions = useFlowDescriptionStore();
 const CodeGenerator = defineAsyncComponent(() => import("./CodeGenerator/CodeGenerator.vue"));
 
 const CODE_DOCK_WIDTH_KEY = "flowfile.codeDock.width.v1";

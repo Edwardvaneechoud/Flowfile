@@ -35,7 +35,7 @@ export interface HubOrigin {
 export interface FlowSettings {
   flow_id: number;
   name: string;
-  description?: string;
+  description?: string | null;
   source_registration_id?: number | null;
   hub_origin?: HubOrigin | null;
   save_location?: string;

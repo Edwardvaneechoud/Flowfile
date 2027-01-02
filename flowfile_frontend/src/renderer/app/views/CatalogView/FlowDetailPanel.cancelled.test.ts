@@ -5,6 +5,9 @@ vi.mock("../../api/catalog.api", () => ({ CatalogApi: { getSavePlaces: vi.fn(asy
 // The panel's children that reach the file browser, sharing or the API layer are not what is shown here.
 vi.mock("./ApiEndpointPanel.vue", () => ({ default: { render: () => null } }));
 vi.mock("./components/ScheduleTable.vue", () => ({ default: { render: () => null } }));
+vi.mock("../../components/flowDescription/CatalogFlowDescription.vue", () => ({
+  default: { render: () => null },
+}));
 vi.mock("../../components/sharing/ShareDialog.vue", () => ({ default: { render: () => null } }));
 vi.mock("../../components/sharing/SharedBadge.vue", () => ({ default: { render: () => null } }));
 vi.mock("../../components/common", () => ({
