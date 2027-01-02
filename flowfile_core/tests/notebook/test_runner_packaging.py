@@ -46,7 +46,7 @@ def test_generated_spec_collects_the_frame_package(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     spec_path = create_spec_file(".", "main.py", "probe", ["polars"], NOTEBOOK_COLLECTED_PACKAGES)
     spec = Path(spec_path).read_text(encoding="utf-8")
-    hidden = spec.split("hiddenimports=", 1)[1].split("excludes=", 1)[0]
+    hidden = spec.split("hiddenimports=", 1)[1].split("\n    excludes=", 1)[0]
     assert "collected_hiddenimports" in hidden
     assert "for _pkg in ['flowfile_frame']:" in spec
 
