@@ -44,7 +44,7 @@ from tests.project.test_kinds import (
     drop_owner,
 )
 
-TWELVE = [
+THIRTEEN = [
     "secrets",
     "database_connection",
     "cloud_connection",
@@ -57,8 +57,9 @@ TWELVE = [
     "visualizations",
     "dashboards",
     "notebook",
+    "remote_tables",
 ]
-TEN = [k for k in TWELVE if k not in ("tables", "models")]
+ELEVEN = [k for k in THIRTEEN if k not in ("tables", "models")]
 
 
 @pytest.fixture(autouse=True)
@@ -146,22 +147,22 @@ def test_init_lists_every_kind_and_the_toggle_moves_the_data_kinds(tmp_path, eve
     _init(root, every_kind)
     raw = _raw_manifest(root)
     assert raw["project_format"] == 4
-    assert raw["kinds"] == TWELVE
+    assert raw["kinds"] == THIRTEEN
     assert "track_data_artifacts" not in raw
 
     project_sync.update_settings(every_kind, False)
-    assert _raw_manifest(root)["kinds"] == TEN
+    assert _raw_manifest(root)["kinds"] == ELEVEN
     assert read_manifest(root).track_data_artifacts is False
     assert not list(root.glob("tables/*")) and not (root / "models.yaml").exists()
     project_sync.update_settings(every_kind, True)
-    assert _raw_manifest(root)["kinds"] == TWELVE
+    assert _raw_manifest(root)["kinds"] == THIRTEEN
     assert read_manifest(root).track_data_artifacts is True
     assert len(list(root.glob("tables/*.table.yaml"))) == 2 and (root / "models.yaml").exists()
     assert not (root / "tables.yaml").exists()
 
     untracked = tmp_path / "untracked"
     _init(untracked, every_kind, track=False)
-    assert _raw_manifest(untracked)["kinds"] == TEN
+    assert _raw_manifest(untracked)["kinds"] == ELEVEN
 
 
 @pytest.mark.parametrize("tracked", [True, False])
@@ -177,7 +178,7 @@ def test_a_format_1_folder_opens_and_lists_its_kinds_at_the_next_save(tmp_path, 
 
     _, result = project_sync.open_project(str(root), every_kind)
     assert result.imported_flows == 2
-    expected = TWELVE if tracked else TEN
+    expected = THIRTEEN if tracked else ELEVEN
     assert read_manifest(root).kinds == expected
     assert ("tables" in result.by_kind) is tracked
 
@@ -195,7 +196,7 @@ def test_a_kind_the_version_leaves_out_is_neither_imported_nor_pruned(tmp_path, 
     _init(root, every_kind)
     first = git_ops.head_sha(root)
     data = _raw_manifest(root)
-    data["kinds"] = [k for k in TWELVE if k != "kernels"]
+    data["kinds"] = [k for k in THIRTEEN if k != "kernels"]
     _write_manifest(root, data)
     (root / "kernels.yaml").write_text("kernels: []\n", encoding="utf-8")
     without_kernels = git_ops.commit_all(root, "no kernels listed")
@@ -218,7 +219,7 @@ def test_a_listed_kind_no_entry_knows_keeps_its_files_and_is_reported(tmp_path, 
     _init(root, every_kind)
     first = git_ops.head_sha(root)
     data = _raw_manifest(root)
-    data["kinds"] = TWELVE + ["widgets"]
+    data["kinds"] = THIRTEEN + ["widgets"]
     _write_manifest(root, data)
     (root / "widgets").mkdir()
     widget = "kind: widget\nname: w\nsize: [1, 2]\n"
@@ -231,7 +232,7 @@ def test_a_listed_kind_no_entry_knows_keeps_its_files_and_is_reported(tmp_path, 
 
     project_sync.save_version(every_kind, "a save")
     assert (root / "widgets" / "w.yaml").read_text(encoding="utf-8") == widget
-    assert _raw_manifest(root)["kinds"] == TWELVE + ["widgets"]
+    assert _raw_manifest(root)["kinds"] == THIRTEEN + ["widgets"]
     assert Repo(str(root)).git.show("HEAD:widgets/w.yaml") + "\n" == widget
 
     older = project_sync.restore_version(every_kind, first)
@@ -239,7 +240,7 @@ def test_a_listed_kind_no_entry_knows_keeps_its_files_and_is_reported(tmp_path, 
     back = project_sync.restore_version(every_kind, with_widgets)
     assert back.unknown_kinds == ["widgets"]
     assert (root / "widgets" / "w.yaml").read_text(encoding="utf-8") == widget
-    assert _raw_manifest(root)["kinds"] == TWELVE + ["widgets"]
+    assert _raw_manifest(root)["kinds"] == THIRTEEN + ["widgets"]
 
     reloaded = project_sync.reload_from_disk(every_kind)
     assert reloaded.unknown_kinds == ["widgets"]

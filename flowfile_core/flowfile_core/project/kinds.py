@@ -58,9 +58,7 @@ class Kind:
     says a delete does, ``None`` for a kind that is never deleted, whose removals are then not reported;
     ``delete(ctx, keys)`` deletes the objects of those ``entries`` keys from the database. ``before`` names kinds
     that come after this one; ``apply(ctx, entries)`` writes a kind the importer has no code for; ``same(a, b)``
-    says whether two entry texts that differ still hold the same object; ``unlisted_export(ctx)`` gives the files of
-    the kind that a project which does not list it holds too, which ``entries`` must leave out, so no comparison
-    sees them."""
+    says whether two entry texts that differ still hold the same object."""
 
     name: str
     label: str
@@ -76,7 +74,6 @@ class Kind:
     delete: Callable[[ExportContext, list], None] | None = None
     apply: Callable[[ExportContext, dict], None] | None = None
     same: Callable[[str, str], bool] | None = None
-    unlisted_export: Callable[[ExportContext], dict[str, str]] | None = None
 
 
 @dataclass(frozen=True)
@@ -229,13 +226,12 @@ def managed_patterns() -> list[str]:
 
 
 def snapshot(ctx: ExportContext) -> dict[str, str]:
-    """The export of every kind ``ctx`` lists, and the ``unlisted_export`` of the others, as one ``{path: text}``
-    tree, nothing written."""
+    """Every kind's export as one ``{path: text}`` tree, nothing written."""
     tree: dict[str, str] = {}
     for kind in ordered():
-        export = kind.export if ctx.kinds is None or kind.name in ctx.kinds else kind.unlisted_export
-        if export is not None:
-            tree.update(export(ctx))
+        if ctx.kinds is not None and kind.name not in ctx.kinds:
+            continue
+        tree.update(kind.export(ctx))
     return tree
 
 

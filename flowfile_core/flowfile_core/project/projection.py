@@ -197,16 +197,19 @@ class FlowFile(NamedTuple):
 def _remote_tables(data: dict) -> dict[tuple, str]:
     """The tables a flow's catalog writers write into a remote catalog. A name a flow parameter fills in is known only
     when the flow runs, so it gives none; nor does one whose schema is not written ``catalog.schema``, as a further dot
-    there could belong to either. A dot in the table's own name is part of that name."""
+    there could belong to either, or one that is not text. A dot in the table's own name is part of that name."""
     tables: dict[tuple, str] = {}
     for node in data.get("nodes") or []:
         settings = node.get("setting_input") if node.get("type") == "catalog_writer" else None
         write = settings.get("catalog_write_settings") if isinstance(settings, dict) else None
-        if not isinstance(write, dict) or not table_sources.is_remote(write.get("source")):
+        if not isinstance(write, dict):
             continue
-        key = (*(write.get("namespace_full_name") or "").split("."), write.get("table_name"))
-        if len(key) == 3 and all(key) and not any("${" in part for part in key):
-            tables[key] = write["source"]
+        source, schema, name = (write.get(field) for field in ("source", "namespace_full_name", "table_name"))
+        if not all(isinstance(value, str) for value in (source, schema, name)) or not table_sources.is_remote(source):
+            continue
+        key = (*schema.split("."), name)
+        if len(key) == 3 and all(key) and "${" not in f"{schema}.{name}":
+            tables[key] = source
     return tables
 
 
@@ -563,43 +566,31 @@ def _table_stems(keys: list[tuple]) -> dict[tuple, str]:
     return stems
 
 
-def _remote_table_entry(key: tuple, source: str) -> dict:
-    """What a file says of a table a remote catalog keeps: its name and which catalog, as its record is kept there."""
-    catalog, schema, name = key
+def export_remote_tables(remote: dict[tuple, str]) -> dict[str, str]:
+    """``{path: text}`` of the tables flows write into a remote catalog (``FlowFile.remote_tables``): each one's name
+    and which catalog, as its record is kept there."""
+    stems = _table_stems(list(remote))
     return {
-        "name": name,
-        "namespace": {"catalog": catalog, "schema": schema},
-        "table_type": "physical",
-        "storage_format": "delta",
-        "pointer": {"type": "remote", "source": source},
+        f"remote_tables/{stems[key]}.table.yaml": dump_yaml(
+            {
+                "name": key[2],
+                "namespace": {"catalog": key[0], "schema": key[1]},
+                "table_type": "physical",
+                "storage_format": "delta",
+                "pointer": {"type": "remote", "source": source},
+            }
+        )
+        for key, source in remote.items()
     }
 
 
-def names_remote_table(entry) -> bool:
-    """Whether a table's entry names a table a remote catalog keeps, which is no table of this install."""
-    pointer = entry.get("pointer") if isinstance(entry, dict) else None
-    return isinstance(pointer, dict) and pointer.get("type") == "remote"
-
-
-def _table_files(by_key: dict[tuple, dict]) -> dict[str, str]:
-    stems = _table_stems(list(by_key))
-    return {f"tables/{stems[key]}.table.yaml": dump_yaml(entry) for key, entry in by_key.items()}
-
-
-def export_remote_tables(remote: dict[tuple, str]) -> dict[str, str]:
-    """``{path: text}`` of the tables flows write into a remote catalog (``FlowFile.remote_tables``)."""
-    return _table_files({key: _remote_table_entry(key, source) for key, source in remote.items()})
-
-
-def export_tables(db: Session, owner_id: int, remote: dict[tuple, str] | None = None) -> dict[str, str]:
+def export_tables(db: Session, owner_id: int) -> dict[str, str]:
     """``{path: text}`` of the owner's physical tables and SQL-view virtual tables, one file each as
     definition + schema + a portable data pointer, the namespace inside the file. Flow-produced virtual tables
     are skipped (their serialized plan isn't portable; re-running the producer flow rebuilds them). Volatile
     data stats (row/size counts, run id, timestamps) are stripped so a pure data write doesn't churn the file.
     An import knows a table by its catalog, schema and name, so of tables sharing all three only the oldest row
-    is written. The lineage rows of tables a catalog kept elsewhere keeps are left out, as that catalog is.
-    ``remote`` are the tables flows write into a remote catalog; a table of the owner's own with the
-    same three names keeps its file."""
+    is written. The lineage rows of tables a catalog kept elsewhere keeps are left out, as that catalog is."""
     rows = (
         db.query(CatalogTable)
         .filter(CatalogTable.owner_id == owner_id, tables_kept_here())
@@ -613,9 +604,8 @@ def export_tables(db: Session, owner_id: int, remote: dict[tuple, str] | None = 
         entry = _table_entry(db, table)
         namespace = entry.get("namespace") or {}
         by_key.setdefault((namespace.get("catalog"), namespace.get("schema"), entry["name"]), entry)
-    for key, source in (remote or {}).items():
-        by_key.setdefault(key, _remote_table_entry(key, source))
-    return _table_files(by_key)
+    stems = _table_stems(list(by_key))
+    return {f"tables/{stems[key]}.table.yaml": dump_yaml(entry) for key, entry in by_key.items()}
 
 
 # --- models (global artifacts) -----------------------------------------------

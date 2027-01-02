@@ -169,9 +169,9 @@ def _plan_changes(root: Path, owner_id: int, sha: str | None) -> list[kinds.Chan
     """``compare(snapshot, target)`` for the tree at ``sha``, or the folder when ``None``, over the kinds the
     target lists, the snapshot exporting those same kinds, so a kind the folder no longer lists is compared too.
     A target without a ``kinds`` list, or without a ``project.yaml``, is compared over the kinds it holds a
-    file for, so a kind it has no file for, or only files of a remote catalog's tables, is left alone. The
-    snapshot leaves the flows of the General catalog out when the target or the folder does not track them, so a
-    pull never removes a flow that only this install holds."""
+    file for, so a kind it has no file for is left alone. The snapshot leaves the flows of the General catalog out
+    when the target or the folder does not track them, so a pull never removes a flow that only this install
+    holds."""
     if sha is None:
         target = kinds.read_tree(root)
         manifest_file = root / MANIFEST_NAME
@@ -183,15 +183,8 @@ def _plan_changes(root: Path, owner_id: int, sha: str | None) -> list[kinds.Chan
     wanted = parse_manifest(data, root.name)
     listed = wanted.kinds
     if "kinds" not in data:
-        held = {}
-        for rel, text in target.items():
-            if (owned := kinds.kind_for_path(rel)) is not None:
-                held.setdefault(owned[0].name, []).append(text)
+        held = {owned[0].name for owned in map(kinds.kind_for_path, target) if owned is not None}
         listed = [name for name in listed if name in held]
-        if "tables" in listed and all(
-            projection.names_remote_table(yaml.load(t, Loader=projection.YAML_LOADER) or {}) for t in held["tables"]
-        ):
-            listed.remove("tables")
     folder = read_manifest(root)
     track_general = wanted.track_general_flows and (folder is None or folder.track_general_flows)
     return kinds.compare(_snapshot(root, owner_id, listed, track_general), target, kinds=listed, strict=True)

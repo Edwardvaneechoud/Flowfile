@@ -4,7 +4,7 @@ A dummy kind with a table of its own, offered through a patched entry-point scan
 kinds it names, exported and staged by a save, previewed, applied and deleted by a reload on the every-kind install,
 and passes ``assert_kind_round_trips``. A kind closing an order cycle and one claiming a core kind's file are
 rejected with core's kinds still working, and a failing apply rolls the whole reload back. Every registered kind
-has an import step or its own ``apply``, so none is skipped by an import.
+that is compared has an import step or its own ``apply``, so none is skipped by an import.
 """
 
 import dataclasses
@@ -24,7 +24,7 @@ from flowfile_core.project.normalize import dump_yaml
 from flowfile_core.project.testing import assert_kind_round_trips
 from tests.project.test_apply import _edit
 from tests.project.test_kinds import FLOW_A
-from tests.project.test_kinds_list import TWELVE, every_kind  # noqa: F401
+from tests.project.test_kinds_list import THIRTEEN, every_kind  # noqa: F401
 
 TABLE = sa.Table(
     "project_test_widgets",
@@ -143,7 +143,9 @@ def test_every_kind_has_an_import_step_or_its_own_apply(widgets):
     names = [k.name for k in kinds.ordered()]
     assert "widget" in names and set(importer._IMPORT_STEPS) <= set(names)
     for kind in kinds.ordered():
-        assert kind.name in importer._IMPORT_STEPS or (kind.entries is not None and kind.apply is not None), kind.name
+        if kind.entries is not None:  # one without is only written: its files follow from another kind's
+            assert kind.name in importer._IMPORT_STEPS or kind.apply is not None, kind.name
+    assert [k.name for k in kinds.ordered() if k.entries is None] == ["remote_tables"]
 
 
 def test_a_package_kind_is_saved_previewed_applied_and_deleted(tmp_path, every_kind, widgets):  # noqa: F811
@@ -184,7 +186,7 @@ def test_a_cycle_and_a_path_clash_are_rejected_and_core_keeps_working(monkeypatc
     assert "cycle" in rejected["loop"]
     assert "'tables/*.table.yaml'" in rejected["ledger"]
     assert "no apply" in rejected["mute"]
-    assert [k.name for k in kinds.ordered()] == TWELVE
+    assert [k.name for k in kinds.ordered()] == THIRTEEN
 
 
 def test_a_failing_apply_rolls_the_reload_back(tmp_path, monkeypatch, every_kind, table):  # noqa: F811

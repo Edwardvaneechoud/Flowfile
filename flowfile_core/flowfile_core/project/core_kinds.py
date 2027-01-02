@@ -1,4 +1,4 @@
-"""Core's twelve project kinds, registered in the order an import applies them.
+"""Core's thirteen project kinds, registered in the order an import applies them.
 
 Each export is a thin call into ``projection``; each ``cap`` is the most files or entries an import accepts.
 Charts, dashboards and catalog tables are one file each; the root list an older folder holds them in stays among
@@ -30,11 +30,12 @@ def _export_schedules(ctx: ExportContext) -> dict[str, str]:
     return projection.export_schedules(ctx.db, ctx.owner_id, stems)
 
 
-def _remote_tables(ctx: ExportContext) -> dict[tuple, str]:
-    """The tables the exported flows write into a remote catalog; none in a project that does not list flows."""
-    if ctx.kinds is not None and "flow" not in ctx.kinds:
-        return {}
-    return {key: source for flow in _flows(ctx).values() for key, source in flow.remote_tables.items()}
+def _export_remote_tables(ctx: ExportContext) -> dict[str, str]:
+    """The tables the project's flows write into a remote catalog. The kind has no ``entries`` and no import step, as
+    its files follow from the flows: none is ever an unsaved change, and none makes a table here."""
+    return projection.export_remote_tables(
+        {key: source for flow in _flows(ctx).values() for key, source in flow.remote_tables.items()}
+    )
 
 
 def _manifest(path: str, build):
@@ -118,11 +119,11 @@ def _per_file_entries(field: str, label_field: str | None = None):
     return entries
 
 
-def _object_entries(list_key: str, field: str, label_field: str = "name", *, key=None, label=None, skip=None):
+def _object_entries(list_key: str, field: str, label_field: str = "name", *, key=None, label=None):
     """Entries of a kind stored one object per file, keyed by ``field`` (or by ``key(object)``, a tuple for a
     composite key, with ``label(object)`` as its row). An older folder's root file gives one per item of its
     ``list_key`` list instead, which a file with the same key replaces; ``_same_yaml`` then calls an item and
-    its file the same object. A file whose object ``skip`` says yes to gives none."""
+    its file the same object."""
     key = key or (lambda obj: obj.get(field))
     label = label or (lambda obj: obj.get(label_field))
 
@@ -131,8 +132,6 @@ def _object_entries(list_key: str, field: str, label_field: str = "name", *, key
         for path in sorted(files, key=lambda rel: "/" in rel):
             data = _load(files[path]) or {}
             if "/" in path:
-                if skip is not None and skip(data):
-                    continue
                 out[key(data) or path] = Entry(str(label(data) or path), path, files[path])
                 continue
             for item in data.get(list_key) or []:
@@ -251,7 +250,7 @@ register(
         "tables",
         "catalog tables",
         ("tables/*.table.yaml", "tables.yaml"),
-        lambda ctx: projection.export_tables(ctx.db, ctx.owner_id, _remote_tables(ctx)),
+        lambda ctx: projection.export_tables(ctx.db, ctx.owner_id),
         after=("namespaces", "flow"),
         cap=500,
         tracked_by_data_flag=True,
@@ -260,12 +259,10 @@ register(
             "name",
             key=importer._table_key,
             label=lambda e: _dotted(*_ns(e), e.get("name")),
-            skip=projection.names_remote_table,
         ),
         delete_label="its data stays on disk",
         delete=importer._delete_tables,
         same=_same_yaml,
-        unlisted_export=lambda ctx: projection.export_remote_tables(_remote_tables(ctx)),
     )
 )
 register(
@@ -341,4 +338,7 @@ register(
         delete=importer._delete_notebook,
         same=_same_yaml,
     )
+)
+register(
+    Kind("remote_tables", "remote table", ("remote_tables/*.table.yaml",), _export_remote_tables, after=("flow",)),
 )

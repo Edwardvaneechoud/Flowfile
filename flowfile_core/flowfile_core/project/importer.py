@@ -642,11 +642,11 @@ def _import_tables(root: Path, owner_id: int) -> set[int]:
     A physical table re-points to its data when present on this machine; when the managed data is
     absent it is rebuilt as a real 0-row Delta table from the stored schema (so it is queryable and
     repopulates when its flow runs). Existing data is never overwritten. A SQL view is rebuilt from
-    its stored query + schema without executing it. A file that names a table a remote catalog keeps makes none."""
+    its stored query + schema without executing it."""
     kept: set[int] = set()
     for entry in _object_entries(root, "tables"):
         name = entry.get("name")
-        if not name or projection.names_remote_table(entry):
+        if not name:
             continue
         ns_id = _resolve_entry_namespace(entry.get("namespace") or {}, owner_id)
         schema = entry.get("schema") or []
@@ -1556,17 +1556,6 @@ def _assert_kind_caps(files: dict[str, list[str]], entries, only=None) -> None:
             _assert_within_cap(entries(kind.paths[0]).get(kind.entries_key, []) or [], kind.cap, _cap_noun(kind))
 
 
-def _capped_kinds(read) -> set[str] | None:
-    """The kinds whose caps count for the manifest ``read()`` gives: every one but a kind that has files where it is
-    not listed (``Kind.unlisted_export``) and is not listed there. ``None``, which is every kind, without a manifest or
-    with one the file checks refuse, such as one that is not a mapping."""
-    try:
-        m = read()
-    except (AttributeError, ValueError, yaml.YAMLError):
-        return None
-    return None if m is None else {k.name for k in kinds.ordered() if k.name in m.kinds or not k.unlisted_export}
-
-
 def preflight_import_caps(root: Path, sha: str) -> None:
     """Validate the size/entry caps over the tree at ``sha`` BEFORE its files are written to disk,
     so a cap breach aborts a restore cleanly (files unchanged, DB untouched) instead of tearing the
@@ -1586,8 +1575,7 @@ def preflight_import_caps(root: Path, sha: str) -> None:
         return (_load_project_file(path, text) or {}) if text else {}
 
     files = _by_kind(sizes)
-    capped = _capped_kinds(lambda: manifest.parse_manifest(_blob_yaml(manifest.MANIFEST_NAME), ""))
-    _assert_kind_caps(files, _blob_yaml, only=capped)
+    _assert_kind_caps(files, _blob_yaml)
     for path in files.get("schedule", []):
         schedules = _blob_yaml(path).get("schedules", []) or []
         if len(schedules) > _MAX_SCHEDULES_PER_FLOW:
@@ -1608,8 +1596,7 @@ def preflight_import_caps_worktree(root: Path) -> None:
                 f"which exceeds the {_MAX_YAML_BYTES}-byte cap. Import aborted."
             )
     files = _by_kind(kinds.owned_paths(root))
-    capped = _capped_kinds(lambda: manifest.read_manifest(root))
-    _assert_kind_caps(files, lambda rel: _read_yaml(root / rel, rel), only=capped)
+    _assert_kind_caps(files, lambda rel: _read_yaml(root / rel, rel))
     for rel in files.get("schedule", []):
         schedules = _read_yaml(root / rel, rel).get("schedules", []) or []
         if len(schedules) > _MAX_SCHEDULES_PER_FLOW:
