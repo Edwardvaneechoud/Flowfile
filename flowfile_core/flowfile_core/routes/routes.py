@@ -157,6 +157,7 @@ from flowfile_core.utils import excel_file_manager
 from flowfile_core.utils.fileManager import create_dir
 from flowfile_core.utils.utils import camel_case_to_snake_case
 from shared.db_dialects import KNOWN_DIALECT_NAMES, DialectInfo, dialect_catalog, get_dialect_or_generic, read_sql
+from shared.documents import UnreadableDocument
 from shared.rest_api.fetch import RestApiRequestError, first_request
 from shared.snowflake_auth import AUTH_METHODS, AUTH_OAUTH, SnowflakeAuthError, normalize_account
 from shared.storage_config import registered_flow_path, require_flow_in_storage, storage
@@ -2904,7 +2905,10 @@ def import_saved_flow(flow_path: str, current_user=Depends(get_current_active_us
     if not os.path.exists(validated_path):
         raise HTTPException(404, "File not found")
     user_id = current_user.id if current_user else None
-    flow_id = flow_file_handler.import_flow(Path(validated_path), user_id=user_id)
+    try:
+        flow_id = flow_file_handler.import_flow(Path(validated_path), user_id=user_id)
+    except UnreadableDocument as e:
+        raise HTTPException(422, str(e)) from e
     flow = flow_file_handler.get_flow(flow_id)
     if flow and flow.flow_settings:
         resolve_source_registration_id(flow)

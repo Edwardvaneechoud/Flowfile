@@ -14,7 +14,6 @@ import logging
 import time
 from pathlib import Path
 
-import yaml
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -44,6 +43,7 @@ from flowfile_core.project.normalize import (
     unique_stem,
 )
 from flowfile_core.project.secrets_resolver import make_placeholder
+from shared.documents import DocumentLoader, load_json, load_yaml
 from shared.storage_config import may_touch_flow_file
 
 logger = logging.getLogger(__name__)
@@ -103,7 +103,7 @@ def exportable(flow_path: str | None) -> bool:
     return p.suffix.lower() in (".yaml", ".yml", ".json") and may_touch_flow_file(p) and p.exists()
 
 
-YAML_LOADER = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
+YAML_LOADER = DocumentLoader
 
 
 def _load_flow_data(flow_path: str) -> dict | None:
@@ -111,7 +111,7 @@ def _load_flow_data(flow_path: str) -> dict | None:
         return None
     p = Path(flow_path)
     text = p.read_text(encoding="utf-8")
-    return json.loads(text) if p.suffix.lower() == ".json" else yaml.load(text, Loader=YAML_LOADER)
+    return (load_json if p.suffix.lower() == ".json" else load_yaml)(text, f"The flow file {p.name}")
 
 
 def _name_stem(name: str | None) -> str:
