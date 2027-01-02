@@ -6,6 +6,7 @@ is made for (``acting_for``), never another's, so the hub's ledger names who ran
 tokens.
 """
 
+import logging
 import threading
 import time
 
@@ -18,6 +19,8 @@ RECONNECT = "connect to the hub again"
 SIGN_IN_AGAIN = "sign in through the hub again"
 SCHEDULED = "Scheduled runs can't use the hub's servers yet"
 _MARGIN_SECONDS = 60
+
+logger = logging.getLogger(__name__)
 
 _tokens: dict[tuple[int, int], tuple[str, float | None]] = {}
 _minting: dict[tuple[int, int], threading.Lock] = {}
@@ -78,12 +81,18 @@ def _cached(key: tuple[int, int]) -> str | None:
 
 def server_token(name: str, account_user_id: int, remote_id: int, through_hub: bool) -> str:
     """The token of a call to the hub's server ``name``: with ``through_hub``, the acting person's; with nobody acting
-    inside a run, ``SignedOut``; otherwise the row's user's."""
+    inside a run, ``SignedOut``; otherwise the row's user's.
+
+    With ``through_hub`` that last case is a call from outside a run and the editor, such as a check of the server or
+    the release of an ended run's results, and it is logged. An editor call has its person (``routes.editor_call``).
+    """
     person = acting() if through_hub else None
     if person is not None:
         return token_for(person, remote_id, name, through_hub=True)
     if through_hub and context.entered():
         raise SignedOut(name)
+    if through_hub:
+        logger.info(f"A call to the hub's server {name!r} is made for nobody, with the token of its row's user")
     return token_for(account_user_id, remote_id, name)
 
 

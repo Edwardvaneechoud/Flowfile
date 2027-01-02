@@ -46,6 +46,7 @@ from flowfile_core.flowfile.manage.io_flowfile import (
     _flowfile_data_to_flow_information,
     populate_graph_from_flow_information,
 )
+from flowfile_core.routes.routes import editor_call
 from flowfile_core.schemas import schemas
 
 router = APIRouter(dependencies=[Depends(require_ai_enabled), Depends(require_ai_allowed)])
@@ -432,7 +433,7 @@ class AddCalculationIn(BaseModel):
     flow_id: int
 
 
-@router.post("/tasks/{task_id}/add")
+@router.post("/tasks/{task_id}/add", dependencies=[Depends(editor_call)])
 def add_calculation(task_id: str, body: AddCalculationIn, current_user=Depends(get_current_active_user)) -> dict:
     """Apply exactly the steps behind an answer as one undoable edit, with no second model call."""
     user_id = current_user.id

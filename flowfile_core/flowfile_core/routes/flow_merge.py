@@ -16,12 +16,12 @@ from pydantic import BaseModel
 
 from flowfile_core.auth.jwt import get_current_active_user
 from flowfile_core.flowfile.manage.apply_document import apply_document
-from flowfile_core.routes.routes import edit_flow, get_flow_or_404
+from flowfile_core.routes.routes import edit_flow, editor_call, get_flow_or_404
 from flowfile_core.schemas.history_schema import HistoryState
 from shared.flow_merge.conflict import is_conflicted, resolve
 from shared.flow_merge.render import side_lines
 
-router = APIRouter(prefix="/editor/merge", tags=["editor"])
+router = APIRouter(prefix="/editor/merge", tags=["editor"], dependencies=[Depends(editor_call)])
 
 
 class MergeConflictOut(BaseModel):

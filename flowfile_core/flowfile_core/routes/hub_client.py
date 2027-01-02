@@ -51,7 +51,7 @@ from flowfile_core.project import git_ops
 from flowfile_core.project.service import project_sync
 from flowfile_core.routes import compute_backends
 from flowfile_core.routes.flow_merge import refuse_open_conflicts
-from flowfile_core.routes.routes import flow_file_handler, get_flow_or_404
+from flowfile_core.routes.routes import editor_call, flow_file_handler, get_flow_or_404
 from flowfile_core.schemas import schemas
 from flowfile_core.schemas.history_schema import HistoryState
 from shared import server_extension
@@ -584,7 +584,7 @@ def _for_merge(document: dict) -> dict:
     return document
 
 
-@router.post("/merge", summary="Merge the hub's newest version into the open flow")
+@router.post("/merge", summary="Merge the hub's newest version into the open flow", dependencies=[Depends(editor_call)])
 def merge_newest(request: HubMergeRequest, current_user=Depends(get_current_active_user)) -> HubMergeOut:
     """Bring what others published since the open flow's base into it, step by step, as one undo step.
 

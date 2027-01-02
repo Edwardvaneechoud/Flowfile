@@ -39,10 +39,11 @@ from flowfile_core.ai.run_failure_routes import router as run_failure_router
 from flowfile_core.ai.semantic_routes import router as semantic_router
 from flowfile_core.ai.suggest_next_node_routes import router as suggest_next_node_router
 from flowfile_core.auth.jwt import get_current_active_user
+from flowfile_core.routes.routes import editor_call
 
 router = APIRouter(dependencies=[Depends(require_ai_enabled)])
 # Every place that asks a model is held to who may use AI here; byok holds its own routes (a key's delete stays open).
-_places = APIRouter(dependencies=[Depends(require_ai_allowed)])
+_places = APIRouter(dependencies=[Depends(require_ai_allowed), Depends(editor_call)])
 router.include_router(byok_router)
 _places.include_router(chat_router)
 _places.include_router(run_failure_router)
