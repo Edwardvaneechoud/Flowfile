@@ -463,12 +463,7 @@ onBeforeUnmount(() => {
   left: -100%;
   width: 100%;
   height: 100%;
-  background: linear-gradient(
-    90deg,
-    transparent,
-    var(--color-focus-ring-accent),
-    transparent
-  );
+  background: linear-gradient(90deg, transparent, var(--color-focus-ring-accent), transparent);
   transition: left 0.5s;
 }
 

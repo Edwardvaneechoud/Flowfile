@@ -1,6 +1,6 @@
 # Project kinds
 
-A project folder holds an install's objects as files: flows, connections, schedules, catalog tables and the rest. Each sort of object is a **kind**, and `flowfile_core/project/kinds.py` keeps them in one registry. Export, status, the change preview, the files git stages, an apply and its deletes all read that registry, so a kind registered there is handled everywhere without further code. Core registers its twelve kinds in `core_kinds.py`. A Python package can add its own through an entry point.
+A project folder holds an install's objects as files: flows, connections, schedules, catalog tables and the rest. Each sort of object is a **kind**, and `flowfile_core/project/kinds.py` keeps them in one registry. Export, status, the change preview, the files git stages, an apply and its deletes all read that registry, so a kind registered there is handled everywhere without further code. Core registers its thirteen kinds in `core_kinds.py`. A Python package can add its own through an entry point.
 
 ## What a kind is
 
@@ -19,6 +19,8 @@ A kind is a `kinds.Kind`, a frozen dataclass:
 | `apply(ctx, entries)` | Writes the objects `entries` returned for the kind's files into the database, adding and changing rows. Deletes go through `delete`, so `apply` never removes an object. |
 | `after`, `before` | Names of kinds this one is applied after, and before. |
 | `cap` | The most files or entries an import accepts, or none. |
+
+Core's `remote_tables` has no `entries` and no `apply`. Its files name the tables the project's flows write into a remote catalog, so they follow from the flow files: a save writes them, no comparison reports them and an import makes nothing from them. A package's kind needs both.
 
 Project files stay secret-free: an export writes no secret value and no ciphertext. A kind that needs a secret writes a reference to it by name.
 

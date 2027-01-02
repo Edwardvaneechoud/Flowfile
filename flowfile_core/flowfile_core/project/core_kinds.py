@@ -1,4 +1,4 @@
-"""Core's twelve project kinds, registered in the order an import applies them.
+"""Core's thirteen project kinds, registered in the order an import applies them.
 
 Each export is a thin call into ``projection``; each ``cap`` is the most files or entries an import accepts.
 Charts, dashboards and catalog tables are one file each; the root list an older folder holds them in stays among
@@ -15,19 +15,27 @@ from flowfile_core.project.normalize import dump_yaml
 from shared.documents import load_yaml
 
 
-def _flows(ctx: ExportContext) -> dict[str, tuple[str, str]]:
+def _flows(ctx: ExportContext) -> dict[str, projection.FlowFile]:
     if "flows" not in ctx.memo:
         ctx.memo["flows"] = projection.export_flows(ctx.db, ctx.owner_id, ctx.track_general_flows)
     return ctx.memo["flows"]
 
 
 def _export_flows(ctx: ExportContext) -> dict[str, str]:
-    return {f"flows/{stem}.flow.yaml": text for stem, text in _flows(ctx).values()}
+    return {f"flows/{flow.stem}.flow.yaml": flow.text for flow in _flows(ctx).values()}
 
 
 def _export_schedules(ctx: ExportContext) -> dict[str, str]:
-    stems = {flow_uuid: stem for flow_uuid, (stem, _) in _flows(ctx).items()}
+    stems = {flow_uuid: flow.stem for flow_uuid, flow in _flows(ctx).items()}
     return projection.export_schedules(ctx.db, ctx.owner_id, stems)
+
+
+def _export_remote_tables(ctx: ExportContext) -> dict[str, str]:
+    """The tables the project's flows write into a remote catalog. The kind has no ``entries`` and no import step, as
+    its files follow from the flows: none is ever an unsaved change, and none makes a table here."""
+    return projection.export_remote_tables(
+        {key: source for flow in _flows(ctx).values() for key, source in flow.remote_tables.items()}
+    )
 
 
 def _manifest(path: str, build):
@@ -330,4 +338,7 @@ register(
         delete=importer._delete_notebook,
         same=_same_yaml,
     )
+)
+register(
+    Kind("remote_tables", "remote table", ("remote_tables/*.table.yaml",), _export_remote_tables, after=("flow",)),
 )

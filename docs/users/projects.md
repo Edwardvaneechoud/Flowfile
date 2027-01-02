@@ -35,6 +35,7 @@ A project folder holds YAML files of your resources:
 | `dashboards/` | One `.dashboard.yaml` per dashboard: its layout, tabs, tiles and filters. A tile names its chart by the chart's `viz_uuid`, so a dashboard is its file plus the files of the charts it uses. |
 | `secrets.yaml` | The names of the secrets you created on the Secrets page (no values). Secrets a feature keeps for itself, such as an AI provider key, a Kafka connection's password or the GitHub publish token, are not listed. |
 | `tables/` | One `.table.yaml` per catalog table: its definition, its schema and where its data lives, never the data itself. A table's file names its producing flow only when that flow is in the project. |
+| `remote_tables/` | One `.table.yaml` per table your flows write into the catalog of a connected hub: its name and the catalog and schema it is in, no columns. Its data and its record stay in that catalog. Saving a version writes these files from the flows' write steps, so a file goes when its step goes, and an edit by hand is undone. A name that a flow parameter fills in has no file. |
 | `namespaces.yaml`, `models.yaml`, `kernels.yaml` | Catalog metadata manifests. |
 | `.gitignore` | Guards against committing secrets and local data. |
 
@@ -48,13 +49,16 @@ A table's file is named after its catalog, schema and name, joined with dots (`o
 !!! note "Folders saved before tables had their own files"
     Project format 3 and older kept every catalog table in one `tables.yaml`. Such a folder still opens and reads as unchanged. Its next save writes one file per table under `tables/`, removes `tables.yaml`, and sets the format to 4. A Flowfile from before format 4 refuses the folder with "written by a newer Flowfile", so upgrade every machine that opens the project before you save from the new version. With one file per table, two people who change different tables no longer change the same file.
 
+!!! note "Projects also opened by a Flowfile that does not know `remote_tables/`"
+    An older Flowfile leaves the files in `remote_tables/` as they are and makes no tables from them. When it saves a version after a write step was added or removed, the files still name the tables from before. A newer Flowfile writes them again with the next version it saves, which it offers once something in the project has changed.
+
 ## What a version holds
 
 A version is a commit of your resources' definitions: what they are and how they are set up. It holds no table data, no model files, no secret values, no run history, and no users or grants. A version is not a backup of those: on SQLite, **Settings → Preferences → Backups** snapshots the catalog database, and your data files are yours to back up.
 
 ### Tracking data artifacts
 
-The **track data artifacts** toggle (on by default) adds `tables` and `models` to the `kinds` list in `project.yaml`, or removes them. When on, catalog-table metadata (`tables/`) and global-model metadata (`models.yaml`) are written too. Turn it off to keep a project focused on flows and connections and leave data-artifact metadata out of git entirely. The materialized table data itself is never committed regardless — only its metadata.
+The **track data artifacts** toggle (on by default) adds `tables` and `models` to the `kinds` list in `project.yaml`, or removes them. When on, catalog-table metadata (`tables/`) and global-model metadata (`models.yaml`) are written too. Turn it off to keep a project focused on flows and connections and leave data-artifact metadata out of git entirely. The materialized table data itself is never committed regardless — only its metadata. The files in `remote_tables/` are written either way.
 
 ### Tracking flows in General
 

@@ -324,7 +324,7 @@ def test_data_artifact_kinds_leave_the_tree_when_not_tracked(tmp_path, every_kin
     assert _on_disk(root) == tree
 
 
-def test_the_registry_holds_the_twelve_kinds_in_import_order():
+def test_the_registry_holds_the_thirteen_kinds_in_import_order():
     from flowfile_core.project import kinds
 
     assert [k.name for k in kinds.ordered()] == [
@@ -340,6 +340,7 @@ def test_the_registry_holds_the_twelve_kinds_in_import_order():
         "visualizations",
         "dashboards",
         "notebook",
+        "remote_tables",
     ]
     patterns = [p for k in kinds.registered() for p in k.paths]
     assert len(patterns) == len(set(patterns))
@@ -373,6 +374,7 @@ def test_derived_values_are_what_they_were():
         ":(glob)visualizations/*.visualization.yaml",
         ":(glob)dashboards/*.dashboard.yaml",
         ":(glob)notebooks/*.notebook.yaml",
+        ":(glob)remote_tables/*.table.yaml",
     ]
     cases = {
         "flows/sales.flow.yaml": (("flow", "sales"), "flow"),
@@ -384,6 +386,7 @@ def test_derived_values_are_what_they_were():
         "namespaces.yaml": (("namespaces", "namespaces"), "namespaces"),
         "tables/sales.raw.orders.table.yaml": (("catalog tables", "sales.raw.orders"), "tables"),
         "tables.yaml": (("catalog tables", "tables"), "tables"),
+        "remote_tables/sales.raw.orders.table.yaml": (("remote table", "sales.raw.orders"), "remote_tables"),
         "models.yaml": (("models", "models"), "models"),
         "kernels.yaml": (("kernels", "kernels"), "kernels"),
         "visualizations/sales.visualization.yaml": (("visualizations", "sales"), "visualizations"),
@@ -412,6 +415,7 @@ def test_derived_values_are_what_they_were():
         "visualizations": 500,
         "dashboards": 200,
         "notebook": 500,
+        "remote_tables": None,
     }
 
 

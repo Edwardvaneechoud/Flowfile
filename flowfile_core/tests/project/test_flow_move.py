@@ -72,7 +72,7 @@ def filed_flow(tmp_path: Path):
 
 def _exported(flow_uuid: str) -> tuple[str, str]:
     with get_db_context() as db:
-        return projection.export_flows(db, OWNER)[flow_uuid]
+        return projection.export_flows(db, OWNER)[flow_uuid][:2]
 
 
 def _file_flowfile_id(flow_path: str) -> int:
