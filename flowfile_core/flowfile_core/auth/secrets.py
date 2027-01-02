@@ -158,6 +158,11 @@ def delete_password(service_name, username):
     _storage.delete_password(service_name, username)
 
 
+def lock_path(service_name: str, username: str) -> str:
+    """The lock file beside the store that guards one of its entries between processes."""
+    return str(_storage.storage_path / f".{service_name}.{username.replace(':', '-')}.lock")
+
+
 def get_docker_secret_key() -> str | None:
     """
     Get the master key from Docker secret or environment variable.
