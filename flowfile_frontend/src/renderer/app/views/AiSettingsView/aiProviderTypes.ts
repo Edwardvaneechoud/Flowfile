@@ -39,7 +39,35 @@ export interface AiProvider {
   allowedModels?: string[];
   // For status "server": the curated models of the provider the server offers (its default is `defaultModel`).
   servedModels?: string[];
+  // The server's extension provides it to everyone, so nobody sets it up here.
+  fromExtension?: boolean;
 }
+
+const PRODUCT_NAMES: Record<string, string> = {
+  anthropic: "Anthropic",
+  google: "Google",
+  groq: "Groq",
+  ollama: "Ollama",
+  openai: "OpenAI",
+  openrouter: "OpenRouter",
+};
+
+/** A provider's name as the product writes it. */
+export const productName = (name: string): string => PRODUCT_NAMES[name] ?? name;
+
+/** A provider's name on a page: as the product writes it where the server's extension set the policy. */
+export const shownProvider = (name: string, policy: MyAiPolicy | null | undefined): string =>
+  policy?.setBy ? productName(name) : name;
+
+/** Where the server's extension set the policy: the server's own key answers, also for the one who saved it. */
+export const answersEveryone = (
+  provider: AiProvider,
+  policy: MyAiPolicy | null | undefined,
+): boolean =>
+  !!policy?.setBy &&
+  !provider.fromExtension &&
+  provider.status === "configured" &&
+  provider.credential?.forEveryone === true;
 
 /** The default model and curated models of whichever key answers for a provider: the server's when it does. */
 export const answering = (
@@ -74,6 +102,14 @@ export interface AiProviderCredentialInput {
   forEveryone?: boolean | null;
 }
 
+// What the server's extension says about the policy it set; core checked its shape.
+export interface AiPolicyNote {
+  title: string;
+  note: string;
+  tone: "info" | "warning";
+  link: { label: string; url: string } | null;
+}
+
 // The server's AI policy as the caller is held to it (GET /ai/policy).
 export interface MyAiPolicy {
   applies: boolean;
@@ -83,6 +119,7 @@ export interface MyAiPolicy {
   providers: string[] | null;
   models: Record<string, string[]>;
   setBy: string | null;
+  note?: AiPolicyNote | null;
 }
 
 // The rules an administrator sets (GET and PUT /system/ai_policy).
@@ -97,6 +134,7 @@ export interface AiPolicyRules {
 export interface ServerAiPolicy {
   policy: AiPolicyRules;
   setBy: string | null;
+  note: AiPolicyNote | null;
 }
 
 // One AI request as an administrator reads it (GET /system/ai_activity): never a person's words or a row.

@@ -19,6 +19,7 @@ from sqlalchemy.orm import Session
 from flowfile_core.ai import policy
 from flowfile_core.ai.byok import (
     detect_env_fallback,
+    from_extension,
     get_configured_provider,
     offered_by_server,
     own_credential,
@@ -73,7 +74,8 @@ def get_providers(
     ``allowed_models`` say what the server's AI policy lets the provider
     answer with (any model when the list is empty). For ``server`` the
     ``default_model`` and ``served_models`` are those of the provider the
-    server offers, never its key or address.
+    server offers, never its key or address. ``from_extension`` is true for
+    a provider the server's extension provides.
     """
     user_creds = {c.provider: c for c in list_provider_credentials(db, current_user.id)}
     own_keys = policy.personal_keys(current_user, db)
@@ -102,6 +104,7 @@ def get_providers(
                 allowed=policy.provider_allowed(name, db),
                 allowed_models=policy.allowed_models(name, db),
                 served_models=list(served.models) if served else [],
+                from_extension=from_extension(name),
             )
         )
     return items

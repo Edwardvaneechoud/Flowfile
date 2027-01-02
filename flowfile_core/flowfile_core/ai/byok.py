@@ -143,6 +143,11 @@ def server_provider(db: Session, provider: str, *, with_key: bool = True) -> Ser
     )
 
 
+def from_extension(provider: str) -> bool:
+    """Whether the server's extension provides ``provider`` to everyone here, rather than a row saved on it."""
+    return sharing_enabled() and isinstance(server_extension.call("ai_provider", provider), dict)
+
+
 def offered_by_server(db: Session, provider: str) -> bool:
     """Whether this server offers ``provider`` to everyone on it, told without opening its key."""
     if not sharing_enabled():
@@ -264,6 +269,7 @@ __all__ = [
     "ProviderNotConfiguredError",
     "ServerProvider",
     "detect_env_fallback",
+    "from_extension",
     "get_configured_provider",
     "offered_by_server",
     "own_credential",

@@ -3,16 +3,26 @@
     <div class="mb-3">
       <h2 class="page-title">Providers</h2>
       <p class="page-description">
-        Your keys for the model providers, stored encrypted. Ollama needs no key.
+        {{
+          setBy
+            ? "The providers that may answer on this server."
+            : "Your keys for the model providers, stored encrypted. Ollama needs no key."
+        }}
       </p>
-      <p v-if="onServer && !ownKeys" class="hint-text" data-testid="ai-personal-keys-off">
+      <p v-if="onServer && !ownKeys && !setBy" class="hint-text" data-testid="ai-personal-keys-off">
         This server uses the providers its administrator set up; a key of your own is not used here.
       </p>
     </div>
 
+    <div v-if="setBy" class="card mb-3">
+      <div class="card-content">
+        <AiPolicyNote :set-by="setBy" :note="note" />
+      </div>
+    </div>
+
     <div class="card mb-3">
       <div class="card-header">
-        <h3 class="card-title">Providers ({{ providers.length + 1 }})</h3>
+        <h3 class="card-title">Providers ({{ providers.length + (showsLocal ? 1 : 0) }})</h3>
       </div>
       <div class="card-content">
         <div v-if="isLoading" class="loading-state">
@@ -20,7 +30,15 @@
           <p>Loading providers...</p>
         </div>
 
-        <div v-else-if="providers.length === 0" class="empty-state">
+        <div
+          v-else-if="setBy && known.length > 0 && !providers.length && !showsLocal"
+          class="empty-state"
+        >
+          <i class="fa-solid fa-wand-magic-sparkles"></i>
+          <p>A provider that may answer shows here.</p>
+        </div>
+
+        <div v-else-if="known.length === 0" class="empty-state">
           <i class="fa-solid fa-wand-magic-sparkles"></i>
           <p>No providers available</p>
           <p class="hint-text">
@@ -32,20 +50,20 @@
           <!-- The on-device model is a provider too — the same "On-device AI"
                the model pickers offer — so it sits in this list, first, as the
                no-key way in. -->
-          <OnDeviceProviderRow />
+          <OnDeviceProviderRow v-if="showsLocal" />
           <div v-for="provider in providers" :key="provider.provider" class="connection-item">
             <div class="connection-info">
               <div class="connection-name">
                 <i class="fa-solid fa-wand-magic-sparkles"></i>
-                <span>{{ provider.provider }}</span>
+                <span>{{ nameOf(provider) }}</span>
                 <span
                   class="badge"
                   :class="`badge--${provider.status === 'server' ? 'configured' : provider.status}`"
                   :data-testid="`ai-provider-status-${provider.provider}`"
                 >
-                  {{ statusLabel(provider.status) }}
+                  {{ statusLabel(provider) }}
                 </span>
-                <span v-if="provider.credential?.forEveryone" class="badge badge--test">
+                <span v-if="provider.credential?.forEveryone && !setBy" class="badge badge--test">
                   for everyone
                 </span>
                 <span v-if="provider.allowed === false" class="badge badge--unconfigured">
@@ -73,8 +91,10 @@
             </div>
             <div class="connection-actions">
               <button
+                v-if="!setBy || canConfigure(provider)"
                 type="button"
-                class="btn btn-secondary"
+                class="btn"
+                :class="isNextStep(provider) ? 'btn-primary' : 'btn-secondary'"
                 :disabled="busyProvider === provider.provider || !ownKeys"
                 :title="ownKeys ? undefined : 'This server uses its administrator\'s providers'"
                 @click="showEditModal(provider)"
@@ -83,6 +103,7 @@
                 <span>{{ provider.credential ? "Modify" : "Configure" }}</span>
               </button>
               <button
+                v-if="!setBy || canConfigure(provider) || (provider.allowed && canTest(provider))"
                 type="button"
                 class="btn btn-secondary"
                 :disabled="!canTest(provider) || busyProvider === provider.provider"
@@ -109,8 +130,8 @@
 
     <el-dialog
       v-model="dialogVisible"
-      :title="`Configure ${editingProvider?.provider ?? ''}`"
-      width="500px"
+      :title="`Configure ${editingProvider ? nameOf(editingProvider) : ''}`"
+      width="min(500px, 92vw)"
       :before-close="handleCloseDialog"
     >
       <div v-if="editingProvider" class="form">
@@ -212,8 +233,8 @@
             />
             <span>Use for everyone on this server</span>
           </label>
-          <p class="hint-text">
-            People without a key of their own are answered through this one. They never see the key.
+          <p class="hint-text" data-testid="ai-provider-for-everyone-hint">
+            {{ forEveryoneHint }}
           </p>
         </div>
       </div>
@@ -229,11 +250,12 @@
     <el-dialog
       v-model="deleteDialogVisible"
       title="Delete provider credential"
-      width="400px"
+      width="min(400px, 92vw)"
       :before-close="handleCloseDeleteDialog"
     >
       <p>
-        Remove the credential for <strong>{{ providerToDelete?.provider }}</strong
+        Remove the credential for
+        <strong>{{ providerToDelete ? nameOf(providerToDelete) : "" }}</strong
         >?
       </p>
       <p class="warning-text">
@@ -255,18 +277,32 @@ import { computed, ref } from "vue";
 import { ElButton, ElDialog, ElMessage, ElTag } from "element-plus";
 import { useAiSettingsStore } from "../../stores/ai-settings-store";
 import { useAuthStore } from "../../stores/auth-store";
+import AiPolicyNote from "./AiPolicyNote.vue";
 import OnDeviceProviderRow from "./OnDeviceProviderRow.vue";
 import { AiDisabledError, deleteAiProvider, testAiProvider, upsertAiProvider } from "./api";
-import { answering } from "./aiProviderTypes";
-import type { AiProvider, AiProviderCredentialInput, AiProviderStatus } from "./aiProviderTypes";
+import { answering, answersEveryone, shownProvider } from "./aiProviderTypes";
+import type { AiProvider, AiProviderCredentialInput } from "./aiProviderTypes";
 import { LOCAL_PROVIDER_ID } from "./localModelApi";
 
 // The store's provider list is the single fetch for every AI tab; this
 // panel only hides the synthetic on-device entry (it has no credential).
 const aiSettings = useAiSettingsStore();
+const known = computed(() => aiSettings.providers.filter((p) => p.provider !== LOCAL_PROVIDER_ID));
+const setBy = computed(() => aiSettings.policy?.setBy ?? null);
+const note = computed(() => aiSettings.policy?.note ?? null);
+/** Where the server's extension set the policy: what answers the person or they can set up, and what they stored. */
 const providers = computed(() =>
-  aiSettings.providers.filter((p) => p.provider !== LOCAL_PROVIDER_ID),
+  known.value.filter(
+    (p) =>
+      !setBy.value ||
+      p.credential !== null ||
+      (p.allowed && p.status !== "unconfigured") ||
+      canConfigure(p),
+  ),
 );
+const showsLocal = computed(() => !setBy.value || aiSettings.localAllowed);
+const nameOf = (provider: AiProvider): string =>
+  shownProvider(provider.provider, aiSettings.policy);
 const isLoading = computed(() => aiSettings.providersLoading);
 const busyProvider = ref<string | null>(null);
 
@@ -276,6 +312,24 @@ const isAdmin = computed(() => useAuthStore().isAdmin);
 const onServer = computed(() => aiSettings.policy?.applies === true);
 const ownKeys = computed(() => aiSettings.policy?.personalKeys !== false);
 const formForEveryone = ref(false);
+const forEveryoneHint = computed(() => {
+  if (!setBy.value) {
+    return "People without a key of their own are answered through this one. They never see the key.";
+  }
+  return formForEveryone.value
+    ? "This key answers everyone on this server. They never see it."
+    : "This key answers only you.";
+});
+
+/** Where the extension set the policy: a key of the person's own would answer, and the extension provides none. */
+const canConfigure = (provider: AiProvider): boolean =>
+  ownKeys.value && provider.allowed === true && !provider.fromExtension;
+const keyless = computed(() =>
+  providers.value.filter((p) => p.status === "unconfigured" && canConfigure(p)),
+);
+/** The note asks for a key and this row alone is where it is saved; with several rows the person chooses. */
+const isNextStep = (provider: AiProvider): boolean =>
+  note.value?.tone === "warning" && keyless.value.length === 1 && keyless.value[0] === provider;
 
 // Edit dialog
 const dialogVisible = ref(false);
@@ -301,12 +355,16 @@ const isDeleting = ref(false);
 // Every change reloads the store, so every picker sees it and a 503 shows the disabled card.
 const reload = () => aiSettings.loadProviders();
 
-const statusLabel = (status: AiProviderStatus): string => {
-  switch (status) {
+const statusLabel = (provider: AiProvider): string => {
+  switch (provider.status) {
     case "configured":
-      return "configured";
+      return answersEveryone(provider, aiSettings.policy)
+        ? "provided by this server"
+        : "configured";
     case "server":
-      return "provided by this server";
+      return provider.fromExtension && setBy.value
+        ? `${setBy.value}'s key`
+        : "provided by this server";
     case "env_fallback":
       return "key from the environment";
     case "unconfigured":
@@ -316,7 +374,7 @@ const statusLabel = (status: AiProviderStatus): string => {
 
 const canTest = (provider: AiProvider): boolean => {
   // Ollama needs no key; the rest need either a stored key or an env var fallback.
-  return provider.provider === "ollama" || provider.status !== "unconfigured";
+  return (provider.provider === "ollama" && !setBy.value) || provider.status !== "unconfigured";
 };
 
 const showEditModal = (provider: AiProvider) => {
@@ -326,7 +384,9 @@ const showEditModal = (provider: AiProvider) => {
   formDefaultModel.value = provider.credential?.defaultModel ?? "";
   formApiBase.value = provider.credential?.apiBase ?? "";
   formModels.value = provider.credential?.models ? [...provider.credential.models] : [];
-  formForEveryone.value = provider.credential?.forEveryone === true;
+  // A new key on a server whose policy an extension set is the server's, unless the administrator unticks it.
+  formForEveryone.value =
+    provider.credential?.forEveryone ?? (setBy.value !== null && isAdmin.value);
   formNewModel.value = "";
   showApiKey.value = false;
   dialogVisible.value = true;
@@ -403,7 +463,7 @@ const handleSubmit = async () => {
     await upsertAiProvider(editingProvider.value.provider, payload);
     await reload();
     dialogVisible.value = false;
-    ElMessage.success(`Saved ${editingProvider.value.provider}`);
+    ElMessage.success(`Saved ${nameOf(editingProvider.value)}`);
   } catch (error) {
     if (error instanceof AiDisabledError) {
       dialogVisible.value = false;
@@ -425,7 +485,7 @@ const handleDelete = async () => {
     await deleteAiProvider(providerToDelete.value.provider);
     await reload();
     deleteDialogVisible.value = false;
-    ElMessage.success(`Removed ${providerToDelete.value.provider}`);
+    ElMessage.success(`Removed ${nameOf(providerToDelete.value)}`);
   } catch (error) {
     if (error instanceof AiDisabledError) {
       deleteDialogVisible.value = false;
@@ -445,16 +505,16 @@ const handleTest = async (provider: AiProvider) => {
   try {
     const result = await testAiProvider(provider.provider);
     if (result.ok) {
-      ElMessage.success(`${provider.provider}: connection ok`);
+      ElMessage.success(`${nameOf(provider)}: connection ok`);
     } else {
-      ElMessage.error(`${provider.provider}: ${result.error ?? "test failed"}`);
+      ElMessage.error(`${nameOf(provider)}: ${result.error ?? "test failed"}`);
     }
     await reload();
   } catch (error) {
     if (error instanceof AiDisabledError) {
       await reload();
     } else {
-      ElMessage.error(`Failed to test ${provider.provider}`);
+      ElMessage.error(`Failed to test ${nameOf(provider)}`);
     }
   } finally {
     busyProvider.value = null;
@@ -473,6 +533,12 @@ const handleCloseDeleteDialog = (done: () => void) => {
 </script>
 
 <style scoped>
+/* Breaks between the details, and inside a word only where one is longer than the row. */
+.connection-details {
+  display: flex;
+  flex-wrap: wrap;
+}
+
 .warning-text {
   color: var(--color-text-secondary);
   font-size: var(--font-size-sm);

@@ -25,6 +25,10 @@ const canSetUp = computed(() => !settings.aiDisabled && !settings.notAllowed);
 
 const noticeText = computed(() => {
   if (settings.aiDisabled) return AI_OFF_TEXT;
+  // Who set the policy says what to do; this product's own advice would not help there.
+  const { setBy, note } = settings.policy ?? {};
+  if (setBy && note) return `${note.title}${/[.!?]$/.test(note.title) ? "" : "."} ${note.note}`;
+  if (setBy && !settings.notAllowed) return `AI on this server is set by ${setBy}.`;
   return settings.notAllowed ? NOT_ALLOWED_TEXT : NOT_SET_UP_TEXT;
 });
 

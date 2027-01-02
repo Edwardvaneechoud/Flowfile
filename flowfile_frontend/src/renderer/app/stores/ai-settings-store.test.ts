@@ -493,3 +493,37 @@ describe("useAiSettingsStore - a server's provider and policy", () => {
     expect(store.providers).toEqual([]);
   });
 });
+
+describe("reading the providers again under an open page", () => {
+  const openai = { provider: "openai", status: "configured", allowed: true } as AiProvider;
+
+  it("shows nothing as loading and keeps what is there when the read fails", async () => {
+    const store = useAiSettingsStore();
+    mocks.fetchAiProviders.mockResolvedValueOnce([openai]);
+    await store.loadProviders();
+
+    mocks.fetchAiProviders.mockRejectedValueOnce(new Error("away"));
+    const again = store.loadProviders({ quiet: true });
+    expect(store.providersLoading).toBe(false);
+    await again;
+    expect(store.providers.map((p) => p.provider)).toEqual(["openai"]);
+
+    mocks.fetchMyAiPolicy.mockRejectedValueOnce(new Error("away"));
+    await store.loadProviders({ quiet: true });
+    expect(store.policy).not.toBeNull();
+    expect(store.providers).toHaveLength(1);
+  });
+
+  it("drops a quiet read that a later one overtook", async () => {
+    const store = useAiSettingsStore();
+    let answer: (list: AiProvider[]) => void = vi.fn();
+    mocks.fetchAiProviders.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
+    const quiet = store.loadProviders({ quiet: true });
+    await vi.waitFor(() => expect(mocks.fetchAiProviders).toHaveBeenCalledTimes(1));
+    mocks.fetchAiProviders.mockResolvedValueOnce([openai]);
+    await store.loadProviders();
+    answer([]);
+    await quiet;
+    expect(store.providers.map((p) => p.provider)).toEqual(["openai"]);
+  });
+});

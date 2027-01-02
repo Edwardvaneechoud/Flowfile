@@ -48,6 +48,7 @@ interface PyAiProvider {
   allowed?: boolean;
   allowed_models?: string[];
   served_models?: string[];
+  from_extension?: boolean;
 }
 
 interface PyAiProviderCredentialInput {
@@ -90,6 +91,7 @@ const fromPyProvider = (raw: PyAiProvider): AiProvider => ({
   allowed: raw.allowed !== false,
   allowedModels: raw.allowed_models ?? [],
   servedModels: raw.served_models ?? [],
+  fromExtension: raw.from_extension === true,
 });
 
 const toPyInput = (input: AiProviderCredentialInput): PyAiProviderCredentialInput => ({
@@ -204,19 +206,20 @@ export const fetchMyAiPolicy = async (): Promise<MyAiPolicy> => {
     providers: data.providers ?? null,
     models: data.models ?? {},
     setBy: data.set_by ?? null,
+    note: data.note ?? null,
   };
 };
 
 /** The rules of this server's AI policy, for an administrator. */
 export const fetchServerAiPolicy = async (): Promise<ServerAiPolicy> => {
   const { data } = await axios.get("/system/ai_policy");
-  return { policy: data.policy, setBy: data.set_by ?? null };
+  return { policy: data.policy, setBy: data.set_by ?? null, note: data.note ?? null };
 };
 
 export const saveServerAiPolicy = async (rules: AiPolicyRules): Promise<ServerAiPolicy> => {
   try {
     const { data } = await axios.put("/system/ai_policy", rules);
-    return { policy: data.policy, setBy: data.set_by ?? null };
+    return { policy: data.policy, setBy: data.set_by ?? null, note: data.note ?? null };
   } catch (error) {
     throw new Error(detailOf(error, "The policy could not be saved."));
   }

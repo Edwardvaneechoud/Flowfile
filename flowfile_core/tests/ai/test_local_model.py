@@ -433,6 +433,47 @@ def test_start_route_maps_boot_failure_to_503(monkeypatch):  # type: ignore[no-u
     assert ei.value.status_code == 503
 
 
+def test_start_and_install_are_refused_where_the_policy_rules_the_model_out(monkeypatch):  # type: ignore[no-untyped-def]
+    """A server whose policy leaves out ``local`` neither downloads nor boots it, for an administrator too; stopping
+    and deleting one that is there stay open."""
+    from types import SimpleNamespace
+
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from flowfile_core.ai import local_model_routes
+    from flowfile_core.auth.jwt import get_current_active_user
+    from shared.tests import toy_server_extension
+
+    monkeypatch.setenv("FLOWFILE_MODE", "docker")
+    providers = ["openai"]
+    toy_server_extension.use(monkeypatch, SimpleNamespace(ai_policy=lambda: {"providers": providers}))
+    done: list[str] = []
+    monkeypatch.setattr(manager, "is_available", lambda: True)
+    monkeypatch.setattr(manager, "ensure_running", lambda: done.append("start"))
+    monkeypatch.setattr(manager, "install", lambda **_: done.append("install"))
+    monkeypatch.setattr(manager, "stop", lambda: done.append("stop"))
+    monkeypatch.setattr(manager, "status", dict)
+    app = FastAPI()
+    app.include_router(local_model_routes.router)
+    app.dependency_overrides[get_current_active_user] = lambda: SimpleNamespace(id=1, is_admin=True)
+    client = TestClient(app)
+
+    for path in ("/local-model/start", "/local-model/install"):
+        refused = client.post(path)
+        assert (refused.status_code, refused.json()["detail"]) == (
+            403,
+            "This server does not allow the on-device model. It allows: openai.",
+        )
+    assert client.post("/local-model/stop").status_code == 200
+    assert done == ["stop"]
+
+    providers.append("local")
+    assert client.post("/local-model/start").status_code == 200
+    assert client.post("/local-model/install").status_code == 200
+    assert done == ["stop", "start", "install"]
+
+
 # Per-model context + legacy entries                                          #
 
 

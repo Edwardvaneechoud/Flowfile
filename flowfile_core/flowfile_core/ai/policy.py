@@ -20,16 +20,18 @@ import logging
 import threading
 import time
 from dataclasses import dataclass
-from typing import Any
+from typing import Annotated, Any, Literal
 
 from fastapi import Depends, HTTPException
-from pydantic import BaseModel, Field, ValidationError, field_validator
+from pydantic import BaseModel, Field, StringConstraints, ValidationError, field_validator
 from sqlalchemy.orm import Session
 
+from flowfile_core import extension_note
 from flowfile_core.auth.jwt import get_current_active_user
 from flowfile_core.auth.sharing import sharing_enabled, user_group_ids
 from flowfile_core.database.connection import get_db, get_db_context
 from flowfile_core.database.models import AiServerPolicy
+from flowfile_core.extension_note import NoteLink, NoteText
 from shared import server_extension
 
 logger = logging.getLogger(__name__)
@@ -81,6 +83,16 @@ class Effective:
 
     policy: AiPolicy
     set_by: str | None = None
+
+
+class AiPolicyNote(BaseModel):
+    """What an extension says about the policy it sets. ``title`` is how AI stands on this server now, ``note`` who
+    decides and what to do next, ``tone`` ``warning`` where nobody is answered until the reader does something."""
+
+    title: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)]
+    note: NoteText
+    tone: Literal["info", "warning"] = "info"
+    link: NoteLink | None = None
 
 
 _lock = threading.Lock()
@@ -158,6 +170,11 @@ def save(db: Session, policy: AiPolicy, user_id: int) -> AiPolicy:
     return policy
 
 
+def note_for(held: Effective, user_id: int) -> AiPolicyNote | None:
+    """The extension's note to ``user_id`` on the policy it set; ``None`` where an administrator sets the policy."""
+    return extension_note.ask("ai_policy_note", AiPolicyNote, user_id) if held.set_by is not None else None
+
+
 def provider_allowed(name: str, db: Session | None = None) -> bool:
     held = effective(db)
     return held is None or held.policy.providers is None or name in held.policy.providers
@@ -223,6 +240,7 @@ def require_ai_allowed(current_user=Depends(get_current_active_user), db: Sessio
 
 __all__ = [
     "AiPolicy",
+    "AiPolicyNote",
     "Effective",
     "NOT_ALLOWED",
     "PERSONAL_KEYS_OFF",
@@ -231,6 +249,7 @@ __all__ = [
     "forget",
     "may_use",
     "model_for",
+    "note_for",
     "personal_keys",
     "provider_allowed",
     "refusal",

@@ -5,7 +5,7 @@ import { describe, expect, it, vi } from "vitest";
 import { h, type Component } from "vue";
 import { mountIn, text } from "../../../__fixtures__/mount";
 
-const held = vi.hoisted(() => ({ notAllowed: false }));
+const held = vi.hoisted(() => ({ notAllowed: false, policy: null as unknown }));
 
 vi.mock("../../../api/ai.api", () => ({
   judgeRecord: vi.fn(),
@@ -15,6 +15,7 @@ vi.mock("../../../stores/ai-settings-store", () => ({
   useAiSettingsStore: () => ({
     aiDisabled: false,
     notAllowed: held.notAllowed,
+    policy: held.policy,
     canSetupLocal: false,
     loadProviders: vi.fn(),
   }),
@@ -53,6 +54,21 @@ describe("AiResultFrame", () => {
     expect(text(notice)).toBe(NOT_ALLOWED_TEXT);
     expect(refused.querySelector("[data-testid='ai-not-set-up-settings']")).toBeNull();
     expect(refused.querySelector("[data-testid='local-card']")).toBeNull();
+  });
+
+  it("says what the server's extension says in place of the app's own advice", async () => {
+    const note = "Ask the controller's administrator.";
+    for (const title of ["No provider answers yet", "No provider answers yet."]) {
+      held.policy = { setBy: "the controller", note: { title, note } };
+      const refused = await mountFrame({
+        state: "error",
+        error: { response: { status: 409, data: { code: "AI_NOT_SET_UP" } } },
+      });
+      held.policy = null;
+      const notice = text(refused.querySelector("[data-testid='ai-not-set-up']"));
+      expect(notice).toContain(`No provider answers yet. ${note}`);
+      expect(notice).not.toContain(NOT_SET_UP_TEXT);
+    }
   });
 
   it("shows each state, and the footer only once the result is done", async () => {
@@ -119,7 +135,7 @@ describe("AiResultFrame", () => {
       model: { provider: "openai", model: "gpt-6-luna" },
     });
     expect(text(unrecorded.querySelector("[data-testid='ai-frame-model']"))).toBe(
-      "Answered by gpt-6-luna (openai)",
+      "Answered by gpt-6-luna (OpenAI)",
     );
     expect(unrecorded.querySelector("[data-testid='chart-right']")).toBeNull();
 

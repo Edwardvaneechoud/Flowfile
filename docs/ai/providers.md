@@ -111,7 +111,7 @@ On a server with several users (`FLOWFILE_MODE=docker` or `server`) an administr
 
 | Setting | What it does |
 |---|---|
-| **Providers that may answer** | Any provider, or only the ones ticked. The on-device model is one of them. |
+| **Providers that may answer** | Any provider, or only the ones ticked. The on-device model is one of them. Left out, it cannot be installed or started either. |
 | **Models that may answer** | Per provider, a list of model names. Empty means any model of that provider. |
 | **People may use a provider key of their own** | Off: only the server's providers answer. A key someone saved earlier is kept but not used, and saving one is refused. Administrators keep their own, since theirs is what the server offers. |
 | **Data values may be sent to a model** | Off: every model gets names and types only, the on-device model included, whatever a person's own switch says. `FLOWFILE_AI_SEND_DATA=0` does the same and cannot be switched back on here. |
@@ -121,7 +121,7 @@ A request the policy does not allow is refused in one sentence, for example "Thi
 
 **What AI read.** The same tab lists every AI request on the server, newest first: when, who, which kind of request and how it ended, the provider and model, what was sent (only the person's words, names and types, or values too), the tables and files with their column counts, and the tokens used. It never shows what someone asked, an answer or a row. A person's own record, with their question, stays theirs alone under **History**.
 
-**A server run by a controller.** A server's extension can set the policy and the providers in the administrator's place (`ai_policy` and `ai_provider` in `shared/server_extension.py`). The Server tab then shows the policy read-only and says who sets it.
+**A server run by a controller.** A server's extension can set the policy and the providers in the administrator's place (`ai_policy` and `ai_provider` in `shared/server_extension.py`). The Server tab then shows the policy read-only, says who sets it and names the providers that may answer, and **Providers** lists only those that answer you, that you can set up or whose key you saved. With `ai_policy_note` the extension also says in its own words how AI stands on the server and what to do next, with one link. The note stands above the providers, on the Server tab and wherever nothing answers yet. A provider whose key the extension gives has no **Configure**.
 
 ---
 
